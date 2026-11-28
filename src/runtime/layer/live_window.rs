@@ -90,9 +90,6 @@ pub(crate) struct Shape {
     /// 画布原点（世界物理像素）：键帽左上角，含余量后的外沿。
     vx: i32,
     vy: i32,
-    /// 等比放大倍数（世界 → 窗口）。★ 不是把画好的像素拉大，而是让渲染按这个倍数
-    /// **重新矢量绘制**（见 `LiveCanvas::paint`）——拉像素会糊，重绘不会。
-    scale: f32,
 }
 
 impl Shape {
@@ -103,7 +100,6 @@ impl Shape {
             && self.bg == other.bg
             && self.vx == other.vx
             && self.vy == other.vy
-            && self.scale == other.scale
     }
 }
 
@@ -125,13 +121,10 @@ fn shape_of(rt: &Runtime) -> Option<Shape> {
     let (bx, by, w, h) = rt.vk.layout_world_bounds(&rt.config.virtual_keyboard)?;
     let map = crate::runtime::layer::WorldMap::new(rt.screen);
     let dpi = map.dpi().max(0.25);
-    // 等比放大：窗口捕获抓的是这扇窗的**实际像素**，在直播软件里再拉大只会放大像素
-    // （用户实测"放大尺寸也没改善"）。所以放大必须发生在这里：窗口按倍数变大，
-    // 内容按同一倍数重新矢量渲染（`LiveCanvas::paint`）。
-    let scale = rt.config.live.window_scale.clamp(
-        crate::core::config::LIVE_WINDOW_SCALE_MIN,
-        crate::core::config::LIVE_WINDOW_SCALE_MAX,
-    );
+    // ★ 这扇窗就是键盘的**实际大小**（2026-11-28 用户拍板删掉「窗口缩放」）：
+    //   放大键盘只有「键帽大小 / 缩放」这一处——它一样是重新矢量渲染，而且
+    //   三个呈现面（桌面 / 独立窗口 / 浏览器源）同吃，不会出现"两个放大"互相打架。
+    //   窗口捕获抓的是窗的实际像素，想要更大更清楚就把键盘本身调大。
     // 摆位：拖过就回拖过的位置，没拖过（`[-1,-1]`）才按键盘包围盒摆。
     // ★ 画布原点（`vx/vy`）**永远**是键盘包围盒的外沿，与窗口摆在哪儿无关——
     //   两者混用会让键帽在窗里整体偏移。
@@ -144,8 +137,8 @@ fn shape_of(rt: &Runtime) -> Option<Shape> {
     Some(Shape {
         x,
         y,
-        w: (w * scale / dpi).round().max(16.0) as i32,
-        h: (h * scale / dpi).round().max(16.0) as i32,
+        w: (w / dpi).round().max(16.0) as i32,
+        h: (h / dpi).round().max(16.0) as i32,
         bg: [
             rt.config.live.bg[0],
             rt.config.live.bg[1],
@@ -153,7 +146,6 @@ fn shape_of(rt: &Runtime) -> Option<Shape> {
         ],
         vx: bx.round() as i32,
         vy: by.round() as i32,
-        scale,
     })
 }
 
@@ -304,14 +296,13 @@ fn open_live_window(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, sh: &Shape) {
         let r = rt.borrow();
         crate::runtime::layer::WorldMap::new(r.screen).dpi()
     };
-    let canvas = LiveCanvas::new(rt.clone(), dpi, sh.scale);
+    let canvas = LiveCanvas::new(rt.clone(), dpi);
     log::info!(
-        "直播捕获窗：开 @ ({},{}) {}×{}（逻辑，×{:.2}），底色 #{:02x}{:02x}{:02x}，不置顶、带标题栏可拖",
+        "直播捕获窗：开 @ ({},{}) {}×{}（逻辑），底色 #{:02x}{:02x}{:02x}，不置顶、带标题栏可拖",
         sh.x,
         sh.y,
         sh.w,
         sh.h,
-        sh.scale,
         sh.bg[0],
         sh.bg[1],
         sh.bg[2]
@@ -337,21 +328,14 @@ fn open_live_window(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, sh: &Shape) {
 struct LiveCanvas {
     runtime: Rc<RefCell<Runtime>>,
     dpi: f32,
-    /// 等比放大倍数：世界物理像素 → 窗口逻辑像素的倍率里，除 dpi 之外那部分。
-    scale: f32,
 }
 
 impl LiveCanvas {
-    fn new(runtime: Rc<RefCell<Runtime>>, dpi: f32, scale: f32) -> Self {
+    fn new(runtime: Rc<RefCell<Runtime>>, dpi: f32) -> Self {
         Self {
             runtime,
             dpi: if dpi.is_finite() && dpi > 0.0 {
                 dpi
-            } else {
-                1.0
-            },
-            scale: if scale.is_finite() && scale > 0.0 {
-                scale
             } else {
                 1.0
             },
@@ -395,9 +379,9 @@ impl Widget for LiveCanvas {
         // 原点不再是虚拟桌面左上角，而是键盘包围盒的外沿（`Shape::vx/vy`）——这就是
         // "整块桌面的 1:1 大窗"与"只包住键盘的小窗"之间唯一的差别。
         let (vx, vy) = rt.live_view.get();
-        // 局部 = (世界 − 原点) × scale / dpi。★ 倍率乘在**渲染**上而不是把位图拉大：
-        //   窗口捕获拿到的是窗口的实际像素，这里放大多少，抓到就是多少原图尺寸。
-        let s = self.scale / self.dpi;
+        // 局部 = (世界 − 原点) / dpi：世界是物理像素，窗口客户区是逻辑 dp。
+        // 键帽在屏幕上是多大，抓到的窗口里就是多大（放大请调「键帽大小 / 整体缩放」）。
+        let s = 1.0 / self.dpi;
         crate::runtime::render::translate_offset(&rt.live_draw_list, canvas, s, -vx * s, -vy * s);
     }
 }
@@ -427,25 +411,5 @@ mod tests {
             b.h
         );
         assert_ne!((a.w, a.h), (b.w, b.h), "窗口宽高必须按实际键盘走");
-    }
-
-    /// ★ 等比放大（B19）：窗口尺寸跟着倍数走，且这是**重建判据**的一部分——
-    /// 只改倍数不重建的话，窗还是老尺寸，直播端抓到的依旧是小图。
-    #[test]
-    fn shape_scales_with_window_scale() {
-        let mut rt = Runtime::new(Config::default());
-        rt.config.virtual_keyboard.enabled = true;
-        rt.config.live.mode = LiveMode::Window;
-        let one = shape_of(&rt).expect("1× 应算得出窗口");
-        rt.config.live.window_scale = 2.0;
-        let two = shape_of(&rt).expect("2× 应算得出窗口");
-        assert!(!one.same_look(&two), "改倍数必须触发重建");
-        assert_eq!(two.scale, 2.0);
-        let rw = two.w as f32 / one.w as f32;
-        let rh = two.h as f32 / one.h as f32;
-        assert!(
-            (1.9..=2.1).contains(&rw) && (1.9..=2.1).contains(&rh),
-            "宽高都应≈2 倍，实得 {rw:.2}×{rh:.2}"
-        );
     }
 }

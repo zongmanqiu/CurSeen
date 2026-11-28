@@ -296,21 +296,6 @@ impl PanelModel {
             show_countdown: signal(cfg.general.show_countdown),
             // 虚拟键盘 · 直播捕获（B6 / B15）：三选一 + 窗口缩放 + 底色 + 浏览器源地址。
             live_mode: signal(cfg.live.mode.index()),
-            live_win_scale: signal(v2s(
-                cfg.live.window_scale.clamp(
-                    crate::core::config::LIVE_WINDOW_SCALE_MIN,
-                    crate::core::config::LIVE_WINDOW_SCALE_MAX,
-                ),
-                crate::core::config::LIVE_WINDOW_SCALE_MIN,
-                crate::core::config::LIVE_WINDOW_SCALE_MAX,
-            )),
-            live_win_scale_text: signal(format!(
-                "{:.2}",
-                cfg.live.window_scale.clamp(
-                    crate::core::config::LIVE_WINDOW_SCALE_MIN,
-                    crate::core::config::LIVE_WINDOW_SCALE_MAX,
-                )
-            )),
             live_bg: signal(array_to_color(cfg.live.bg)),
             live_url: signal(cfg.live.browser_url()),
             // 初值由 `Runtime::open_panel` 按当前键盘包围盒填（面板模型自己拿不到 vk 模块）。

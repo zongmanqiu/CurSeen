@@ -1,6 +1,6 @@
 [package]
 name = "curseen-ui"
-version = "2.3.0"
+version = "2.3.1"
 edition = "2021"
 rust-version = "1.94"
 # ★ description 与 README 主标题 / 托盘 tooltip / 关于页副标题同一套口径（2026-10-08 定稿）。
@@ -135,6 +135,11 @@ path = "examples/vk_map_probe.rs"
 [[example]]
 name = "vk_style_probe"
 path = "examples/vk_style_probe.rs"
+# 皮肤九宫格切边（image_slice）离屏验收：同一 DrawList → 翻译层 → PNG，
+# 产物写到 temp/vk_skin_slice_probe/。★ cwd 必须是 `main/`（资产按相对路径解析）。
+[[example]]
+name = "vk_skin_slice_probe"
+path = "examples/vk_skin_slice_probe.rs"
 [[example]]
 name = "wic_decode_probe"
 path = "examples/wic_decode_probe.rs"

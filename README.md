@@ -2,7 +2,7 @@
 
 > 小而美的教学演示辅助工具 (Win10 2004+)
 
-**⬇️ 下载 2.3.0: [Gitee](https://gitee.com/qiuzongman/curseen/releases/download/2.3.0/CurSeen_2.3.0.zip) | [GitHub](https://github.com/zongmanqiu/CurSeen/releases/download/2.3.0/CurSeen_2.3.0.zip)**
+**⬇️ 下载 2.3.1: [Gitee](https://gitee.com/qiuzongman/curseen/releases/download/2.3.1/CurSeen_2.3.1.zip) | [GitHub](https://github.com/zongmanqiu/CurSeen/releases/download/2.3.1/CurSeen_2.3.1.zip)**
 
 > 仓库: [Gitee](https://gitee.com/qiuzongman/curseen) | [GitHub](https://github.com/zongmanqiu/CurSeen)
 

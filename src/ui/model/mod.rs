@@ -444,11 +444,6 @@ pub struct PanelModel {
     /// 键盘画在哪（写 `config.live.mode`）：0 桌面 / 1 独立窗口 / 2 浏览器源。
     /// ★ 三选一而不是三个开关：同一份键盘只出现在一个表面上，互斥关系由这一格承担。
     pub live_mode: Signal<usize>,
-    /// 独立窗口的等比放大倍数（写 `config.live.window_scale`；滑条 0..1 映射到
-    /// `LIVE_WINDOW_SCALE_MIN..=MAX`，与输入框经 `slider_pair_sync` 对账）。
-    pub live_win_scale: Signal<f32>,
-    /// 上面那根滑条的镜像文本（三件套）。
-    pub live_win_scale_text: Signal<String>,
     /// 抠图底色（写 `config.live.bg`，alpha 一律钉 255——窗口捕获不吃透明）。
     pub live_bg: Signal<Color>,
     /// 浏览器源**实际**地址（「复制地址」按钮读它）。★ 必须是信号：首选端口被占时

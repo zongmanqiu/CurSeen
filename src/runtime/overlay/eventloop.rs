@@ -688,6 +688,8 @@ pub fn run_overlay(runtime: Rc<RefCell<Runtime>>, input_rx: Receiver<InputEvent>
     let live_seen_pos: Rc<Cell<(i32, i32)>> = Rc::new(Cell::new((-1, -1)));
     let live_shape: Rc<Cell<Option<layer::live_window::Shape>>> = Rc::new(Cell::new(None));
     let live_beat: Rc<Cell<u8>> = Rc::new(Cell::new(0));
+    // 浏览器源视口的代数（页面每报一次新尺寸 +1）：键盘静止时没人催帧，靠它触发重出。
+    let live_box: Rc<Cell<u64>> = Rc::new(Cell::new(0));
     let app = app.on_interval(
         std::time::Duration::from_millis(layer::live_window::LIVE_POLL_MS),
         move |ctx| {
@@ -720,11 +722,18 @@ pub fn run_overlay(runtime: Rc<RefCell<Runtime>>, input_rx: Receiver<InputEvent>
                 }
             }
             // 浏览器源刚打开、但键盘此刻是静止的（没有新帧）⇒ 至少先发一帧出去，
-            // 否则页面会一直白屏到用户第一次敲键。
+            // 否则页面会一直白屏到用户第一次敲键。页面报来新视口（改了来源宽高、
+            // 或第一次连上）同样要重出一帧：帧尺寸跟着视口走，不重出就还是旧尺寸。
             {
                 let resized = {
                     let r = live_rt.borrow();
-                    if r.config.live.browser_active() && !r.web_frames.has_frame() {
+                    let epoch = r.web_frames.box_epoch();
+                    let box_changed = epoch != live_box.get();
+                    if box_changed {
+                        live_box.set(epoch);
+                    }
+                    if r.config.live.browser_active() && (!r.web_frames.has_frame() || box_changed)
+                    {
                         layer::web_out::publish_from(&r)
                     } else {
                         None

@@ -178,7 +178,8 @@ pub struct Layout {
     pub rows: Vec<Row>,
     /// 装饰底盘（可选）。画在所有键位**之下**。
     pub backdrop: Option<Backdrop>,
-    /// 鼠标移动方向指示器（可选）。画在机身之上、键帽之下。
+    /// 鼠标移动方向指示器（可选）。★ **最后一个画**：压在机身与所有键帽之上
+    /// （2026-11-28 用户口径：侧键 / 滚轮 / 指示器不许被左右键遮挡）。
     pub indicator: Option<DirectionIndicator>,
     /// 已废弃字段：旧布局可能带 `outline:true`，现仅保留解析兼容、**渲染忽略**
     /// （曾把所有部件只描边不填色，并无声顶掉 style 的 fill——见 `mod.rs` 绘制处注）。

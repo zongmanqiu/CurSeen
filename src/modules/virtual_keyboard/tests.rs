@@ -726,6 +726,70 @@ fn draw_emits_commands() {
     assert!(list.cmds().len() > 100, "104 个键帽至少该有上百条指令");
 }
 
+/// ★ 2026-11-28 用户口径：侧键 / 滚轮 / **移动指示器**永远压在左右键与机身上面。
+///
+/// 运行时此前把指示器画在键帽**之前**（注释写的是"机身之上、键帽之下"），按住左右键
+/// 就把它盖住了；而编辑器里它是数组最后一件（最上层）——两边不一致，用户看编辑器
+/// 以为在最上面，真机却被挡。判据：整帧**最后一条填充**是指示器的圆。
+#[test]
+fn move_indicator_sits_on_top_of_every_part() {
+    use crate::core::draw::DrawCmd;
+
+    let mut c = cfg();
+    c.virtual_keyboard.layout = "mouse_1".to_string();
+    let mut m = VirtualKeyboardModule::new(&c);
+    m.set_screen(ScreenRect {
+        x: 0,
+        y: 0,
+        w: 1920,
+        h: 1080,
+    });
+    let mut list = DrawList::new();
+    m.draw(&mut list, &c);
+
+    let fills: Vec<&DrawCmd> = list
+        .cmds()
+        .iter()
+        .filter(|cmd| matches!(cmd, DrawCmd::Fill { .. }))
+        .collect();
+    assert!(
+        fills.len() > 5,
+        "鼠标方案也该有若干填充指令（键帽 / 机身 / 指示器）"
+    );
+    // 指示器的圆点是 10 边形填充（`fill_polygon(circle_poly(..))`），很小；
+    // 键帽/机身的多边形要大得多。最后一条填充必须是个"小东西"= 圆点还在最上层。
+    match fills.last() {
+        Some(DrawCmd::Fill {
+            shape: crate::core::draw::Shape::Polyline { points, closed },
+            ..
+        }) if *closed => {
+            let pts = list.range(*points);
+            assert!(
+                pts.len() <= 16,
+                "最后一条填充的点数 {} 不像指示器圆点",
+                pts.len()
+            );
+            let (mut x0, mut x1) = (f32::MAX, f32::MIN);
+            let (mut y0, mut y1) = (f32::MAX, f32::MIN);
+            for p in pts {
+                x0 = x0.min(p.x);
+                x1 = x1.max(p.x);
+                y0 = y0.min(p.y);
+                y1 = y1.max(p.y);
+            }
+            assert!(
+                x1 - x0 < 32.0 && y1 - y0 < 32.0,
+                "最后一条填充尺寸 {}×{} 太大，不像指示器圆点（说明它被别的零件盖住了）",
+                x1 - x0,
+                y1 - y0
+            );
+        }
+        other => {
+            panic!("最后一条填充应是指示器的圆点（它必须最上层，不许被键帽盖住），实得 {other:?}")
+        }
+    }
+}
+
 /// 全局色相必须同时改变矢量图例色与皮肤位图像素——只改前者会让皮肤-ddnet
 /// 这类皮肤"滑条动了、主画面没变"（用户 2026-11-25 明确要求图片也跟着调）。
 #[test]

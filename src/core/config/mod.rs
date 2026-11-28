@@ -38,10 +38,9 @@ pub use sections::{
     MagnifierPipSettings, NoteSettings, OverlaySettings, ParamValue, Pen, RecordSettings,
     ScreenshotSettings, TimerSettings, TrailDetail, TrailSettings, UiSettings,
     VirtualKeyboardSettings, CARD_IDS, CLIP_ENTRIES_LABELS, CLIP_ENTRIES_VALUES,
-    FULLSCREEN_ZOOM_MAX, FULLSCREEN_ZOOM_MIN, LIVE_WINDOW_SCALE_MAX, LIVE_WINDOW_SCALE_MIN,
-    NOTE_ALPHA_MAX, NOTE_ALPHA_MIN, NOTE_FONT_MAX, NOTE_FONT_MIN, PIP_PANEL_MAX, PIP_PANEL_MIN,
-    PIP_ZOOM_MAX, PIP_ZOOM_MIN, TIMER_DURATION_MAX, TIMER_DURATION_MIN, TIMER_FONT_MAX,
-    TIMER_FONT_MIN, TIMER_OFFSET_MAX, TIMER_OFFSET_MIN,
+    FULLSCREEN_ZOOM_MAX, FULLSCREEN_ZOOM_MIN, NOTE_ALPHA_MAX, NOTE_ALPHA_MIN, NOTE_FONT_MAX,
+    NOTE_FONT_MIN, PIP_PANEL_MAX, PIP_PANEL_MIN, PIP_ZOOM_MAX, PIP_ZOOM_MIN, TIMER_DURATION_MAX,
+    TIMER_DURATION_MIN, TIMER_FONT_MAX, TIMER_FONT_MIN, TIMER_OFFSET_MAX, TIMER_OFFSET_MIN,
 };
 pub use store::{
     StoreSettings, UpdateSettings, DEFAULT_STORE_GITEE_URL, DEFAULT_STORE_GITHUB_URL,
@@ -2092,6 +2091,17 @@ mod tests {
         let cfg: Config = serde_json::from_str(json).unwrap();
         // serde 用 Default 造出 GeneralSettings，再把空 {} 盖上去：字段保持出厂值
         assert_eq!(cfg.general.temp_cleanup_days, 0);
+    }
+
+    /// 2.3.1 删掉了 `live.window_scale`（放大交给「键帽大小 / 缩放」）。旧配置里还留着它，
+    /// 读入必须**静默忽略**——否则老用户升级后整份配置读不出来、全部回落到出厂值，
+    /// 而且不会有任何提示（`Config` 没开 `deny_unknown_fields`，这条测试钉住这个前提）。
+    #[test]
+    fn removed_live_window_scale_is_ignored() {
+        let json = r#"{"live":{"mode":"window","window_scale":2.5,"browser_port":9001}}"#;
+        let cfg: Config = serde_json::from_str(json).unwrap();
+        assert_eq!(cfg.live.mode, LiveMode::Window, "同一节里的 mode 必须照读");
+        assert_eq!(cfg.live.browser_port, 9001, "同一节里的端口必须照读");
     }
 
     #[test]

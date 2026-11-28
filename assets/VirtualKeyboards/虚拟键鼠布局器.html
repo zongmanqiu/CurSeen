@@ -284,6 +284,14 @@ const MOUSE_LIBS={};
   }
 })();
 
+// ★ 整只鼠标的默认叠放次序（数组末尾=最上层，与运行时画序一致）：
+//   机身 → 左/右键 → 滚轮/侧键 → 移动指示。逐件导入不受这条约束，图层仍由用户自己排。
+//   运行时：backdrop 先画、键帽按布局顺序、指示器**最后画**（见 mod.rs::draw），三处一致。
+const MOUSE_LAYER_RANK={body:0,left:1,right:2,wheelUp:3,wheelDn:3,sideF:4,sideB:4,moveInd:5};
+function orderMouseParts(ids){
+  return ids.slice().sort((a,b)=>(MOUSE_LAYER_RANK[a]??9)-(MOUSE_LAYER_RANK[b]??9));
+}
+
 const COLORS={'mouse.body':'#3a3a36','mouse.button.left':'#5a5a54','mouse.button.right':'#5a5a54','mouse.button.middle':'#8a8a82','mouse.button.forward':'#4a4a44','mouse.button.back':'#4a4a44','mouse.wheel.up':'#8a8a82','mouse.wheel.down':'#707068'};
 function colorOf(role){if(COLORS[role])return COLORS[role];if(role.startsWith('key.function'))return '#4a5560';if(role.startsWith('key.input'))return '#6a6a64';return '#666';}
 
@@ -436,7 +444,8 @@ function addFullMouse(prefix,x,y){
   snapshot();
   const grp=newGroupId();
   S.groups[grp]={name:'鼠标 '+prefix.slice(-1)};
-  const defs=ids.map(pid=>({pid,def:PARTS[pid]}));
+
+  const defs=orderMouseParts(ids).map(pid=>({pid,def:PARTS[pid]}));
   const b=boundsOf(defs.map(({def})=>({x:def.x??0,y:def.y??0,w:def.w,h:def.h})));
   const ox=(x==null?(S.doc.w-b.w)/2:x)-b.x,oy=(y==null?(S.doc.h-b.h)/2:y)-b.y;
   for(const {pid,def} of defs)S.items.push(makeItem(pid,(def.x??0)+ox,(def.y??0)+oy,grp));
@@ -484,7 +493,12 @@ function draw(){
     for(let y=0;y<=S.doc.h;y+=step){ctx.beginPath();ctx.moveTo(sx(0),sy(y));ctx.lineTo(sx(S.doc.w),sy(y));ctx.stroke();}}
   // 零件：组内成员一起高亮，组包围框在循环后统一画
   const sg=selGroup(),picked=pickedSet();
-  S.items.forEach((it,i)=>{
+  // ★ 移动指示器**永远最后画**（2026-11-28 用户口径：侧键 / 滚轮 / 移动指示必须压在
+  //   左右键与机身上面）。运行时它也是最后画的，画布跟着走 → 编辑器与真机所见一致。
+  //   其余零件仍按数组顺序（=用户自己排的图层），此处只把指示器提到最上层。
+  const drawOrder=S.items.map((it,i)=>i)
+    .sort((a,b)=>(S.items[a].kind==='indicator')-(S.items[b].kind==='indicator')||a-b);
+  drawOrder.forEach(i=>{const it=S.items[i];
     const isPicked=picked.has(i)||(!!sg&&it.grp===sg);
     if(it.kind==='indicator'){
       // 移动指示是零件库里的一件，不再全局常驻

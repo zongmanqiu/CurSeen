@@ -623,30 +623,6 @@ impl Module for VirtualKeyboardModule {
                 }
             }
         }
-        // ★ 鼠标移动方向指示器：画在机身之上、键帽之下（用户："机身要能显示移动方向"）。
-        if let Some(ind) = vk_cfg.layout().indicator.clone() {
-            // 指示器挂在鼠标机身上：尺寸绝对定位，但整组随 gap 平移（同 mouse_shift）。
-            let center = Point::new(
-                g.x0 + ind.at.0 * g.unit + g.mouse_shift.0,
-                g.y0 + ind.at.1 * g.unit + g.mouse_shift.1,
-            );
-            let diameter = ind.size * g.unit;
-            let st = vk_cfg.resolve_role(&ind.role, vk_config::StyleState::Idle);
-            let color = if st.border.a() > 0 {
-                st.border
-            } else {
-                st.fill
-            };
-            draw_direction_indicator(
-                list,
-                &ind,
-                center,
-                diameter,
-                self.move_dir,
-                color,
-                POLY_BORDER_W * dpi,
-            );
-        }
         for b in &boxes {
             // 视觉状态（按下色/发光/按下图切换）走 `glow`（开关式高亮）；
             // 几何下沉走 `b.down`（真实按住）——两者已拆开，互不影响。
@@ -891,6 +867,33 @@ impl Module for VirtualKeyboardModule {
                 }
                 list.text_in_box_italic(inner, &b.label, font, style.text, None, b.key.italic);
             }
+        }
+        // ★ 鼠标移动方向指示器：**最后一个画**（2026-11-28 用户口径：侧键 / 滚轮 /
+        //   移动指示永远压在左右键与机身上面，不许被遮挡）。此前它画在键帽之前，
+        //   按住左右键时指示器会被键帽盖住，方向就看不见了；编辑器里它是数组最后一件
+        //   （最上层），两边现在一致。
+        if let Some(ind) = vk_cfg.layout().indicator.clone() {
+            // 指示器挂在鼠标机身上：尺寸绝对定位，但整组随 gap 平移（同 mouse_shift）。
+            let center = Point::new(
+                g.x0 + ind.at.0 * g.unit + g.mouse_shift.0,
+                g.y0 + ind.at.1 * g.unit + g.mouse_shift.1,
+            );
+            let diameter = ind.size * g.unit;
+            let st = vk_cfg.resolve_role(&ind.role, vk_config::StyleState::Idle);
+            let color = if st.border.a() > 0 {
+                st.border
+            } else {
+                st.fill
+            };
+            draw_direction_indicator(
+                list,
+                &ind,
+                center,
+                diameter,
+                self.move_dir,
+                color,
+                POLY_BORDER_W * dpi,
+            );
         }
         list.pop_alpha();
     }

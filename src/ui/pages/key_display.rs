@@ -406,17 +406,10 @@ pub fn build_key_display_page(m: &PanelModel) -> Element {
                             m.live_mode,
                             col1_w,
                         ))
-                        // 窗口等比放大：窗口本身变大、内容重新矢量渲染，窗口捕获抓到的
-                        // 就是大尺寸原图——在直播软件里拉大只会放大像素（用户实测没改善）。
-                        .child(card::slider_row(
-                            "窗口缩放",
-                            m.live_win_scale,
-                            m.live_win_scale_text,
-                            crate::core::config::LIVE_WINDOW_SCALE_MIN,
-                            crate::core::config::LIVE_WINDOW_SCALE_MAX,
-                            2,
-                            col1_w,
-                        ))
+                        // ★ 这里原先有一行「窗口缩放」（0.5–3×）。2026-11-28 用户拍板删掉：
+                        //   放大键盘已有「键帽大小 / 缩放」这一处，而且它三个呈现面
+                        //   同吃；两个放大并存只会让人以为"直播捕获的放大也管浏览器源"
+                        //   （实际只管独立窗口），调完还怪画面糊。
                         .child(card::option_row(
                             "抠图底色",
                             Element::color_picker_opts(
@@ -428,7 +421,8 @@ pub fn build_key_display_page(m: &PanelModel) -> Element {
                         // 浏览器源地址**不展示明文**，只留复制按钮（用户口径）：省得手打，
                         // 也避免有人照着屏幕抄错协议（直播姬会把裸地址补成 https，画面全空）。
                         .child(card::option_row("浏览器源地址", copy_btn, col1_w))
-                        // 「来源尺寸」= 直播软件里浏览器源该填的宽高（2× 像素），随键盘方案变。
+                        // 「来源尺寸」= 直播软件里浏览器源该填的宽高。2026-11-28 起帧跟着
+                        // 页面上报的视口走，照填只为消黑边，不填也不会糊。
                         .child(card::option_row(
                             "来源尺寸",
                             Element::label_signal(m.live_out_size)

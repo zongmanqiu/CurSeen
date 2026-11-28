@@ -24,8 +24,24 @@
   }
   addEventListener('resize', fit);
 
+  // 把**视口像素**报给本机服务：帧按它出，canvas 就与显示 1:1，不会被浏览器二次缩放
+  // （放大即糊的根因就是帧固定在"键帽×2"、页面再 contain 进来源框）。
+  function box() {
+    const d = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+    return Math.round(innerWidth * d) + 'x' + Math.round(innerHeight * d);
+  }
+  let cur = '';
+  let ac = null;
+  addEventListener('resize', () => {
+    if (box() !== cur && ac) ac.abort();
+  });
+
   async function pump() {
-    const r = await fetch('/frames?t=' + Date.now(), { cache: 'no-store' });
+    cur = box();
+    const [bw, bh] = cur.split('x');
+    ac = new AbortController();
+    const r = await fetch('/frames?w=' + bw + '&h=' + bh + '&t=' + Date.now(),
+      { cache: 'no-store', signal: ac.signal });
     if (!r.ok || !r.body) throw new Error('http ' + r.status);
     const rd = r.body.getReader();
     let buf = new Uint8Array(0);

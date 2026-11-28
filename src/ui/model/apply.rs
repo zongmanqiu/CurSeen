@@ -1666,23 +1666,6 @@ impl PanelModel {
             cfg.live.mode = mode;
             changed = true;
         }
-        // 窗口缩放：滑条与输入框对账（三件套），范围/精度与初始化同一来源。
-        let win_scale = slider_pair_sync(
-            &self.live_win_scale,
-            &self.live_win_scale_text,
-            cfg.live.window_scale.clamp(
-                crate::core::config::LIVE_WINDOW_SCALE_MIN,
-                crate::core::config::LIVE_WINDOW_SCALE_MAX,
-            ),
-            crate::core::config::LIVE_WINDOW_SCALE_MIN,
-            crate::core::config::LIVE_WINDOW_SCALE_MAX,
-            0.05,
-            2,
-        );
-        if (cfg.live.window_scale - win_scale).abs() > 1e-3 {
-            cfg.live.window_scale = win_scale;
-            changed = true;
-        }
         // 选择器给的是 RGBA，写回时 alpha 钉死 255：这块表面的透明在窗口捕获里本来就
         // 无效（捕获端出黑底），留个能调的 alpha 只会让人以为它有用。
         let picked = color_to_array(self.live_bg.get());

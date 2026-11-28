@@ -46,6 +46,11 @@ struct Inner {
     frame: Option<Arc<Frame>>,
     seq: u64,
     closed: bool,
+    /// 页面报上来的**视口**像素（`innerWidth×dpr`，`innerHeight×dpr`）：帧按它出，
+    /// canvas 就与显示 1:1，不会被浏览器二次缩放。`None` = 还没有客户端连过。
+    viewport: Option<(u32, u32)>,
+    /// 视口变化的代数：运行时比它就知道"该按新尺寸重出一帧"（键盘静止时没人催帧）。
+    box_epoch: u64,
 }
 
 /// 最新一帧的共享槽：渲染线程 `publish`，HTTP 线程 `wait_new`。
@@ -61,9 +66,35 @@ impl FrameHub {
                 frame: None,
                 seq: 0,
                 closed: true,
+                viewport: None,
+                box_epoch: 0,
             }),
             cv: Condvar::new(),
         })
+    }
+
+    /// 记下页面视口（像素）。变了才推进代数——`serve_frames` 每个连接都带一次尺寸，
+    /// 不变就重出一帧纯属浪费。
+    fn set_box(&self, w: u32, h: u32) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.viewport != Some((w, h)) {
+            g.viewport = Some((w, h));
+            g.box_epoch = g.box_epoch.wrapping_add(1);
+        }
+    }
+
+    fn box_size(&self) -> Option<(u32, u32)> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .viewport
+    }
+
+    pub(crate) fn box_epoch(&self) -> u64 {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .box_epoch
     }
 
     fn publish(&self, w: u32, h: u32, data: Vec<u8>) {
@@ -240,8 +271,13 @@ fn handle(mut sock: TcpStream, hub: Arc<FrameHub>) {
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .unwrap_or("/");
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
 
-    if path.starts_with("/frames") {
+    if route == "/frames" || route == "/frames/" {
+        // 页面每（重）连一次都带视口尺寸：按它出帧才能真正 1:1。
+        if let Some(b) = parse_box(query) {
+            hub.set_box(b.0, b.1);
+        }
         serve_frames(sock, hub);
     } else if path == "/" || path.starts_with("/?") {
         let mut head = format!(
@@ -338,6 +374,62 @@ fn frame_px(bw: f32, bh: f32) -> (u32, u32) {
     )
 }
 
+/// 帧像素上限：4 M px（≈16 MB/帧）。浏览器源开成 4K 时不至于每帧拷几百 MB。
+const MAX_FRAME_PX: f32 = 4_000_000.0;
+/// 跟随视口时的缩放范围：太小/太大都按边界夹，避免异常视口把帧撑爆或缩没。
+const FIT_SCALE_MIN: f32 = 0.25;
+const FIT_SCALE_MAX: f32 = 4.0;
+
+/// 页面上报的视口 → 帧像素（**保持键盘包围盒的宽高比**，页面那边再 contain 一次就是 1:1）。
+///
+/// ★ 为什么要跟视口走（2026-11-28 用户实测「放大以后浏览器源清晰度下降」）：帧原先**只**
+///   按 `包围盒×2` 出，而页面把帧 `contain` 进直播软件的来源宽高。只要来源宽高与
+///   `包围盒×2` 不等（OBS 里拉大、或改了键帽大小/整体缩放却忘了改来源尺寸），浏览器
+///   就要二次缩放——放大即糊，缩小时非整数比也会发虚。按视口出帧后，页面上的缩放比
+///   恒为 1，任何来源尺寸都清晰；「来源尺寸」那一行退化成"照填更好，不填也不糊"。
+///
+/// `box = None`（还没有客户端连过）→ 回落到 `包围盒×2`（与旧行为一致，面板也有数可显示）。
+fn frame_px_in(bw: f32, bh: f32, box_size: Option<(u32, u32)>) -> (u32, u32) {
+    let Some((bw_px, bh_px)) = box_size else {
+        return frame_px(bw, bh);
+    };
+    let (bw_px, bh_px) = (bw_px as f32, bh_px as f32);
+    let s = (bw_px / bw)
+        .min(bh_px / bh)
+        .clamp(FIT_SCALE_MIN, FIT_SCALE_MAX);
+    let mut w = (bw * s).round().max(1.0);
+    let mut h = (bh * s).round().max(1.0);
+    if w * h > MAX_FRAME_PX {
+        let k = (MAX_FRAME_PX / (w * h)).sqrt();
+        w = (w * k).round().max(1.0);
+        h = (h * k).round().max(1.0);
+    }
+    (w as u32, h as u32)
+}
+
+/// 从 `/frames?...&w=1920&h=520&t=...` 里取视口像素；缺项/越界一律当没报。
+fn parse_box(query: &str) -> Option<(u32, u32)> {
+    let mut w = None;
+    let mut h = None;
+    for kv in query.split('&') {
+        let Some((k, v)) = kv.split_once('=') else {
+            continue;
+        };
+        let Ok(n) = v.trim().parse::<u32>() else {
+            continue;
+        };
+        match k.trim() {
+            "w" => w = Some(n),
+            "h" => h = Some(n),
+            _ => {}
+        }
+    }
+    match (w, h) {
+        (Some(w), Some(h)) if (16..=8192).contains(&w) && (16..=8192).contains(&h) => Some((w, h)),
+        _ => None,
+    }
+}
+
 /// 把一份 `DrawList` 按「世界物理坐标 − 包围盒原点」渲进 RGBA 缓冲，输出 2×。
 ///
 /// ★ 倍率有**两个来源**，必须同时给对（B16/B18 两次真机各踩一半）：
@@ -375,7 +467,7 @@ pub(crate) fn publish_from(rt: &Runtime) -> Option<(u32, u32)> {
         rt.web_frames.clear();
         return None;
     };
-    let (w, h) = frame_px(bw, bh);
+    let (w, h) = frame_px_in(bw, bh, rt.web_frames.box_size());
     let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
     {
         let mut slot = rt.web_text.borrow_mut();
@@ -496,6 +588,83 @@ mod tests {
         assert_eq!(b, ((bw * 2.0).round() as u32, (bh * 2.0).round() as u32));
     }
 
+    /// ★ 2026-11-28 用户实测「放大以后浏览器源清晰度下降」：帧原先**只**按 `包围盒×2`
+    /// 出，页面却把它 `contain` 进直播软件的来源宽高——两边不相等就要二次缩放。
+    /// 现在帧跟着页面上报的视口走（宽高比仍是键盘的），页面上缩放比恒为 1。
+    #[test]
+    fn frame_follows_reported_viewport() {
+        let mut rt = Runtime::new(Config::default());
+        rt.config.virtual_keyboard.enabled = true;
+        rt.config.live.mode = LiveMode::Browser;
+        rt.frame();
+        rt.render();
+        let (_, _, bw, bh) = rt
+            .vk
+            .layout_world_bounds(&rt.config.virtual_keyboard)
+            .expect("应有包围盒");
+
+        // 视口 1920×1080（宽受限）⇒ 帧宽应当正好 1920，宽高比与包围盒一致。
+        rt.web_frames.set_box(1920, 1080);
+        publish_from(&rt);
+        let (_, f) = rt
+            .web_frames
+            .wait_new(0, Duration::from_millis(1))
+            .expect("发布后应能取到帧");
+        assert!(
+            (f.w as f32 - 1920.0).abs() <= 1.0,
+            "帧宽应铺满视口宽：{} vs 1920（包围盒 {bw}×{bh}）",
+            f.w
+        );
+        let want_ratio = bw / bh;
+        let got_ratio = f.w as f32 / f.h as f32;
+        assert!(
+            (got_ratio - want_ratio).abs() < want_ratio * 0.02,
+            "帧宽高比必须跟键盘走（{got_ratio:.3} vs {want_ratio:.3}），否则页面要 letterbox + 重采样"
+        );
+        // 换一个更小的视口：帧必须跟着变小（这就是"不按旧尺寸硬放大"）。
+        rt.web_frames.set_box(960, 540);
+        publish_from(&rt);
+        let (_, f2) = rt
+            .web_frames
+            .wait_new(0, Duration::from_millis(1))
+            .expect("换视口后应能取到帧");
+        assert!(f2.w < f.w, "视口减半后帧必须跟着变小：{} → {}", f.w, f2.w);
+    }
+
+    /// 视口报到 4K 也不能把每帧缓冲撑爆：面积上限 4 M px（≈16 MB/帧）。
+    #[test]
+    fn huge_viewport_is_capped() {
+        let mut rt = Runtime::new(Config::default());
+        rt.config.virtual_keyboard.enabled = true;
+        rt.config.live.mode = LiveMode::Browser;
+        rt.frame();
+        rt.render();
+        rt.web_frames.set_box(8192, 8192);
+        publish_from(&rt);
+        let (_, f) = rt
+            .web_frames
+            .wait_new(0, Duration::from_millis(1))
+            .expect("发布后应能取到帧");
+        assert!(
+            (f.w as f32) * (f.h as f32) <= MAX_FRAME_PX * 1.02,
+            "帧面积必须夹在上限内：{}×{}",
+            f.w,
+            f.h
+        );
+    }
+
+    /// 查询串解析：缺项、非数字、离谱值一律当"没报"（回落到包围盒×2）。
+    #[test]
+    fn parse_box_takes_only_sane_wh() {
+        assert_eq!(parse_box("w=1920&h=520&t=17"), Some((1920, 520)));
+        assert_eq!(parse_box("t=1&h=520&w=1920"), Some((1920, 520)));
+        assert_eq!(parse_box("w=1920"), None);
+        assert_eq!(parse_box("w=abc&h=520"), None);
+        assert_eq!(parse_box("w=8&h=520"), None, "太小的视口当没报");
+        assert_eq!(parse_box("w=9000&h=520"), None, "越界当没报");
+        assert_eq!(parse_box(""), None);
+    }
+
     /// ★ 回归（B18，2026-11-17 真机第二次）：文字必须和键帽一起放大到 2×。
     ///
     /// 真机现象是"键帽放大了、字还是原大小，字钉在左上角，看起来整体偏移"——画布的
@@ -580,6 +749,32 @@ mod tests {
         assert!(
             std::net::TcpStream::connect(("127.0.0.1", srv.port())).is_ok(),
             "顺延后的端口必须真能连上"
+        );
+    }
+
+    /// 端到端：页面那条 `GET /frames?w=&h=` 必须真的把视口记进 hub（并推进代数）。
+    ///
+    /// 只测 `parse_box` 不够——路由判断、请求行解析、`set_box` 调用任何一处漏了，
+    /// 帧就还按旧的"包围盒×2"出，画面照样糊，而单测全绿。
+    #[test]
+    fn frames_request_records_viewport() {
+        use std::io::Write;
+        let hub = FrameHub::new();
+        let srv = Server::start(0, hub.clone()).expect("应能绑定随机端口");
+        let mut sock = std::net::TcpStream::connect(("127.0.0.1", srv.port())).expect("连上");
+        sock.set_read_timeout(Some(Duration::from_millis(500))).ok();
+        let _ = sock.write_all(b"GET /frames?w=1920&h=520&t=1 HTTP/1.1\r\nHost: x\r\n\r\n");
+        // 服务端要先读到请求头再记账；给它几毫秒（读不到帧时它会挂着等，不影响断言）。
+        for _ in 0..40 {
+            if hub.box_size() == Some((1920, 520)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(hub.box_size(), Some((1920, 520)), "视口没送达 hub");
+        assert!(
+            hub.box_epoch() > 0,
+            "视口变了必须推进代数（否则静止时不会重出帧）"
         );
     }
 

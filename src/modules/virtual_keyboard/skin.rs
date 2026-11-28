@@ -34,6 +34,18 @@
 //!   九块在位图内部是连续像素，不存在独立 blit 的半像素拼缝（曾以"相邻块互叠 0.75px"
 //!   修复，但总不透明度 < 1 时重叠区双混色又显形；合成方案对任意透明度都干净）。
 //!   未声明切片 = 整图重采样铺满。合成按 `(文件, 切片, W, H)` 缓存，mtime 变化重合成。
+//! - **切边百分比是"源图的哪一段"，不是"键帽的哪里"**：角块按 `k = min(W/sw, H/sh)`
+//!   等比缩小（四角不变形），所以竖长键（1u×2u）上「上 50%」只占键高 25%——这是
+//!   `k` 由**宽度**决定的必然结果，不是错位。想要"切口落在键高一半"就得让角块各向
+//!   异性缩放，那会把头/脚拉长，与切边的目的相反。
+//! - **两侧之和 = 100%（四边都填 50）是合法且常用的配置，中间带就是"中线拉满"**：
+//!   这类对称图（脑袋在两端、肚子在中间）的用法正是"把左右/上下两半各钉在一端、
+//!   中间由中线延伸"——宽键上耳朵留在两端、身体拉长，看起来才自然。
+//!   ★ 2026-11-28 试过把它改成"整轴铺满"，结果宽键（Caps/Shift/Space）被横向拉成
+//!   一条、耳朵糊成横纹（用户当场退回）：**"没有中间带"不等于"不要切边"**。
+//!   这种配置只剩两个真问题，都已修：目标尺寸为奇数时两侧分块必须同宽（`slice_bounds`
+//!   一律 floor，余数归中间带），以及退化带要在**已合成的邻居之间插值**而不是再采样
+//!   源图（`fill_degenerate_gap`）——否则切口两侧半像素错位、描边一粗一细。
 //! - **只作用于矩形键帽**：鼠标 poly 零件（机身/左右键/滚轮/侧键）形状千奇百怪，
 //!   位图拉伸必然走样——鼠标不吃皮肤（调用方对 poly 键不请求皮肤）。
 //! - 皮肤接管底面：不描边、不画侧壁、不填色；**图例文字照画**（文字色仍有效）。
@@ -767,19 +779,14 @@ fn compose_windows(full: &RgbaBitmap, slice: [f32; 4], w: u32, h: u32) -> RgbaBi
     let (sw, sh) = (full.w as f32, full.h as f32);
     let (l, t, r, b) = (slice[0], slice[1], slice[2], slice[3]);
     let k = (w as f32 / sw).min(h as f32 / sh);
-    // 整数边界（列/行各 4 条，相邻共享）。
-    let xs = [
-        0i32,
-        (l * k).round() as i32,
-        w as i32 - (r * k).round() as i32,
-        w as i32,
-    ];
-    let ys = [
-        0i32,
-        (t * k).round() as i32,
-        h as i32 - (b * k).round() as i32,
-        h as i32,
-    ];
+    // 边块宽度一律 **floor**，两侧严格同宽（奇数目标尺寸时多出来的那 1px 归中间带）。
+    // ★ 旧实现是 `[0, round(l*k), w - round(r*k), w]`：139px 宽 + 四边 50% 时得到
+    //   `[0, 70, 69, 139]`——中间窗口宽度为负被整块跳过，第 69 列先被左块写、再被右块
+    //   覆盖，两块内容取自源图相距约 5px 的两处，屏幕上就是一条 1px 竖缝（用户 2026-11-28
+    //   第二次报的"奇数/偶数不好分"）。取 floor 后 = 69 / 1 / 69，左右同宽同缩放。
+    // 整数边界（列/行各 4 条，相邻共享）。几何规则见 `slice_bounds`——判据直接测它，
+    // 生产也只用它，避免"测试测了一份几何、产品跑的是另一份"。
+    let (xs, ys) = slice_bounds(slice, k, w, h);
     let ssx = [0.0f32, l, sw - r, sw];
     let ssy = [0.0f32, t, sh - b, sh];
     let mut out = RgbaBitmap {
@@ -818,8 +825,17 @@ fn compose_windows(full: &RgbaBitmap, slice: [f32; 4], w: u32, h: u32) -> RgbaBi
                         let v1 = sy0 + (dy + 1 - dy0) as f32 * shrink_y;
                         avg_sample(full, u0, u1, v0, v1)
                     } else {
-                        let u = sx0 + (dx - dx0) as f32 * (sx1 - sx0) / dsw;
-                        let v = sy0 + (dy - dy0) as f32 * (sy1 - sy0) / dsh;
+                        // 双线性：目标像素**中心**落到源块中心口径。源块覆盖的连续区间是
+                        // `[sx0-0.5, sx1-0.5]`（像素 i 的中心在 i），目标像素 dx 的中心在
+                        // `dx+0.5` ⇒ 源坐标 = `sx0-0.5 + (dx-dx0+0.5)*shrink`。
+                        // ★ 旧实现取 `sx0 + (dx-dx0)*shrink`，那是块的**左边缘**，与上面
+                        //   面积平均分支的口径差 `0.5*(shrink-1)` 源像素：相邻窗口 shrink
+                        //   不同时（宽键的水平边块、1u×2u 竖键的上下边块），切口两侧各偏
+                        //   半像素，放大后就是一条 1px 台阶（2026-11-28 修）。
+                        //   四边都 50 时中间带 shrink_y = 0，这里正好取到切口两侧各半行，
+                        //   与角块那一行（面积平均）更接近，切口也更平。
+                        let u = sx0 - 0.5 + ((dx - dx0) as f32 + 0.5) * shrink_x;
+                        let v = sy0 - 0.5 + ((dy - dy0) as f32 + 0.5) * shrink_y;
                         sample_bilinear(full, u, v)
                     };
                     let idx = ((dy as u32 * w + dx as u32) * 4) as usize;
@@ -828,7 +844,135 @@ fn compose_windows(full: &RgbaBitmap, slice: [f32; 4], w: u32, h: u32) -> RgbaBi
             }
         }
     }
+    // ★ 退化带（两侧之和吃满该轴 ⇒ 源窗口没有面积）不能"再采样"：源上没有宽度/高度，
+    //   采到的永远是同一行（列）；而相邻块是按 4~5 行做面积平均的，切口处描边一粗一细、
+    //   内容整体偏半个像素——正是用户两次报的"轻微错位"。改为在**已合成**的两个邻居
+    //   之间线性插值，切口两侧严格连续（2026-11-28 第二次修）。
+    fill_degenerate_gap(&mut out, xs, ssx, ys, ssy);
     out
+}
+
+/// 一边的整数宽度（源像素 × k，向下取整）。
+///
+/// ★ 一律 floor、不 round：目标尺寸是奇数时（139px 宽 + 50% 切边 → 69.5），
+///   round 会让两侧变成 70 / 69，中间窗口宽度变负数被跳过，第 69 列被左右各写一次
+///   → 屏幕上一条 1px 竖缝、两边还不对称。floor 让两侧严格同宽，余数 1px 归中间带。
+fn edge_px(slice_px: f32, k: f32, limit: i32) -> i32 {
+    let v = (slice_px * k).floor();
+    if !v.is_finite() || v <= 0.0 {
+        0
+    } else {
+        (v as i32).min(limit.max(0))
+    }
+}
+
+/// 3×3 的整数边界（列 / 行各 4 条，相邻共享）。
+///
+/// **生产与判据共用这一份**：几何规则一旦回退成"两侧各自 round"，奇数尺寸就会
+/// 出现中间窗口宽度为负（被跳过）+ 某一列被两块各写一次，屏幕上是 1px 竖缝。
+fn slice_bounds(slice: [f32; 4], k: f32, w: u32, h: u32) -> ([i32; 4], [i32; 4]) {
+    let dl = edge_px(slice[0], k, w as i32);
+    let dr = edge_px(slice[2], k, w as i32 - dl);
+    let dt = edge_px(slice[1], k, h as i32);
+    let db = edge_px(slice[3], k, h as i32 - dt);
+    (
+        [0, dl, w as i32 - dr, w as i32],
+        [0, dt, h as i32 - db, h as i32],
+    )
+}
+
+/// 补退化带：某轴源窗口没有面积时，该轴上的目标带在源图上不存在对应像素。
+///
+/// 做法是拿**已经合成好**的两侧邻居做线性插值（先列后行：行插值会用到补好的中间列）。
+/// 这样切口两侧的颜色、描边宽度、横向位置都与邻居逐像素连续，不会出现 1px 台阶；
+/// 中间带变成两端颜色之间的缓坡，而不是把源图某一行原样拉满。
+fn fill_degenerate_gap(
+    out: &mut RgbaBitmap,
+    xs: [i32; 4],
+    ssx: [f32; 4],
+    ys: [i32; 4],
+    ssy: [f32; 4],
+) {
+    let (w, h) = (out.w as i32, out.h as i32);
+    // 先列：中间列（源宽为 0）用左右两列插值，覆盖所有行。
+    if ssx[2] - ssx[1] < 0.5 && xs[2] > xs[1] {
+        blend_band(out, xs[1], xs[2], w, Axis::X);
+    }
+    // 再行：中间行用上下两行插值，覆盖所有列（含刚补好的中间列）。
+    if ssy[2] - ssy[1] < 0.5 && ys[2] > ys[1] {
+        blend_band(out, ys[1], ys[2], h, Axis::Y);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Axis {
+    X,
+    Y,
+}
+
+/// 用 `[from, to)` 带两侧的邻居像素线性插值填满这段带。邻居缺失（带贴着边）时
+/// 退化成复制另一侧——仍然连续。
+fn blend_band(out: &mut RgbaBitmap, from: i32, to: i32, limit: i32, axis: Axis) {
+    let (w, h) = (out.w as i32, out.h as i32);
+    let n = (to - from) as f32;
+    if n <= 0.0 {
+        return;
+    }
+    let lo = from - 1; // 左/上邻居
+    let hi = to; // 右/下邻居
+    let has_lo = lo >= 0;
+    let has_hi = hi < limit;
+    if !has_lo && !has_hi {
+        return;
+    }
+    let px = |out: &RgbaBitmap, x: i32, y: i32| -> [f32; 4] {
+        let i = ((y * w + x) * 4) as usize;
+        [
+            out.rgba[i] as f32,
+            out.rgba[i + 1] as f32,
+            out.rgba[i + 2] as f32,
+            out.rgba[i + 3] as f32,
+        ]
+    };
+    for i in from..to {
+        // 0.5 的偏移：让首末两颗与各自邻居相差 1/(2n)，而不是直接等于邻居
+        // （否则带的两端会各出现一行/一列"复制"痕迹）。
+        let t = (i - from) as f32 + 0.5;
+        for j in 0..(if matches!(axis, Axis::X) { h } else { w }) {
+            let (x, y) = match axis {
+                Axis::X => (i, j),
+                Axis::Y => (j, i),
+            };
+            let (xl, yl) = match axis {
+                Axis::X => (lo, j),
+                Axis::Y => (j, lo),
+            };
+            let (xh, yh) = match axis {
+                Axis::X => (hi, j),
+                Axis::Y => (j, hi),
+            };
+            let c = match (has_lo, has_hi) {
+                (true, true) => {
+                    let a = px(out, xl, yl);
+                    let b = px(out, xh, yh);
+                    let f = t / n;
+                    [
+                        a[0] + (b[0] - a[0]) * f,
+                        a[1] + (b[1] - a[1]) * f,
+                        a[2] + (b[2] - a[2]) * f,
+                        a[3] + (b[3] - a[3]) * f,
+                    ]
+                }
+                (true, false) => px(out, xl, yl),
+                (false, true) => px(out, xh, yh),
+                (false, false) => continue,
+            };
+            let idx = ((y * w + x) * 4) as usize;
+            for (ch, v) in c.iter().enumerate() {
+                out.rgba[idx + ch] = v.clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
 }
 
 /// 源区间 `[u0,u1)×[v0,v1)` 的均值颜色（区间钳到图内；用于缩小抗闪）。
@@ -849,7 +993,9 @@ fn avg_sample(bmp: &RgbaBitmap, u0: f32, u1: f32, v0: f32, v1: f32) -> [u8; 4] {
         }
     }
     if n == 0 {
-        return sample_bilinear(bmp, u0, v0);
+        // 空区间：取区间**中心**而不是左下角。旧实现取 `(u0, v0)` = 块的边缘，
+        // 与「目标像素中心 → 源块中心」的口径差半个块宽——退化带上就是那半像素偏移。
+        return sample_bilinear(bmp, (u0 + u1) * 0.5, (v0 + v1) * 0.5);
     }
     let mut out = [0u8; 4];
     for ch in 0..4 {
@@ -1312,6 +1458,175 @@ mod tests {
         assert!(
             px[0] > 60,
             "上边块垂直采样必须覆盖到源图边条底部（y∈[10,12) 白），实测 {px:?}"
+        );
+    }
+
+    /// 四边都 50 时**不是**整图拉伸：两端的 50% 各按 `k` 钉在键的两头，中间由中线延伸。
+    ///
+    /// 2026-11-28 曾把这种配置改成"该方向整轴铺满"，宽键（Caps/Shift/Space）立刻被横向
+    /// 拉成一条、耳朵糊成横纹，用户当场退回。这条判据钉住"切"与"不切"的界线，防止再改。
+    #[test]
+    fn full_slice_pins_halves_at_both_ends_instead_of_stretching() {
+        // 源 100×100：左端 5px 红、中间 90px 绿、右端 5px 蓝。
+        let mut full = solid(100, 100, [0, 200, 0, 255]);
+        for y in 0..100u32 {
+            for x in 0..100u32 {
+                let i = ((y * 100 + x) * 4) as usize;
+                let c = if x < 5 {
+                    [220, 0, 0, 255]
+                } else if x >= 95 {
+                    [0, 0, 220, 255]
+                } else {
+                    [0, 200, 0, 255]
+                };
+                full.rgba[i..i + 4].copy_from_slice(&c);
+            }
+        }
+        // 宽键 5:1（200×40），四边 50% ⇒ k = min(2.0, 0.4) = 0.4。
+        let out = compose_windows(&full, [50.0; 4], 200, 40);
+        let row = 20usize;
+        let px = |x: usize| -> [u8; 4] {
+            let i = (row * 200 + x) * 4;
+            [
+                out.rgba[i],
+                out.rgba[i + 1],
+                out.rgba[i + 2],
+                out.rgba[i + 3],
+            ]
+        };
+        let red = (0..200)
+            .filter(|x| px(*x)[0] > 150 && px(*x)[1] < 80)
+            .count();
+        let blue = (0..200)
+            .filter(|x| px(*x)[2] > 150 && px(*x)[0] < 80)
+            .count();
+        // 5px × k=0.4 = 2px；整图拉伸会变成 10px。上下留 1px 余量给取整/双线性。
+        assert!(
+            (1..=3).contains(&red) && (1..=3).contains(&blue),
+            "左右端色条应是 2px（5px×k=0.4），实测 红={red} 蓝={blue}：
+             这正说明四边 50 把两半按 k 钉在两端，不是整图拉伸"
+        );
+        // 中间那段必须是「源图中线那一列」的延伸（恒为绿），不能出现红蓝被拉进来的痕迹。
+        assert!(
+            (30..170).all(|x| px(x)[1] > 150),
+            "中间带被端点内容污染了（说明窗口边界算错）"
+        );
+    }
+
+    /// 双线性分支必须按**像素中心**取源坐标（与面积平均分支同口径）。
+    ///
+    /// 构造：源 100×100，x<50 黑、x≥50 白；目标 53×100，左右切 5% ⇒ 中间带宽 90px
+    /// 缩到 47px（shrink 1.915，走双线性），源边界 x=50 落在中间带内。
+    /// 判据：**跨边界那颗目标像素必须是灰的**。旧实现按块左边缘取样，整块偏移
+    /// `0.5*(shrink-1)≈0.46` 源像素 → 那颗像素读到近黑（≈11），硬边被挪了半像素。
+    #[test]
+    fn bilinear_branch_samples_pixel_centers() {
+        let mut full = solid(100, 100, [0, 0, 0, 255]);
+        for y in 0..100u32 {
+            for x in 50..100u32 {
+                let i = ((y * 100 + x) * 4) as usize;
+                full.rgba[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+        let out = compose_windows(&full, [5.0, 0.0, 5.0, 0.0], 53, 100);
+        let row = 50usize;
+        let px = |x: usize| out.rgba[(row * 53 + x) * 4];
+        let first = (0..53)
+            .find(|x| px(*x) > 8)
+            .expect("必须能找到硬边的过渡像素");
+        let v = px(first);
+        assert!(
+            (60..=200).contains(&v),
+            "边界过渡像素 x={first} 读数为 {v}（应≈127 的灰）：双线性采样没对齐像素中心，\
+             整块偏了半像素。全行读数={:?}",
+            (0..53).map(px).collect::<Vec<_>>()
+        );
+    }
+
+    /// 目标尺寸为**奇数**时，两端的边块必须同宽（余数 1px 归中间带）。
+    ///
+    /// 用户 2026-11-28 第二次报的"小键盘 Enter 又有轻微错位"就是这一条：139px 宽 + 四边 50%
+    /// ⇒ `l*k = 69.5`。旧实现两侧分别 round 成 70 / 69，中间宽度 -1 直接被跳过，
+    /// 第 69 列先被左块写、再被右块覆盖（两块内容取自源图相距约 5px 处）——
+    /// 屏幕上是一条 1px 竖缝，而且左右两半的缩放比不同（70/336.5 与 69/336.5）。
+    #[test]
+    fn odd_target_gives_both_ends_the_same_width() {
+        let sw = 673.0f32;
+        // 用户那档：139px 宽、四边 50% ⇒ 每边 69、中间 1（旧实现 70 / -1 / 70，
+        // 第 69 列被左右各写一次，且两半缩放比不同）。
+        let k139 = 139.0 / sw;
+        let (xs, ys) = slice_bounds([336.5, 336.0, 336.5, 336.0], k139, 139, 280);
+        assert_eq!(xs, [0, 69, 70, 139], "左右各 69、中间 1px");
+        assert!(
+            xs[2] > xs[1],
+            "中间窗口宽度必须为正——旧实现这里是 -1，整块被跳过"
+        );
+        assert!(ys[2] > ys[1], "上下同理：{}", ys[2] - ys[1]);
+
+        // 一般化：两侧同百分比 ⇒ 同宽；且永远不越界（中间宽度 ≥ 0）。
+        for (pct, w, h) in [
+            (50.0f32, 139u32, 280u32),
+            (50.0, 160, 322),
+            (33.0, 97, 200),
+            (25.0, 139, 139),
+            (5.0, 53, 100),
+        ] {
+            let k = (w as f32 / sw).min(h as f32 / 672.0);
+            let (xs, ys) = slice_bounds([pct, pct, pct, pct], k, w, h);
+            let (dl, dr) = (xs[1] - xs[0], xs[3] - xs[2]);
+            let (dt, db) = (ys[1] - ys[0], ys[3] - ys[2]);
+            assert_eq!(
+                dl, dr,
+                "pct={pct} w={w}: 左右端点块必须同宽，实得 {dl}/{dr}"
+            );
+            assert_eq!(
+                dt, db,
+                "pct={pct} h={h}: 上下端点块必须同高，实得 {dt}/{db}"
+            );
+            assert!(xs[2] >= xs[1] && ys[2] >= ys[1], "中间窗口宽度不能为负");
+        }
+    }
+
+    /// 退化带（上下都 50%，源图上没有中间带）必须与邻居**连续**，不能出现错位台阶。
+    ///
+    /// 构造：源 100×100 **纵向完全恒定**——一条竖直黑条纹（x∈[18,24)）+ 绿底，
+    /// 目标 40×97、四边 50% ⇒ 上下块各 20 行、中间带 57 行。
+    /// 源图上任意两行的内容完全相同，所以输出里**任何相邻两行的差异都只能来自采样口径**：
+    /// 旧实现中间带按"块左边缘"取源坐标（横向偏半格 ≈2.3 源像素、还从面积平均退化成
+    /// 双线性），切口两侧的条纹位置与锐度都对不上——这正是用户说的"轻微错位"。
+    #[test]
+    fn degenerate_band_lines_up_with_its_neighbours() {
+        let mut full = solid(100, 100, [0, 200, 0, 255]);
+        for y in 0..100u32 {
+            for x in 18..24u32 {
+                let i = ((y * 100 + x) * 4) as usize;
+                full.rgba[i..i + 4].copy_from_slice(&[0, 0, 0, 255]);
+            }
+        }
+        let out = compose_windows(&full, [50.0; 4], 40, 97);
+        let px = |x: usize, y: usize| {
+            let i = (y * 40 + x) * 4;
+            [
+                out.rgba[i] as i32,
+                out.rgba[i + 1] as i32,
+                out.rgba[i + 2] as i32,
+            ]
+        };
+        let mut worst = (0i32, 0usize);
+        for y in 1..97 {
+            for x in 0..40 {
+                let (a, b) = (px(x, y), px(x, y - 1));
+                let d = (0..3).map(|k| (a[k] - b[k]).abs()).max().unwrap_or(0);
+                if d > worst.0 {
+                    worst = (d, y);
+                }
+            }
+        }
+        assert!(
+            worst.0 <= 4,
+            "第 {} 行出现 {} 级的行间跳变（源图纵向恒定，应为 0）：退化带与邻居错位了",
+            worst.1,
+            worst.0
         );
     }
 

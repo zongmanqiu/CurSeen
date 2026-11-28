@@ -919,12 +919,6 @@ pub struct LiveLayerSettings {
     ///   而这块画板会挡住它那一块的鼠标，"摆到不碍事的地方"是它的正常用法。
     #[serde(default = "default_live_pos")]
     pub pos: [i32; 2],
-    /// 独立窗口的**等比放大**倍数（1.0 = 键盘实际大小；0.5–3.0，出厂 1.0）。
-    /// ★ 为什么需要：窗口捕获抓的是这扇窗的**实际像素**，直播里再拉大只会把像素放大、
-    ///   越拉越糊（用户实测：放大尺寸没有改善）。要清晰只能让窗口本身更大——本程序按
-    ///   这个倍数把键盘**重新矢量渲染**到更大的窗口里，抓到的就是大尺寸原图。
-    #[serde(default = "default_live_window_scale")]
-    pub window_scale: f32,
     /// 抠图底色（RGB + 固定不透明）。alpha 位保留只为与其它颜色字段同形（`[u8; 4]`），
     /// 面板上的选择器**不带透明度滑杆**，写回时一律钉 255。
     #[serde(default = "default_live_bg", deserialize_with = "de_live_bg")]
@@ -936,24 +930,15 @@ pub struct LiveLayerSettings {
     pub browser_port: u16,
 }
 
-/// 独立窗口缩放的取值范围（面板滑条与配置夹取共用这一份）。
-pub const LIVE_WINDOW_SCALE_MIN: f32 = 0.5;
-pub const LIVE_WINDOW_SCALE_MAX: f32 = 3.0;
-
 impl Default for LiveLayerSettings {
     fn default() -> Self {
         Self {
             mode: LiveMode::Desktop,
             pos: default_live_pos(),
-            window_scale: default_live_window_scale(),
             bg: default_live_bg(),
             browser_port: default_browser_port(),
         }
     }
-}
-
-pub(crate) fn default_live_window_scale() -> f32 {
-    1.0
 }
 
 pub(crate) fn default_live_pos() -> [i32; 2] {

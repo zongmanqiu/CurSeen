@@ -19,7 +19,7 @@ cargo run --example gen_update_bat -- <程序目录> <zip 路径> <exe 文件名
 
 ## 文件
 
-共 27 个，全量清单以 `Cargo.toml` 的 `[[example]]` 为准；下面只列常驻判据用的，其余是一次性诊断探针。
+共 28 个，全量清单以 `Cargo.toml` 的 `[[example]]` 为准；下面只列常驻判据用的，其余是一次性诊断探针。
 
 - `shape_probe.rs`：箭头"一体成型"与序号"圆内居中"的像素判据（被 `src/modules/drawing/*`
   多处注释引用为验收标准）。

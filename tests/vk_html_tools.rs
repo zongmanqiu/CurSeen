@@ -27,6 +27,8 @@ const FIXTURES: &[(&str, usize)] = &[
     ("backdrop_text_and_save.js", 15),
     ("preset_game_and_outline.js", 18),
     ("outline_refresh_paths.js", 3),
+    // 图层判据（2026-11-28）：侧键/滚轮/移动指示压住左右键与机身；当前 9 条断言。
+    ("mouse_layer_order.js", 9),
 ];
 
 fn repo_root() -> PathBuf {
