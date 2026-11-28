@@ -656,17 +656,13 @@ mod tests {
 
     /// 在临时目录写脚本并 sync 出宿主。目录名带内容指纹避免并行互相掏空。
     fn host_with(files: &[(&str, &str)], active: &[&str]) -> (PathBuf, CompanionHost) {
-        let dir = std::env::temp_dir().join(format!(
-            "curseen_companion_{}_{:x}",
-            std::process::id(),
-            files
-                .iter()
-                .map(|(n, c)| format!("{n}:{}", c.len()))
-                .collect::<Vec<_>>()
-                .concat()
-                .len()
-                .wrapping_mul(1_000_003)
-        ));
+        // 目录名带每次调用的唯一序号：旧版按"文件内容哈希"派生，两个用相同脚本集的
+        // 测试在 `cargo test` 默认并行下会拿到同一个目录并互相 remove_dir_all，
+        // 表现为"脚本应加载成功"这类随机假阴性（2026-11-28 实测）。
+        static HOST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = HOST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("curseen_companion_{}_{seq:x}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for (rel, body) in files {

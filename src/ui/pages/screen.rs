@@ -220,8 +220,8 @@ pub fn build_screen_page(m: &PanelModel) -> Element {
         .child(title)
         .child(body.visible_when(move || exp.get()));
 
-    // ── 画中画放大（独立原生模块）：父卪（开关在标题行）+ 两张子卪「位置 / 显示」。
-    // 子卪结构与击键回显同型（方位下拉 + 偏移滑条 / 尺寸倍率色板），同一个名字
+    // ── 画中画放大（独立原生模块）：父卡（开关在标题行）+ 两张子卡「位置 / 显示」。
+    // 子卡结构与击键回显同型（方位下拉 + 偏移滑条 / 尺寸倍率色板），同一个名字
     // 在不同页里指同一类参数，用户只学一次。位置在前：方位与偏移决定
     // "在哪儿"，是用户最先要碰的；宽高/倍率/边框色都是"长什么样"。
     let pip_expanded = m.expand("other.magnifier.pip");
@@ -232,7 +232,7 @@ pub fn build_screen_page(m: &PanelModel) -> Element {
         .switch(m.pip_enabled)
         .body({
             let mut col = Element::col();
-            // ── 快捷键（子卪，2026-09-26 用户口径：快捷键单独一张子卡，与「位置 / 显示」
+            // ── 快捷键（子卡，2026-09-26 用户口径：快捷键单独一张子卡，与「位置 / 显示」
             //    同型；行名也从「启停快捷键」简化为「快捷键」）。出厂留空，配置后按一次
             //    激活、再按退出。与全屏放大同款 hotkey_row。
             let (sub_title, sub_body, sub_exp) = FeatureCard::new("快捷键", pip_hk_expanded)
@@ -247,7 +247,7 @@ pub fn build_screen_page(m: &PanelModel) -> Element {
             col = col
                 .child(sub_title)
                 .child(sub_body.visible_when(move || sub_exp.get()));
-            // ── 位置（子卪：方位下拉 + 两向偏秿，与击键回显的「位置」同型）──
+            // ── 位置（子卡：方位下拉 + 两向偏移，与击键回显的「位置」同型）──
             // 偏移是屏幕宽/高的百分比（0–50）：贴边时把面板从边上往屏内挪。
             // 只有两根而不是四根：方位已经决定了贴哪条边，四根里永远有两根
             // 是无效项；垂直偏移抬高即可让开任务栏（2026-09-21 用户报告）。
@@ -284,7 +284,7 @@ pub fn build_screen_page(m: &PanelModel) -> Element {
             col = col
                 .child(sub_title)
                 .child(sub_body.visible_when(move || sub_exp.get()));
-            // ── 显示（子卪：宽高 / 倍率 / 边框色——"长什么样"的事都在这里）──
+            // ── 显示（子卡：宽高 / 倍率 / 边框色——"长什么样"的事都在这里）──
             let (sub_title, sub_body, sub_exp) = FeatureCard::new("显示", pip_display_expanded)
                 .body(
                     Element::col()
@@ -375,14 +375,10 @@ mod tests {
         &SRC[..cut]
     }
 
-    /// 结构门禁：倍率调节是**内置快捷键**（Ctrl+Win+滚轮，见
-    /// `platform::input::mouse` 的 WM_MOUSEWHEEL 注释），面板不得再出现任何
-    /// 倍率快捷键配置行（2026-09-21 用户拍板"不需要暴露给用户"）。
-    ///
-    /// 为什么用结构门禁：面板行的渲染是无头环境观察不到的事；行一旦回潮，
-    /// ★ 结构门禁：画中画卡**不得回潮**旧的「倍率+ / 倍率−」快捷键行。
-    ///
-    /// 为什么用结构门禁：面板行的渲染是无头环境观察不到的事；行一旦回潮，
+    /// ★ 结构门禁：画中画卡**不得回潮**旧的「倍率+ / 倍率−」快捷键行。倍率调节是
+    /// **内置快捷键**（Ctrl+Win+滚轮，见 `platform::input::mouse` 的 WM_MOUSEWHEEL
+    /// 注释），面板不得再出现任何倍率快捷键配置行（2026-09-21 用户拍板"不需要暴露
+    /// 给用户"）。为什么用结构门禁：面板行的渲染是无头环境观察不到的事；行一旦回潮，
     /// 用户就会在设置里看到一个改了也不生效的键位框（旧版 Ctrl+Alt+=/- 正是
     /// 这样一副"看着能配、实际无效"的死态）。
     /// ★ 2026-09-25「画中画放大」从工具页搬进本页，这条门禁跟着卡走。

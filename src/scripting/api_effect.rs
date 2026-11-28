@@ -117,6 +117,13 @@ pub fn register_effect_api(lua: &Lua) -> mlua::Result<()> {
     globals.set(
         "clamp",
         lua.create_function(|_, (v, lo, hi): (f32, f32, f32)| -> mlua::Result<f32> {
+            // f32::clamp 在 lo > hi 时 panic；NaN 边界同样会炸。脚本写错不该拖垮宿主
+            // （渲染帧内 panic = 进程闪退），非法区间直接报错给 Lua，合法区间按 clamp 处理。
+            if lo > hi || lo.is_nan() || hi.is_nan() || !lo.is_finite() || !hi.is_finite() {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "clamp 的边界非法：lo={lo} hi={hi}（要求 lo <= hi 且都是有限数）"
+                )));
+            }
             Ok(v.clamp(lo, hi))
         })?,
     )?;

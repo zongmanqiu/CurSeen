@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "kind": "style",
+  "id": "map-ddnet",
+  "name": "地图-ddnet",
+  "tokens": {
+    "unit": 32,
+    "scale": 1.0,
+    "fill": "#1E2026FF",
+    "text": "#F2F2ECFF",
+    "border": "#00000080",
+    "side": "#00000000",
+    "gap": 2.0,
+    "font_size": 13.0,
+    "depth": 0.0,
+    "radius": 6.0,
+    "press_hue": 120.0,
+    "map_image": "Tutorial.png"
+  },
+  "overall": [
+    "unit",
+    "scale",
+    "gap",
+    "font_size",
+    "radius",
+    "press_hue"
+  ],
+  "roles": {
+    "key": {
+      "idle": {
+        "fill": "#1E2026FF",
+        "text": "#F2F2ECFF",
+        "border": "#00000080",
+        "text_outline": "#000000FF"
+      }
+    },
+    "mouse": {
+      "idle": {
+        "fill": "#1E2026FF",
+        "text": "#F2F2ECFF",
+        "border": "#F2F2ECFF"
+      },
+      "pressed": {
+        "fill": "#353B4AFF",
+        "text": "#FFFFFFFF",
+        "border": "#F2F2ECFF"
+      }
+    }
+  },
+  "states": {}
+}

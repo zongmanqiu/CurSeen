@@ -11,6 +11,9 @@
 //!   4. **挂载目录覆盖**：API.md 里以 `assets/lua/` 开头的目录都要出现（漏了 `KeySound/`
 //!      模型就不知道键音脚本该放哪）。
 //!
+//! 判据的前提取决于同级 `CurSeen-Scripts/` 仓（它不在主仓版本控制里）：不在就打印
+//! SKIPPED 并返回——那是"没测"，不是通过；在而读不到才算真红。
+//!
 //! 另有两条交付物门禁：随包文本必须与 `build/` 一致；虚拟键盘 JSON 示例可解析且引用不悬空。
 
 use std::collections::HashMap;
@@ -23,6 +26,25 @@ fn repo_root() -> PathBuf {
 /// 官方 AI 包根（同级 CurSeen-Scripts 仓库）。
 fn ai_pack_dir() -> PathBuf {
     repo_root().join("../CurSeen-Scripts/Packs/AI")
+}
+
+/// 同级脚本仓**不在主仓版本控制里**：只克隆主仓的人手上没有 `CurSeen-Scripts/`。
+/// 那时这些判据是"没测"，不是通过——所以打印 SKIPPED 后直接返回（既不 panic，
+/// 也不假装 ok）。跳过条件只看"同级仓根目录在不在"这一件事：仓在而 `Packs/AI` 或
+/// 速查文件读不到，一律真红（那正是 AI 包被删 / 改名的形状）。
+fn ai_pack_or_skip(test: &str) -> Option<PathBuf> {
+    let root = repo_root();
+    if !root.join("../CurSeen-Scripts").is_dir() {
+        println!("SKIPPED {test}: 同级 CurSeen-Scripts 仓不在——这些判据未测，不是通过");
+        return None;
+    }
+    let dir = ai_pack_dir();
+    assert!(
+        dir.is_dir(),
+        "同级 CurSeen-Scripts 仓在，却没有 Packs/AI——官方 AI 包被删了？宿主 AI 对话窗仍直接\
+         读该包的 ai_chat_api.txt；要么恢复它，要么连同这些门禁另立一轮删除"
+    );
+    Some(dir)
 }
 
 fn read(path: &Path) -> String {
@@ -155,8 +177,11 @@ fn registry_param_type_names(src: &str) -> Vec<String> {
 
 #[test]
 fn ai_reference_covers_every_api_md_callback() {
+    let Some(pack) = ai_pack_or_skip("ai_reference_covers_every_api_md_callback") else {
+        return;
+    };
     let md = read(&repo_root().join("assets/lua/API.md"));
-    let txt = read(&ai_pack_dir().join("scripts/ai_chat_api.txt"));
+    let txt = read(&pack.join("scripts/ai_chat_api.txt"));
 
     let names = api_md_callback_names(&md);
     assert!(
@@ -187,8 +212,12 @@ fn ai_reference_covers_every_api_md_callback() {
 /// ext 方法与 ExtImage 成员：API.md 的 `成员` 表逐项覆盖。
 #[test]
 fn ai_reference_covers_every_ext_method_and_extimage_member() {
+    let Some(pack) = ai_pack_or_skip("ai_reference_covers_every_ext_method_and_extimage_member")
+    else {
+        return;
+    };
     let md = read(&repo_root().join("assets/lua/API.md"));
-    let txt = read(&ai_pack_dir().join("scripts/ai_chat_api.txt"));
+    let txt = read(&pack.join("scripts/ai_chat_api.txt"));
 
     let names = api_md_table_names(&md, "成员");
     assert!(
@@ -224,8 +253,11 @@ fn ai_reference_covers_every_ext_method_and_extimage_member() {
 /// schema 的参数类型：`registry.rs` 注册了哪些，速查就得写哪些。
 #[test]
 fn ai_reference_covers_every_param_type() {
+    let Some(pack) = ai_pack_or_skip("ai_reference_covers_every_param_type") else {
+        return;
+    };
     let reg = read(&repo_root().join("src/scripting/registry.rs"));
-    let txt = read(&ai_pack_dir().join("scripts/ai_chat_api.txt"));
+    let txt = read(&pack.join("scripts/ai_chat_api.txt"));
 
     let names = registry_param_type_names(&reg);
     assert!(
@@ -252,8 +284,11 @@ fn ai_reference_covers_every_param_type() {
 /// 挂载目录：API.md §10 里点名的每个 `assets/lua/...` 都要在速查里出现。
 #[test]
 fn ai_reference_covers_every_mount_directory() {
+    let Some(pack) = ai_pack_or_skip("ai_reference_covers_every_mount_directory") else {
+        return;
+    };
     let md = read(&repo_root().join("assets/lua/API.md"));
-    let txt = read(&ai_pack_dir().join("scripts/ai_chat_api.txt"));
+    let txt = read(&pack.join("scripts/ai_chat_api.txt"));
 
     let dirs = api_md_lua_directories(&md);
     assert!(
@@ -271,8 +306,11 @@ fn ai_reference_covers_every_mount_directory() {
 
 #[test]
 fn ai_reference_ships_into_build_directory() {
+    let Some(pack) = ai_pack_or_skip("ai_reference_ships_into_build_directory") else {
+        return;
+    };
     for name in ["ai_chat_api.txt", "ai_chat.lua"] {
-        let src = ai_pack_dir().join("scripts").join(name);
+        let src = pack.join("scripts").join(name);
         let dst = repo_root()
             .parent()
             .unwrap()
@@ -293,12 +331,16 @@ fn ai_reference_ships_into_build_directory() {
     }
 }
 
-/// 速查里的虚拟键盘 JSON 示例必须是**合法 JSON**，且 `base_layout` 指向真实存在的
-/// 内置方案、`keys` 引用的样式都在 `styles` 表里——示例是给 AI 抄的模板，引用悬空
-/// 就是在教 AI 写加载不出来的方案（2026-09-30 用户要求补虚拟键盘参考时一并钉住）。
+/// 速查里的虚拟键盘 JSON 示例必须过产品自己的严格解析与静态校验（2.3.0 资产模型：
+/// layout / style / keyboard 三种 `kind`）。示例是给 AI 抄的模板，字段名或角色路径
+/// 漂移就会教 AI 写出“丢进去不出现”的文件（2026-09-30 用户要求补参考时钉住，
+/// 2026-11-18 随布局/风格拆分改口径）。
 #[test]
-fn ai_reference_vk_example_is_valid_json_with_resolvable_references() {
-    let txt = read(&ai_pack_dir().join("scripts/ai_chat_api.txt"));
+fn ai_reference_vk_example_parses_and_validates() {
+    let Some(pack) = ai_pack_or_skip("ai_reference_vk_example_parses_and_validates") else {
+        return;
+    };
+    let txt = read(&pack.join("scripts/ai_chat_api.txt"));
 
     // 抽 ```json 围栏块。
     let mut blocks: Vec<String> = Vec::new();
@@ -322,45 +364,19 @@ fn ai_reference_vk_example_is_valid_json_with_resolvable_references() {
         blocks.len()
     );
 
-    let v: serde_json::Value = serde_json::from_str(&blocks[0])
-        .unwrap_or_else(|e| panic!("虚拟键盘示例不是合法 JSON：{e}"));
-    assert!(v.get("name").is_some(), "示例缺 name（面板下拉显示名）");
-
-    // base_layout 必须指向真实内置方案（assets/VirtualKeyboards/<id>.json）。
-    let base = v
-        .get("base_layout")
-        .and_then(|b| b.as_str())
-        .expect("示例应有 base_layout（纯样式方案靠它引用出厂几何）");
+    let origin = "CurSeen-Scripts/Packs/AI/scripts/ai_chat_api.txt#完整示例 4";
+    let asset = curseen_ui::modules::virtual_keyboard::asset::parse_asset(&blocks[0], origin)
+        .unwrap_or_else(|e| panic!("示例过不了严格解析：{e:?}"));
     assert!(
-        repo_root()
-            .join("assets/VirtualKeyboards")
-            .join(format!("{base}.json"))
-            .exists(),
-        "base_layout 指向的 {base}.json 不存在——AI 会照抄出加载失败的方案"
+        matches!(
+            asset,
+            curseen_ui::modules::virtual_keyboard::asset::AssetDoc::Style(_)
+        ),
+        "示例应是 kind=style（布局与风格分开后，纯外观示例不再带几何）"
     );
-
-    // keys 里引用的样式必须在 styles 表里有定义（引用悬空 = 静默回落兜底样式）。
-    let styles = v
-        .get("styles")
-        .and_then(|s| s.as_object())
-        .expect("示例应有 styles 表");
-    if let Some(keys) = v.get("keys").and_then(|k| k.as_object()) {
-        for (key, ov) in keys {
-            if let Some(style) = ov.get("style").and_then(|s| s.as_str()) {
-                assert!(
-                    styles.contains_key(style),
-                    "keys.{key} 引用的样式 `{style}` 不在 styles 表里"
-                );
-            }
-        }
-    }
-
-    // controls 的 bind 必须带路径（空 bind 的控件会被宿主跳过）。
-    if let Some(controls) = v.get("controls").and_then(|c| c.as_array()) {
-        for c in controls {
-            let bind = c.get("bind").and_then(|b| b.as_str()).unwrap_or("");
-            assert!(!bind.is_empty(), "controls 里出现空 bind：{c}");
-        }
+    assert!(!asset.name().is_empty(), "示例缺 name（面板下拉显示名）");
+    if let Err(errors) = curseen_ui::modules::virtual_keyboard::asset::validate_asset(&asset) {
+        panic!("示例过不了静态校验：{errors:?}");
     }
 }
 
@@ -402,7 +418,10 @@ fn draw_once(
 /// 必须真的能被生产引擎跑起来——否则提示词又在教模型写废脚本。
 #[test]
 fn ai_reference_hover_example_actually_runs() {
-    let txt = read(&ai_pack_dir().join("scripts/ai_chat_api.txt"));
+    let Some(pack) = ai_pack_or_skip("ai_reference_hover_example_actually_runs") else {
+        return;
+    };
+    let txt = read(&pack.join("scripts/ai_chat_api.txt"));
     let code = fenced_block_after(&txt, "## 完整示例 3：悬浮标", "```lua\n");
 
     let dir = std::env::temp_dir().join(format!("curseen_ai_hover_{}", std::process::id()));

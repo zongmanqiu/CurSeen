@@ -1,6 +1,6 @@
-//! 拖尾效果目录：全部来自 `assets/MouseTrail/` 下的 Lua 脚本。
+//! 拖尾效果目录：全部来自 `assets/lua/MouseTrail/` 下的 Lua 脚本。
 //!
-//! 2.0 起所有内置拖尾特效都已改写为 Lua 脚本（见 `main/assets/MouseTrail/`），所以这里
+//! 2.0 起所有内置拖尾特效都已改写为 Lua 脚本（见 `assets/lua/MouseTrail/`），所以这里
 //! 不再有"内置注册表 + 用户脚本"两套来源——下拉里只有 Lua 脚本，id 即文件名（裸 stem）。
 //!
 //! 面板每次打开面板都会重建 [`EffectCatalog`]（即重扫目录），所以新放进目录的脚本下次开
@@ -16,7 +16,7 @@ use windui::prelude::*;
 
 use crate::scripting::{LuaEffectRegistry, ParamDef};
 
-/// 用户脚本目录（相对 exe 同级 `assets/MouseTrail`）。
+/// 用户脚本目录（相对 exe 同级 `assets/lua/MouseTrail`，见 `core::paths::mousetrail_dir`）。
 pub use crate::core::paths::mousetrail_dir;
 
 /// 一次扫描的结果：id 列表 / 显示名列表 / schema 表（三者同序或同键）。
@@ -31,7 +31,7 @@ pub struct EffectCatalog {
     pub names: Signal<Vec<String>>,
     /// 每个 id 的参数声明（供动态 UI）。
     schemas: Rc<RefCell<HashMap<String, Vec<ParamDef>>>>,
-    /// 重扫闭包：目录来源可能不止一个（见 [`hoverdot_catalog`]），扫法各自不同，
+    /// 重扫闭包：目录来源可能不止一个（见 [`EffectCatalog::hoverdot`]），扫法各自不同，
     /// 把"怎么扫"封在闭包里，[`EffectCatalog::refresh`] 与构造共用同一份逻辑。
     rescan: Rc<dyn Fn() -> Scanned>,
 }
@@ -56,7 +56,7 @@ impl EffectCatalog {
         }
     }
 
-    /// 悬浮标脚本目录（`assets/HoverDot/`，id = 裸 stem）。
+    /// 悬浮标脚本目录（`assets/lua/HoverDot/`，id = 裸 stem）。
     ///
     /// ★ 2026-09-26 用户口径定稿：`scripts/` 里的通用脚本**不做**悬浮标下拉的统一
     /// 收录——用户要复合效果（拖尾 + 点击声音 + …）走复合脚本宿主（`role="composite"`，
@@ -165,7 +165,7 @@ fn shorten(name: &str) -> String {
     out
 }
 
-/// 扫 `assets/MouseTrail/`，返回 (id 列表, 显示名列表, schema 表)。顺序按 id 字典序。
+/// 扫 `assets/lua/MouseTrail/`，返回 (id 列表, 显示名列表, schema 表)。顺序按 id 字典序。
 fn scan(scripts_dir: &Path) -> Scanned {
     let mut reg = LuaEffectRegistry::new(scripts_dir);
     reg.scan();

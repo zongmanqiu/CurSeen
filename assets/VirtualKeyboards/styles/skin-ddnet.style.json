@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "kind": "style",
+  "id": "skin-ddnet",
+  "name": "皮肤-ddnet",
+  "tokens": {
+    "unit": 32,
+    "scale": 1.0,
+    "fill": "#23252DFF",
+    "text": "#F2F2ECFF",
+    "border": "#00000000",
+    "side": "#00000000",
+    "gap": 2.0,
+    "font_size": 13.0,
+    "depth": 0.0,
+    "press_hue": 120.0
+  },
+  "overall": [
+    "unit",
+    "scale",
+    "gap",
+    "font_size",
+    "press_hue"
+  ],
+  "roles": {
+    "key": {
+      "idle": {
+        "fill": "#23252DFF",
+        "text": "#F2F2ECFF",
+        "border": "#00000000",
+        "image": "froghat.svg"
+      }
+    },
+    "mouse": {
+      "idle": {
+        "fill": "#23252DFF",
+        "text": "#F2F2ECFF",
+        "border": "#F2F2ECFF"
+      },
+      "pressed": {
+        "fill": "#3A4152FF",
+        "text": "#FFFFFFFF",
+        "border": "#F2F2ECFF"
+      }
+    }
+  },
+  "states": {}
+}

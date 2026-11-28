@@ -121,7 +121,7 @@ pub(crate) fn build_param_cell(
             col1_w,
         ),
         EffectParamCell::Image { label, sig, .. } => {
-            // 本期仅契约：显示路径输入框，真正的图片加载/绘制留待接入悬浮标时实现。
+            // 图片参数行：路径输入框（png 悬浮标已接入，加载/绘制见 `trail::hover_dot`）。
             // 宽度对齐快捷键框（2026-09-29 用户反馈：路径/文本框太窄放不下 URL）。
             card::option_row(
                 &label,
@@ -175,8 +175,8 @@ pub fn build_trail_page(m: &PanelModel) -> Element {
     let trail_expanded = m.expand("trail");
     let hover_expanded = m.expand("hover");
     // ★ 2026-09-22 用户口径：「点击效果」「点击声音」也要能折叠（此前是 `.always_open()`）。
-    //   与其它父卡同款 —— id 进 `CARD_IDS`、信号会落盘、出厂默认展开
-    //   （见 `core::config::default_card_expanded`），所以观感与"恒展开"时一致。
+    //   与其它父卡同款 —— id 进 `CARD_IDS`、信号会落盘、出厂一律收起
+    //   （2026-09-25 晚口径，见 `core::config::default_card_expanded`）。
     let ripple_expanded = m.expand("ripple");
     let sound_expanded = m.expand("sound");
 
@@ -198,7 +198,7 @@ pub fn build_trail_page(m: &PanelModel) -> Element {
 
     // ── 拖尾效果 ──
     // 效果下拉走信号表（`m.catalog.names`）：每次打开面板都重新扫一遍
-    // `assets/MouseTrail/`，用户新放进目录的 Lua 效果下次开面板即可选到。
+    // `assets/lua/MouseTrail/`，用户新放进目录的 Lua 效果下次开面板即可选到。
     //
     // 参数段不再写死：每段参数都来自脚本 `schema()`，由 `m.effect_params` 这个信号表驱动。
     // 选中特效变化（或开关切到别的脚本）时 `apply_to` 整批重建 `m.effect_params`，
@@ -215,7 +215,7 @@ pub fn build_trail_page(m: &PanelModel) -> Element {
         .child(body.visible_when(move || exp.get()));
 
     // ── 悬浮标 ──
-    // ★ 每类型一个独立脚本（assets/HoverDot/<type>.lua）：下拉列出目录里的全部脚本，
+    // ★ 每类型一个独立脚本（assets/lua/HoverDot/<type>.lua）：下拉列出目录里的全部脚本，
     // 参数区由脚本 schema 驱动（与拖尾特效同一套 host_signal 机制）；png 类型的图片
     // 导入是专属行（选图 → 复制进本目录 → 配置只记文件名）。
     let (title, body, exp) = FeatureCard::new("悬浮标", hover_expanded)
@@ -281,7 +281,7 @@ pub fn build_trail_page(m: &PanelModel) -> Element {
     // + 正文参数（脚本 schema 驱动，`host_signal` 换效果整批重建）。
     // ★ 子卡**没有开关**——启停就住在下拉首项「关闭」里；全项目其它子卡也不带
     //   开关，口径一致。
-    // 键行短名（声音卡五行）；子卡标题用带"波纹"后缀的长名（见下）。
+    // 键行短名（声音卡五行）；子卡标题用带"效果"后缀的长名（见下）。
     let key_labels = ["左键", "右键", "中键", "侧键1", "侧键2"];
     let key_names = ["左键效果", "右键效果", "中键效果", "侧键1效果", "侧键2效果"];
     let (title, body, exp) = FeatureCard::new("点击效果", ripple_expanded)

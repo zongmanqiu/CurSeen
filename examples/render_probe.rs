@@ -820,7 +820,8 @@ fn verify_shot_edit_toolbar_pixels(report: &mut Report, screen: ScreenRect, out_
     //   标注态那份就会取样到空气里 —— 而判据报出来是"16 颗按钮全无像素"，
     //   看着像渲染坏了，其实是**量错了地方**。
     //   这正是"落点必须与 draw 同一取值"那条铁律的像素版。
-    let mut shots: Vec<(&str, Option<Rect>, Vec<(ToolbarAction, Rect)>)> = Vec::new();
+    type Shot = (&'static str, Option<Rect>, Vec<(ToolbarAction, Rect)>);
+    let mut shots: Vec<Shot> = Vec::new();
     for (label, shot_edit, anchor) in [("编辑态", true, Some(sel)), ("标注态", false, None)] {
         let cells = toolbar::layout(screen, 1.0, anchor, shot_edit).cells;
         shots.push((label, anchor, cells));

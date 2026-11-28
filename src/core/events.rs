@@ -380,7 +380,7 @@ pub enum UiMsg {
     /// 用户点了「检查更新」：由 UI 线程从配置取两条清单地址与当前源，再起后台线程。
     UpdateCheck,
     /// 更新流程的一步进展（检查 / 下载）。 [`crate::update::UpdateEvent`] 是事件载荷，
-    /// 定义在 `update` 子系统内部以保持该子系统自洽；它是纯数据，`Clone + Send`。
+    /// 定义就在本文件（下方 `pub enum UpdateEvent`）以保持消息契约集中在 `core::events`；它是纯数据，`Clone + Send`。
     Update(UpdateEvent),
     /// GIF 选框状态变了（框好 / 收起）。
     ///
@@ -465,9 +465,9 @@ pub enum UiMsg {
     /// ★ 只用 `String`、没有回复通道：**它是反馈，不是业务结果**。送不到（总线没装 /
     ///   应用正在退出）不算失败，也不该让脚本因此改变行为。
     Notice(String),
-    /// 在线脚本库的用户动作（刷新清单 / 安装 / 卸载，m36）。
+    /// 在线脚本库的用户动作（刷新清单 / 安装 / 卸载）。
     StoreAction(StoreAction),
-    /// 在线脚本库的进展（后台线程 → UI 线程，m36）。
+    /// 在线脚本库的进展（后台线程 → UI 线程）。
     Store(StoreEvent),
 }
 
@@ -475,7 +475,7 @@ pub enum UiMsg {
 ///
 /// ★ 语义与右键「旋转 / 镜像」**同一条缝**（`runtime::layer::pin::transform_pin`）：
 ///   只换**视图**，不动 `OpenPin.content` 与贴图环里那份**出厂原图**（「恢复原图」与
-///   「上一个/下一个」的源），也不写盘。想回原样：贴图右键「恢复原图」（m16）。
+///   「上一个/下一个」的源），也不写盘。想回原样：贴图右键「恢复原图」。
 pub struct ScriptImageSpec {
     /// 目标贴图窗的句柄（= 脚本上下文里的 `ctx.hwnd`）。`0` = 不是从贴图触发的 ⇒ 直接失败。
     pub hwnd: isize,
@@ -507,7 +507,9 @@ impl ScriptImageSpec {
 
     /// 交回结果。**只回一次**（`take`）：先回的那个算数，后来的空操作。
     pub fn reply(&self, outcome: Result<(), String>) {
-        if let Some(tx) = self.reply.lock().unwrap().take() {
+        // 毒锁恢复：这是脚本线程与 UI 线程之间的一次性回执，即便持锁方 panic 过
+        // （锁中毒），回执也必须送达，不能在脚本侧再炸一次。
+        if let Some(tx) = self.reply.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = tx.send(outcome);
         }
     }
@@ -530,7 +532,7 @@ impl std::fmt::Debug for ScriptImageSpec {
 ///   跨线程送不了 Lua 函数（`Runtime` 非 `Send`，窗只能在 UI 线程开），所以窗内的事件
 ///   全部在 Rust 侧闭合，值确定后一次性回给工作线程。这样既不需要"signal + 回调进 Lua"
 ///   那座桥，也没有"脚本已退出但窗还开着"的生命周期问题。常驻 / 自定义界面不属于这里，
-///   那类需求走外部程序（见 `.plan/m08-capability-route-and-host-dialog.md`）。
+///   那类需求走外部程序。
 pub struct ScriptDialogSpec {
     /// 显示在窗内标题带上的文字（脚本给的，如「图片体检」）。
     ///

@@ -76,7 +76,7 @@ pub fn start_check(
             Err(error) => UpdateEvent::CheckFailed { error },
         };
         let _ = tx.send(UiMsg::Update(ev));
-    });
+    })?;
     Ok(())
 }
 
@@ -107,7 +107,7 @@ pub fn start_download(tx: &Option<Sender<UiMsg>>, urls: &[String; 2]) -> Result<
         let mut errors: Vec<String> = Vec::new();
         let mut downloaded = false;
         for url in &candidates {
-            // 进度节流：只在百分比变化时发消息（否则 1.5MB 会发二十几条，白刷 UI）。
+            // 进度节流：只在百分比变化时发消息（否则一次下载会发二十几条，白刷 UI）。
             let mut last_pct = i32::MIN;
             let result = downloader::download_to_file(url, &dest, |received, total| {
                 // `total == 0`（服务端未给长度）时 `checked_div` 返回 `None` → 统一记 -1，
@@ -144,7 +144,7 @@ pub fn start_download(tx: &Option<Sender<UiMsg>>, urls: &[String; 2]) -> Result<
             UpdateEvent::Downloaded { path: dest }
         };
         let _ = tx.send(UiMsg::Update(ev));
-    });
+    })?;
     Ok(())
 }
 
@@ -165,13 +165,18 @@ fn source_label(url: &str) -> &'static str {
 }
 
 /// 起一个分离的更新线程。线程名固定，便于在调试器里认出来。
-fn spawn(f: impl FnOnce() + Send + 'static) {
-    let spawned = std::thread::Builder::new()
+///
+/// ★ 2026-11-28（14.txt 外审）：`spawn` 的 `Result` 不许吞。入口 `start_check` /
+/// `start_download` 已经返回 `Result`，却在这里只写日志、照旧回 `Ok`——用户点了
+/// 「检查更新」，按钮转了一下又没反应，日志里才有真相（一次我们自己制造的假成功）。
+/// 与 `scripting::ext_runner` 的同类路径对齐：起不来就如实上报。
+/// `busy` 已 move 进闭包，spawn 失败时随闭包一起 Drop，忙登记正确归还。
+fn spawn(f: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    std::thread::Builder::new()
         .name("curseen-update".to_string())
-        .spawn(f);
-    if let Err(e) = spawned {
-        log::error!("启动更新线程失败: {e}");
-    }
+        .spawn(f)
+        .map(|_| ())
+        .map_err(|e| format!("启动更新线程失败：{e}"))
 }
 
 #[cfg(test)]

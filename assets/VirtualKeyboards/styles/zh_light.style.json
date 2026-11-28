@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "style",
+  "id": "zh_light",
+  "name": "双色-银白",
+  "tokens": {
+    "unit": 32,
+    "scale": 1.0,
+    "fill": "#FFFFFFFF",
+    "text": "#333333FF",
+    "border": "#D1D5DAFF",
+    "side": "#00000018",
+    "radius": 6.0,
+    "gap": 0.0,
+    "font_size": 15.0,
+    "depth": 2.0
+  },
+  "overall": [
+    "unit",
+    "scale",
+    "depth",
+    "radius",
+    "gap",
+    "font_size",
+    "fill",
+    "text",
+    "border",
+    "press_fill",
+    "press_text"
+  ],
+  "roles": {
+    "key": {
+      "idle": {
+        "fill": "#FFFFFFFF",
+        "text": "#333333FF",
+        "border": "#D1D5DAFF",
+        "side": "#00000018",
+        "depth": 2
+      },
+      "pressed": {
+        "fill": "#D5DBE2FF"
+      }
+    },
+    "key.function": {
+      "idle": {
+        "fill": "#E4E7EAFF",
+        "text": "#555555FF",
+        "border": "#D1D5DAFF",
+        "side": "#00000015",
+        "depth": 2
+      },
+      "pressed": {
+        "fill": "#C9CFD7FF"
+      }
+    },
+    "mouse": {
+      "idle": {
+        "fill": "#FFFFFFFF",
+        "text": "#333333FF",
+        "border": "#D1D5DAFF"
+      },
+      "pressed": {
+        "fill": "#D5DBE2FF"
+      }
+    }
+  },
+  "states": {}
+}

@@ -317,7 +317,7 @@ fn secs(ms: usize) -> String {
 /// 裁剪器的全部可变状态（时间单位一律**毫秒**）。
 struct TrimCore {
     path: Option<PathBuf>,
-    /// 纯音频文件（M4A，m81 #3）：无画面可解，预览区画占位文案，时间轴照常。
+    /// 纯音频文件（M4A， #3）：无画面可解，预览区画占位文案，时间轴照常。
     audio_only: bool,
     /// 总时长（毫秒）。载入时读一次，之后不变。
     total: usize,
@@ -471,7 +471,7 @@ impl TrimCore {
         let Some(p) = self.path.clone() else {
             return;
         };
-        // ★ 纯音频（M4A，m81 #3）：无画面可解——占位标记置好即返回（画布按
+        // ★ 纯音频（M4A， #3）：无画面可解——占位标记置好即返回（画布按
         //   `audio_only` 画提示文案），时间轴 / 区间 / 导出照常工作。
         if self.audio_only {
             self.preview = None;
@@ -776,7 +776,7 @@ impl Widget for TrimCanvas {
                 canvas.draw_image(img, irect(r), Fit::Fill, 0.0, 1.0);
             }
             // 只有"载入了但这帧解不出来"才提示；空窗就是一块黑板——状态标题栏说了算
-            // （2026-09-30 用户定稿：提示太多余）。纯音频（M4A，m81 #3）另有占位文案：
+            // （2026-09-30 用户定稿：提示太多余）。纯音频（M4A， #3）另有占位文案：
             // 它不是"解不出来"，是本来就没有画面。
             None if st.audio_only => {
                 canvas.draw_text(

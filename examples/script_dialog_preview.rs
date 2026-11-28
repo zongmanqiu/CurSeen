@@ -75,9 +75,11 @@ fn render_window(text: &str, editable: bool) -> Pixmap {
 /// 贴到合成图上（位置 = 桌面里的落点），并画一条 1px 深描边把 frameless 窗的边缘显出来。
 fn blit(desktop: &mut PixmapMut<'_>, win: &Pixmap, x: i32, y: i32) {
     let (w, h) = (win.width() as f32, win.height() as f32);
-    let mut paste = PixmapPaint::default();
     // 1:1 贴图：用 Nearest，插值只会让 1px 的线与字发虚。
-    paste.quality = FilterQuality::Nearest;
+    let paste = PixmapPaint {
+        quality: FilterQuality::Nearest,
+        ..Default::default()
+    };
     desktop.draw_pixmap(x, y, win.as_ref(), &paste, Transform::identity(), None);
 
     let mut line = Paint::default();

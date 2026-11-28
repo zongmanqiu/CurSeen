@@ -1,7 +1,7 @@
 # CurSeen 设计指引
 
 > 2026-09-17 定稿。基于十六项功能构想 + ScreenCapture-main（xland）源码精读结论，
-> 作为后续开发的分类、复用与防打架依据。改动本文档需在 `DOCS_MANIFEST.md` 登记。
+> 作为后续开发的分类、复用与防打架依据。改动本文档需在 `目录结构说明.md` §九 登记。
 >
 > **本文只收"设计结论"（§0–§8）**——功能评估、分层架构、防打架、脚本复用、虚拟键盘
 > 方案、UI 分类、决策清单、路线图。**踩过的坑与教训在 `docs/踩坑记录*.md`（分册）**
@@ -21,7 +21,7 @@
 4. **扩展优先 Lua 目录**：绘制类效果 = 脚本文件，不重编译。
 5. **改完必过门禁**，但"过"不等于"全量重跑"——**编译是唯一的大头**：测试本身只跑几秒，
    改一个 `.rs` 重新编译却要约 1m25s。按需检验请用
-   `python main/build/gate.py <组名…>`（见《踩坑记录》§1.2）。
+   `python main/build/gate.py <组名…>`（分组说明见该脚本头注释）。
 
 ## 1. 十六项功能评估总表
 
@@ -150,7 +150,7 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
 
 ### 3.5 常驻内存策略：两段式瘦身（2026-09-28 定稿）
 
-参考 pecia（`.ex/pecia`，C++ Markdown 编辑器）markdown 预览关闭时的做法，把"轻量"拆成
+参考 pecia（C++ Markdown 编辑器）markdown 预览关闭时的做法，把"轻量"拆成
 两段：**真释放**让内存确实可回收，**工作集裁剪**让任务管理器的数字回落——后者不释放
 任何内存，只是把释放后的空闲页摘出工作集交还系统，但常驻软件的"内存大不大"观感恰恰
 由它决定。
@@ -234,7 +234,7 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
 
 ## 5. 虚拟键盘可定制方案（#10 定稿，v2 依据开源源码精读修订）
 
-> v1 结论是"layout.lua 布局脚本"。精读 `.ex/按键显示与虚拟键盘` 26 个项目后修订：
+> v1 结论是"layout.lua 布局脚本"。精读 26 个同类按键显示 / 虚拟键盘项目后修订：
 > **布局是数据不是逻辑，主格式改用 JSON（对齐同类主播键盘生态），Lua 仅留作可选行为扩展。**
 
 ### 5.1 源码证据（同类主播定制键盘生态的事实标准实现）
@@ -266,139 +266,93 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
 > 与社区通行的 `keyboards/<作者>/<方案>/keyboard.json` 多边形格式不同构，**不能**直接导入——
 > 拿来的方案要手改成我们的行数组格式。别再据此对外承诺"兼容社区方案"。
 
-### 5.3 方案设计（v2）
+### 5.3 方案设计（2.3.0 定稿：布局 × 风格）
 
-- **目录**：`assets/VirtualKeyboards/<方案 id>.json`（**平铺单文件**；每个文件一套方案，
-  不再有子目录形态）。
-- **★ 目录即来源（2.x 已落地）**：程序里**没有"方案白名单"** —— 启动时扫描该目录，**目录里
-  的每个 `.json` 就是一套方案，文件名（不含扩展名）即方案 id**，「虚拟键盘」卡的下拉按
-  **文件名**排序列出。**用户丢一个 `.json` 进去、能解析，方案立刻可用**：不必改配置、不必
-  重启、不必重编译。
-  ★ 早期设计是「每个含 `keyboard.json` 的子目录一套方案」（对齐同类社区生态），
-  **已改为平铺单文件**：`ansi_104/keyboard.json` 那种 nested 形态不再存在，想跟着教程放
-  子目录只会变成"多出一套读不出几何的空方案"。
-  出厂四套同时以 `include_str!` 内嵌进二进制（`layout::BUILTIN`）：
-  `ansi_104` / `ansi_104_dark`（双色）/ `ansi_60` / `wasd_gaming`（游戏 WASD + 鼠标）。
-  —— 目录被清空或误删时仍有键盘可显示（不至于白屏），目录里有同名 id 的方案时以目录那份为准。
-- **★ 单文件自包含**：一个方案 `.json` 同时决定**几何**（`rows` 行数组 + 每键 `w/h/pad`）、
-  **逐键文字**（`text` / `shift_text`）、**默认值**（`defaults`）、**配色**（`styles` /
-  `state_styles` / 逐键 `style`）——**分发单元就是一个文件**，拷给谁都能完整还原。
-  `styles` 只是文件内部解耦手段（免得 104 个键重复写颜色），不是拆分文件。
-- **★ 实现现状（2026-09-17 第二次校对，以代码为准）**：格式是 **"行数组 + u 单位"**，
-  解析在 `modules/virtual_keyboard/layout.rs::LayoutJson`，真实字段如下：
+> 2.3.0 起把"一个文件一套方案"改成**布局、风格、自包含方案**三类资产。
+> 布局决定键位与语义，风格决定外观；**任何布局都能套任何风格**，作者也可以把两者写死在一个文件里。
+
+- **三类文件**：布局在 `layouts/`、风格在 `styles/`，自包含方案是一个 `.json`：
+
+  | 文件 | 后缀 | 内容 | 不含 |
+  |---|---|---|---|
+  | 布局 | `*.layout.json` | `rows`、键码、图例、每键 `role`、可选局部 `radius` | 颜色、字号、空隙 |
+  | 风格 | `*.style.json` | `tokens`、`roles`、`states` | `rows` / `keys` / `controls` |
+  | 自包含方案 | `*.json` | 一个 `kind:"keyboard"` 的 bundle，内嵌 layout + style | — |
+
+  三类资产都走同一个注册表（`registry::load_catalog`）：磁盘文件优先；目录被清空时用
+  内置的 2 个布局 + 6 个风格兜底。旧格式单文件在内存里只读转换成 bundle，不进入第二条渲染路径。
+
+- **身份与显示名分开**：`id` 是机器身份（配置和覆盖路径只认它），`name` 只负责下拉里好看。
+  同名允许，UI 显示 `名字 · id`；**重复 id 是硬错误**，两个文件都不加载并写诊断。
+  磁盘文件坏掉只影响它自己，不会让整张键盘消失。
+
+- **布局只写几何与语义**：
 
   ```json
   {
-    "name": "ANSI 104 键",
-    "defaults":    { "font_size": 14, "corner_radius": 4, "scale": 1.0 },
-    "styles":      { "modifier": {"fill":"#3A3F47","text":"#E8E8E8","border":"#2F343A","radius":4} },
-    "state_styles": { "pressed":  {"fill":"#FFB454","text":"#1A1A1A"} },
-    "keys":        { "Backspace": {"style":"modifier"} },
+    "schema": 1, "kind": "layout", "id": "ansi_104", "name": "ANSI 104",
     "rows": [
-      { "keys": [ {"code":"`","text":"`","shift_text":"~","pad":0.5}, {"code":"Esc"} ] },
-      { "keys": [ {"code":"a","text":"a","shift_text":"A","caps":true} ] }
+      { "keys": [
+        {"code": "Esc", "text": "Esc", "role": "key.function.escape"},
+        {"code": "a", "text": "A", "caps": true, "role": "key.input.alpha"}
+      ] }
     ]
   }
   ```
 
-  要点：
-  - **`rows` 就是几何本身**，不再有"引用内置布局"这一说。只写 `base_layout`（指向内置
-    方案 id）不写 `rows` 时，就是一套"纯配色方案"，几何沿用被指向的那套。
-  - `code` 三种写法：单字符（`"q"` / `";"`）、枚举名（`"Esc"` / `"LShift"`）、带编号
-    （`"F5"` / `"Num3"`）。解析见 `layout::parse_code`。
-  - `text` = 常态图例；**`shift_text` = 按住 Shift 时键帽印的字**（省略 = 与 `text` 同）。
-    "让某个键在 Shift 下显示别的名字"就写这里。
-  - **字段名一律蛇形**（`shift_text` / `state_styles` / `font_size` / `base_layout`），不混
-    驼峰。`shiftText` / `baseLayout` 作为**别名**仍能解析（早期手写的方案不至于忽然失效，
-    且是静默失效——错键名不报错），但新写的方案请用蛇形。
-  - 想给一套键盘换配色而**不重抄 104 个键位**：**不写 `rows`，只写 `base_layout`** ——
-    这就是"纯样式方案"。出厂带一份活样例：
-    `assets/VirtualKeyboards/ansi_104_dark.json`（**"ANSI 104 双色"** —— 键帽只分
-    「输入键」与「功能键」两类，分类写在 `keys` 表每颗键的 `style` 上）。
-    几何优先取**目录里**被引用的那套（用户改了 `ansi_104` 的几何，样式方案跟着变），
-    目录里没有才用内嵌那份。
-  - `caps: true` = 该键受 CapsLock 影响（字母键要写）。Caps 与 Shift 是**异或**关系
-    （同类实现里一行公式）：字母两个都按下反而回到小写，数字/符号只看 Shift。
-  - `1u` = 一个标准键的边长；非标准键全靠 `w`（Tab 1.5 / Caps 1.75 / Enter 2.25 /
-    Space 6.25 / 底排修饰键 1.25）；`h: 2` = 竖着占两行（小键盘 `+` / `Enter`）；
-    `pad` = 本键之前的额外留白（功能键行分组、导航区与小键盘分栏）。**不需要多边形**。
-  - 优先级 **面板值 > 方案 `defaults` > 内置默认**。判据是"面板值 == 出厂默认 ⇒ 视为
-    未设置"，滑块一动就压过方案（`VkConfig::load` 的文档写明了这条 unset 试探法）。
-  - **图例恒为"随 Shift 切换"**（2.x 删掉了面板上那个开关：输入法都在做的事没有理由
-    做成选项；要固定就写 `shift_text` 把上档名写死）。**唯一真相来源是几何里的
-    `text` / `shift_text` 两层**——不要再引入第二套 shift 映射表（两处并存时布局表的
-    shift 层会被旁路掉，画不出来）。
-  - `keys[code]` 里的键名 = `KeyCode` 的 Rust 枚举名（`"Backspace"` / `"CharA"` / `"F5"`），
-    由 `vk_config::code_to_name` 生成；可选 `text` / `shift_text` / `style` / `radius`。
-  - **侧壁（2026-09-28）**：样式级 `"side"`（侧壁色，`#RRGGBBAA`）+ `"depth"`（厚度 px，
-    0–12，缺省 3 但未写时为 0）——先画"下移 depth 的侧壁键帽"再画本体，底边露出一圈
-    即键帽厚度；**按下时本体下移坐进侧壁**（真键帽的按压物理感）。一个特性同时参数化
-    "硬阴影"键帽（暗色侧壁/白反光侧壁）与"双层"键帽（侧壁=裙边色、
-    按下色=裙边色 → 顶面沉入露裙边）。没写 `side` 的样式与旧版渲染逐字节一致。
-    侧壁色/厚度在面板「颜色/数值」组有对应控件（`styles.<n>.side` / `.depth`）。
-  - **出厂方案**在 `assets/VirtualKeyboards/`：行方案 `ansi_104.json` / `ansi_60.json`
-    （由旧 Rust 常量表一次性导出，逐键校验过），样式方案 `ansi_104_dark.json`（双色）、
-    `wasd_gaming.json`（游戏 WASD+鼠标，2026-09-26），以及四套外来样式移植
-    `ansi_104_kiosk_dark.json`（硬阴影键帽·暗夜）/ `ansi_104_kb_double.json`（双层键帽·Dracula）/
-    `ansi_104_zh_light.json`（轻立体·晨白）/ `ansi_104_vhand_dark.json`（终端·荧光，
-    2026-09-28）。其中 `ansi_104` / `ansi_60` / `ansi_104_dark` / `wasd_gaming` 四套
-    同时 `include_str!` 内嵌进二进制作兜底；四套外来样式只随 assets 分发（样式素材，
-    不承担兜底职责）。
+  `role` 缺省按物理码派生。角色层级：
+  `key.input.*` / `key.function.*` / `mouse.button.*` / `mouse.wheel.*`；
+  风格查表时按最长前缀回落（`key.function.fkey` → `key.function` → `key`）。
+  鼠标键、滚轮和媒体键都是角色的一种，不再靠"键帽上写了四个字母"来猜。
 
-- **二期目标格式（尚未实现，方向不变）**：`elements` 独立几何 + `poly` 任意多边形键帽 +
-  `codes` 数组一键多绑 + `type ∈ {key, mouseKey, mouseScroll, text, image, sprite}`。
-  届时的样例（**当前代码不认这个格式**，别照抄进 assets）：
+- **风格只写外观**：`tokens` 是基础值（fill / text / border / side / radius / gap /
+  font_size / depth），`roles.<角色>.idle|pressed|locked` 是角色覆盖，`states.pressed|locked`
+  是全局状态。解析顺序固定为：
+  `内置默认 → tokens → 角色 idle → 全局状态 → 角色状态 → 布局局部 radius → 用户覆盖`。
+  `gap` 与 `font_size` 属于风格；`opacity` / `scale` / `highlight` / `press_sink` 属于窗口
+  （：旧 `hold` 已在 2.3.0 拆为高亮开关 `highlight` 与按下下沉 `press_sink`；
+  `key_size` 保留为窗口兜底，风格 `tokens.unit` 声明时以风格为准）。
+  `text_outline` 是图例描边色（`roles.<角色>.idle|pressed`，**未声明时默认黑色**，
+  选全透明 = 关闭）：只在角色真的吃到皮肤图时生效，用于图片不是纯色/透明时保证文字与背景
+  分离；矢量键帽与鼠标 poly 零件不受影响。每个吃到皮肤图的按键角色卡都列出「文字描边色」
+  取色器（与「文字色」同卡、紧跟其后，不同子组可各调），选全透明即关闭；宽度固定 1px
+  不进面板。描边由渲染层把同一文字盒按 8 方向各挪 1px 先画描边色、再原位画 `text`，
+  不改 `DrawCmd` 契约。
+  `hue_shift` 是**全局色相偏移**（角度 -180..=180，出厂 0）：作为显示层变换叠加在
+  解析后的每个矢量颜色与皮肤位图像素上（PNG 与 SVG 解码后同路），保留 alpha 与灰阶，
+  不改风格 JSON / `style_overrides`。面板在「风格/位置/窗口」卡写
+  `params[布局].defaults.hueShift`；`core::color::Rgba::rotate_hue` 是唯一换算口径，
+  位图合成缓存键含色相档位，按 LRU 逐出旧档。
 
-  ```json
-  {
-    "name": "WASD-Streamer", "width": 300, "height": 200, "version": 1,
-    "params": { "theme": "dark", "scale": 1.0, "opacity": 0.85, "interactive": false },
-    "elements": [
-      { "type": "key", "codes": [87], "poly": [[10,10],[70,10],[70,70],[10,70]],
-        "text": "W", "shift_text": "", "style": "primary" },
-      { "type": "mouseKey", "codes": ["L"], "poly": [/*…*/] },
-      { "type": "text", "at": [150, 20], "value": "键位演示" },
-      { "type": "image", "at": [/*…*/], "file": "logo.png" }
-    ]
-  }
-  ```
-  它有两条前置：几何模型要从"行数组 + u 单位"换成"多边形集合"（`layout.rs` 重写），
-  命中检测要从矩形换 `PtInRegion`。做之前先评估这份收益（任意形状键帽 / 一键多绑）
-  是否值这个代价。
+- **组合规则**：普通布局用面板选中的风格；自包含 bundle 用文件里的风格，并忽略全局风格选择。
+  用户覆盖仍然允许，按**风格 id** 存进 `virtual_keyboard.style_overrides`（固定 bundle 用它自己的 id）。
+  换布局不重置风格，换风格只重建控件区；切换后的调色再换回来仍在。
 
-- **样式层（形状/颜色定制，JSON 足够）**——键帽不写死颜色，引用样式名（CSS 思路），
-  字段名按实现（下划线风格，不是驼峰）：
-  ```json
-  "styles":       { "modifier": {"fill":"#3A3F47","text":"#E8E8E8","border":"#2F343A","radius":4},
-                    "primary":  {"fill":"#1F6FEB","text":"#FFFFFF","radius":8} },
-  "state_styles": { "pressed":  {"fill":"#FFB454","text":"#1A1A1A"} }
-  ```
-  四级覆盖优先级：**内置默认 → 方案级 `styles` → 单键 `keys[code]` → 面板实时值（最高）**。
-  - 状态集目前只有 `pressed`（`state_styles` 目前只读这一项）；`idle/disabled` 是二期待补；
-  - 静态视觉（颜色/圆角/边框）100% 归 JSON；随时间变化的动画视觉（呼吸灯、扩散波）
-    落 hook.lua——复杂度守恒，两边都不高；
-  - 出厂内置主题四套（`assets/VirtualKeyboards/` 下的 `ansi_104.json` / `ansi_104_dark.json`
-    / `ansi_60.json` / `wasd_gaming.json`）；"换主题" = 在「虚拟键盘」卡的下拉里换一套方案
-    （★ 就是换一个 `.json` 文件，不是换一层目录）。
-- **★ 面板控件 = 方案声明（2026-09-17 落地）**：「键盘外观」「键盘配色」两卡的每一行
-  都由方案 JSON 的 `controls` 块决定（**与 Lua 脚本暴露参数输入同一套思路**）：
-  ```json
-  "controls": [
-    {"id":"keySize","label":"键帽大小","bind":"defaults.keySize","min":20,"max":64,"step":1},
-    {"id":"primaryFill","label":"主键蓝","bind":"styles.primary.fill","type":"color"}
-  ]
-  ```
-  - `bind` 路径：`defaults.keySize|gap|opacity|hold|fontSize|cornerRadius|scale`、
-    `base.fill|press|border|text`、`pressed.fill|text`、
-    `styles.<名>.fill|text|border|radius`、`keys.<键名>.radius`（解析见 `Bind::parse`）；
-  - **没写 `controls` 也照样能用**：代码自动补齐预设项（六个外观项 + 四个兜底色）
-    **加上**方案里出现的每个命名样式色 —— 于是"方案给某些键上了别的颜色"在面板上
-    一定有对应的色块可改（这正是上一轮"看得见改不了"的坑）；
-  - 声明是**覆盖不是替换**（按 `bind` 去重）：作者少写一项不会让用户少一个可调项；
-  - 用户改过的值落在 `virtual_keyboard.params[方案 id][控件 id]`，只写"与方案默认不同"
-    的项 —— 换方案再换回来各自的值都还在，方案改默认值用户也能立刻看到；
-  - **三个窗口行为（鼠标穿透 / 总在最上 / 全屏避让）与位置偏移不开放给方案**：它们
-    改的是窗口与输入行为、几何位置，让方案预设一个值只会让人猜不到当前状态。
+- **面板**：标题栏下拉选布局；普通布局正文顶部有「风格」下拉，bundle 隐藏这一行。
+  颜色/数值行由**当前组合里实际出现的角色**生成；三个窗口行为（鼠标穿透 / 总在最上 /
+  全屏避让）与位置偏移不开放给资产。
+
+- **兼容与迁移**：旧 `ansi_104.json` 等单文件可继续被读取，转换后是固定 bundle；
+  2.2 的 `params` 控件值在启动时迁到 `style_overrides`，旧 `ansi_104_dark` 等选择
+  在目标布局/风格资产存在时映射到新组合（`ansi_104` + 对应风格）。旧文件迁移完不再写回。
+
+- **命中与直播不认风格**：点击注入只读布局的物理码；命中矩形、包围盒、直播表面尺寸
+  由布局 + 当前风格的 `gap`/`font_size` 算出。换风格后它们必须重算/重发布——
+  这条有 `style_change_republishes_hit_boxes` 与 `live_bounds_follow_style_gap` 两个门禁。
+
+- **出厂资产**：6 个布局（`ansi_104` / `ansi_60` / `game` / `mouse_1` / `mouse_2` / `mouse_3`，
+  三套手绘鼠标线稿）+ 9 个风格，命名法 = `[来源/色系]-[主题]` 两段（2026-11-24 收敛，
+  立体性不进名字——side/depth 按 role 声明，可并存；名字即结构清单，
+  `vk_assets::official_style_names_follow_scheme` 门禁按名字核对，并检查每个角色
+  的按压反馈非零：皮肤图/换图/变色/侧壁下沉至少其一（下沉幅度已全局化，风格文件
+  不再声明 press_sink））：
+  单色-黑金（`curseen_default`）/ 双色-荧光（`ansi_dual`）/ 双色-深蓝（`kb_double`）/
+  双色-石墨（`kiosk_dark`）/ 单色-终端绿（`vhand_dark`）/ 双色-银白（`zh_light`）/
+  单色-暗夜（`keymouse_dark`）/ 皮肤-ddnet（`skin-ddnet`，皮肤示例：DDraceNetwork 素材）/
+  **地图-ddnet**（`map-ddnet`，一张整图按位置切给每颗键的地图示例）。
+  资产门禁在 `main/tests/vk_assets.rs`：风格不得含 `rows/keys`，布局不得含 `tokens/roles`，
+  每个官方键必须有角色，6×9 组合全部可解析；鼠标卡不列文字色/侧壁/圆角。
+
 - **泛化：方案 = "输入驱动视觉方案"（对齐"输入事件触发形象动作"类桌宠需求，源码精读 2026-09-17）**。
   该类方案（Tauri + easy-live2d 壳）本质 = 输入事件 → 触发模型部位/动作；其"键位设置"
   是纯数据映射（哪个键 → 哪个部位），与我们 codes 绑定同构。对照结论：
@@ -409,10 +363,9 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
   - 音效反馈复用既有 Sounds 素材目录机制（目录即来源）；手柄（XInput）留待将来；
   - **Live2D 骨骼变形动画不做**：Cubism 专有 SDK 体积大、跨平台包袱，违背小而美；
     "有过程的动画"（挤压、回弹）落 hook.lua，静态换图归 JSON——与既有分工边界一致。
-- **外部方案导入器**（一次性脚本，不在仓库）：把社区通行的 `keyboard.json` 多边形格式
-  转成我们格式（多边形/键码/鼠标键一一对应，丢弃该格式独有的编辑器辅助字段）——**用户可直接
-  取用该社区的全部现成方案**，冷启动即有几百个布局。
-- **可选 `hook.lua`**：同目录下存在才加载，提供 `on_key(code, down)` /
+- **外部方案导入器（未做，也不承诺兼容）**：社区通行的 `keyboard.json` 是多边形/子目录格式，
+  与本项目的行数组 + u 单位不同构。当前没有导入器；拿来的方案要手改成本项目格式。
+- **可选 `hook.lua`（未来方向，未实现）**：同目录下存在才加载，提供 `on_key(code, down)` /
   `on_click(code)` 高级行为（联动特效、自定义高亮规则）；缺省行为内置。
 - **交互 / 不交互（2.x 已落地）**：由**虚拟键盘自己的**「鼠标穿透」开关切换
   （`virtual_keyboard.click_through`，在虚拟键盘卡里，**不是** overlay 的窗口行为）。
@@ -425,7 +378,8 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
     鼠标事件会被桥接线程整条丢弃：键盘键照常亮、**鼠标键永远不亮**（表现为"点了没反应"）。
     两件事各有各的门：`MOUSE_INPUT_NEEDED` 管全部鼠标事件（含 1000 条/秒的 `MouseMove`，
     穿透态不开），`VK_MOUSE_ARMED` 只管**低频的按下/抬起**（方案含鼠标键帽就开，不看穿透）。
-  - 交互模式（关掉穿透）：**命中检测按矩形**做（键帽就是矩形，不需要 `PtInRegion`）。链路是
+  - 交互模式（关掉穿透）：**普通键按矩形、异形键按归一化多边形**判定
+    （`KeyDef.poly` 存在时走射线法，鼠标左右键/滚轮的空白角落不算命中）。链路是
     `WH_MOUSE_LL` 钩子 → 命中键帽则 `return 1` **吞掉这次点击** → 事件仍照发给 UI 线程
     → `Runtime::vk_pointer_begin` 查同一块共享区确认 → `SendInput` 注入 VK。
     ★ **鼠标键帽是例外**：`MouseLeft/Right/Middle/X1/X2` **没有键盘虚拟键**
@@ -456,8 +410,8 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
   （被别的置顶应用压住时夺回置顶带），**「全屏避让」决定"前台全屏时让不让"**。
 - **底层复用**：渲染走 windui（多边形 DrawCmd 现成）；键盘/鼠标事件走现有输入钩子
   （同类实现证明鼠标键是刚需，我们钩子已有）；方案扫描/参数面板沿用既有机制。
-  **新底层件只有三个**：SendInput 注入、穿透（覆盖层透传）、**矩形**命中检测
-  （实现在 `platform/input/hit.rs`；多边形命中检测属二期目标格式，尚未做）。
+  **新底层件只有三个**：SendInput 注入、穿透（覆盖层透传）、命中检测
+  （实现在 `platform/input/hit.rs`；矩形 + 归一化多边形，2026-11-24 补齐异形键）。
 
 ## 6. 功能分类方案（决定 UI 结构）
 
@@ -502,7 +456,7 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
 （标题栏）——差 1 就是"透"的铁证。判据本身也验证过会红（把理论值换成"假设不透明"即失败）。
 
 **为什么会看着发灰**（下表探针用的是**用户自定义深色方案** `#282C34` / `#343842`；
-现行出厂是 `#8AE6FF` 淡青底 + `#FFFFFF` 白编辑区，见 `core/config.rs` 的
+现行出厂是 `#8AE6FF` 淡青底 + `#FFFFFF` 白编辑区，见 `core/config/defaults.rs` 的
 `default_note_bg` / `default_note_edit`）：40% 时层 alpha 只有 94/255 ≈ 0.37，
 即 **63% 是底色透上来的**——压在浅色桌面/浏览器上时，合成结果是 [176,181,185]
 这种**中性灰**，深色底自己的蓝味被冲掉了。
@@ -566,7 +520,7 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
 > 停帧 + 关功能即释放 + 工作集整理」。下面先列**已经做对的**，再列**仍值得做的 targeted 优化**
 > （按 ROI 排序），避免重造已有轮子。所有结论基于 `src/runtime/`、`src/core/draw.rs`、
 > `src/modules/trail/sample.rs`、`src/runtime/mod.rs`、`src/platform/working_set.rs`、
-> `src/scripting/runtime.rs`、`src/modules/trail/clickfx.rs`、`src/platform/clipboard_history.rs`
+> `src/scripting/runtime.rs`、`src/modules/trail/clickfx.rs`、`src/platform/clipboard_history/`
 > 的实地核查。
 
 ### 9.1 已经做对的（不要再重造）
@@ -591,13 +545,13 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
    `EmptyWorkingSet`，把空闲页交还系统，**降低任务管理器可见的"内存"数字**（录制进行中跳过）。
 8. **剪贴板历史大文本落盘**：文本 ≤ 100KB 时直接进内存条目；**超限**全文写到
    `temp/clipboard/texts/<内容哈希>.txt`，条目只留 400 字节预览（按字符边界截断），
-   粘贴/复制时从盘上读全文（`clipboard_history.rs`，2026-09-29 用户口径："超出限制的
+   粘贴/复制时从盘上读全文（`clipboard_history/`，2026-09-29 用户口径："超出限制的
    文本直接作为文件存入"）。缩略图 ≤ `THUMB_MAX_W = 720`；贴图素材取自这份历史
    （2026-11-11 起：图片解 `images/` 原件、文本栅格化、文件跳过），回溯深度由
    `pin_ring_cap` 约束。
 9. **VM 稳态受约束**：`scripting/runtime.rs::EngineCache` 按脚本路径缓存长期 VM，按
    `(mtime, len)` 热重载并 `gc()` 清理已删脚本；`FxCore` 实例常驻而非每帧重建。
-10. **第二块呈现表面接进同一扇帧门（m82 B4，2026-11-17）**：直播合成窗 `CurSeen 虚拟键盘`
+10. **第二块呈现表面接进同一扇帧门（B4，2026-11-17）**：直播合成窗 `CurSeen 虚拟键盘`
     **没有**自己那份心跳。生产侧 `render()` 每真的重算一遍 `live_draw_list` 才置一次
     `Runtime::live_frame_pending`，33ms 轮询只负责排空它并跨窗失效。曾经的写法是在那个
     轮询里无条件 `mark_dirty_all()` + 跨窗失效，于是键盘一动不动时也按 30fps 画两整块
@@ -609,8 +563,8 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
 ### 9.2 仍值得做的 targeted 优化（按 ROI 排序）
 
 1. **点击特效 VM 池化（高 ROI / 中风险）**：`modules/trail/clickfx.rs` 每次鼠标按下若启用
-   脚本化点击特效，就 `FxCore::load` 一个**全新 Lua VM**（`CLICKFX_CAP = 64`、
-   `MAX_AGE_S = 8s` 老化清理）。快速连点会反复构造/丢弃 VM（每个数百 KB~数 MB），存在瞬时
+   脚本化点击特效，就 `FxCore::load` 一个**全新 Lua VM**（`MAX_AGE_S = 8s` 老化清理；
+   池上限 `CLICKFX_CAP = 64` 在 `modules/trail/controller.rs`）。快速连点会反复构造/丢弃 VM（每个数百 KB~数 MB），存在瞬时
    尖峰。建议按脚本 id 缓存常驻实例、复用 `FxCore` 的热重载机制，复用而非每次 `new`。
 2. ~~剪贴板历史「不限」档加硬上限~~ **已否决**（2026-09-29 用户口径："要允许真无限"）：
    曾在 `evict()` 加过 10_000 硬上限安全网，按该口径拆除。内存责任转移给用户——单条
@@ -633,13 +587,14 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
 
 ## 10. 体积优化策略（方法、实测与终点）
 
-> 2026-10-08 收口。回答「exe 还能不能更小」：**6.61 MB ≈ 当前架构下限，体积优化已收口**。
+> 2026-10-08 收口时 6.61 MB ≈ 当时架构下限。此后新增虚拟键盘皮肤 / 地图图 / 三把离线工具等，
+> 2.3.0 的 exe 为 9.0 MiB——**旧数字不是现行判据**，要再抠体积先按 §10.3 重测。
 > 本节沉淀方法论与实测证据——后来者想再抠体积，先按 §10.3 的流程**重测**（要数字就现场
 > 跑一遍，别信旧数字），再用判据决策，不要凭直觉动手。
 
 ### 10.1 基线构成（2026-10-08 实测）
 
-exe 6.61 MB 的 PE 节表：**.text 5.22 MB（79%，机器码，唯一可挤的战场）**；
+当时 exe 6.61 MB 的 PE 节表：**.text 5.22 MB（79%，机器码，唯一可挤的战场）**；
 .rdata 1.47 MB（22%，字符串字面量 / 常量 / vtable——代码层重构碰不到）；
 .pdata 208 KB（异常展开表，与函数个数成正比）；其余 ~40 KB（资源 / 重定位）。
 解析方法：Python 读 PE 节表即可（读 `e_lfanew` → 节表，无需 dumpbin），几分钟可复现。
@@ -671,6 +626,6 @@ exe 6.61 MB 的 PE 节表：**.text 5.22 MB（79%，机器码，唯一可挤的�
 ### 10.4 一句话结论
 
 体积优化的正确姿势是**结构性收益优先**（换依赖 / 换后端，如 native-tls 一刀 −12%），
-**代码层挤压最后做**（先跑 llvm-lines 用数据确认有靶子）。当前两者都已到头：
-6.61 MB 无水分，**没有新硬需求（如分发渠道体积限制）就不要重启这条线**。
+**代码层挤压最后做**（先跑 llvm-lines 用数据确认有靶子）。2026-10-08 那次收口时 6.61 MB 无水分、两者都已到头；2.3.0 已 9.0 MiB，
+**没有新硬需求（如分发渠道体积限制）就不要重启这条线**，要重启先按 §10.3 重测。
 

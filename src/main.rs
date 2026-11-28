@@ -14,13 +14,15 @@ fn main() {
     }
     curseen_ui::core::logger::init_logging();
     curseen_ui::core::logger::install_panic_hook();
-    // ★ 紧跟着挂一环"恢复系统指针"：`panic = "abort"` 下 `Drop` 不会跑，而激光笔这类
-    //   特效换掉的是**系统级光标位图**，不恢复就会把"没有鼠标指针"留给用户。
-    //   必须在上一行之后 —— 它用 `take_hook` 串在日志钩子前面。
+    // ★ 紧跟着挂一环"恢复系统指针"：激光笔这类特效换掉的是**系统级光标位图**，不恢复
+    //   就会把"没有鼠标指针"留给用户。恢复不能押在 `Drop` 上——它不可靠（`Rc` 闭环能让
+    //   它连正常退出都不跑，见 `platform::hide_cursor` 模块文档 2026-10-26 实测），panic
+    //   钩子在 panic 点第一时间运行，才是稳的。必须在上一行之后 —— 它用 `take_hook`
+    //   串在日志钩子前面。
     curseen_ui::platform::hide_cursor::install_panic_restore();
     // ★ 再装一层 SEH 兜底：panic hook 只覆盖 Rust 的 panic 通道，而访问冲突 / 栈溢出这类
-    //   结构化异常**不经过** panic —— 而 `panic = "abort"` 下 Rust 的 `abort()` 走 `__fastfail`，
-    //   又反过来绕过 SEH。两条通道各管一半，缺一条就还是"程序毫无征兆地没了"。
+    //   结构化异常**不经过** panic；主线程未捕获的 panic 走运行时展开退出，同样不进 SEH。
+    //   两条通道不相交、各管一半，缺一条就还是"程序毫无征兆地没了"。
     //   见 `platform::crash` 的模块文档。
     curseen_ui::platform::crash::install();
     log::info!("CurSeen v{} 启动", env!("CARGO_PKG_VERSION"));

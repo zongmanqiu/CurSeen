@@ -36,7 +36,7 @@ impl FrameClock {
     }
 
     /// 推进一帧，返回 Tick。
-    /// capped_dt_ms = clamp(raw, 0.5, 50.0)——夹住长暂停造成的巨大 dt。
+    /// capped_dt_ms = clamp(EMA(raw), 0.5, 50.0)——先指数平滑再夹，挡住长暂停的巨大 dt。
     pub fn tick(&mut self) -> Tick {
         let now = Instant::now();
         // `saturating_duration_since` 吃掉时钟回拨（极罕见），避免负数 dt。

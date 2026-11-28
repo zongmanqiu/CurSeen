@@ -50,9 +50,38 @@ pub fn dpi_scale() -> f32 {
     }
 }
 
-/// 非 Windows 下的桩：同 `paint.rs` 的跨平台考虑。
+/// 非 Windows 下的桩：CurSeen 实际只跑 Windows，桩只为非 MSVC 主机 `cargo check` 过编译。
 #[cfg(not(windows))]
 pub fn dpi_scale() -> f32 {
+    1.0
+}
+
+/// `x,y` 落点所在**那台显示器**的 DPI 缩放因子（物理像素 / 逻辑像素）。
+///
+/// 与 [`dpi_scale`]（系统 DPI）的区别：混合 DPI 多屏下系统 DPI 只反映主屏/旧式口径，
+/// 用它把逻辑尺寸夹进物理工作区会算错。面板开窗前还没窗口句柄，只能用
+/// `GetDpiForMonitor(MDT_EFFECTIVE_DPI)` 问落点所在显示器。
+#[cfg(windows)]
+pub fn dpi_scale_at(x: i32, y: i32) -> f32 {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+
+    let mon = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    if mon.is_invalid() {
+        return dpi_scale();
+    }
+    let (mut dx, mut dy) = (96u32, 96u32);
+    if unsafe { GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) }.is_ok() && dx > 0 {
+        dx as f32 / 96.0
+    } else {
+        dpi_scale()
+    }
+}
+
+/// 非 Windows 下的桩。
+#[cfg(not(windows))]
+pub fn dpi_scale_at(_x: i32, _y: i32) -> f32 {
     1.0
 }
 

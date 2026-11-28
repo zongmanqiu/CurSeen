@@ -25,7 +25,8 @@
 //! ② 硬杀之后产物**仍含 `moov`** ⇒ 前面录的内容可播放。
 //!
 //! ★ ② 在当前架构下**必然失败**，本探针就是为了把这个"必然"钉成可见的事实。
-//!   分段落盘落地后，② 应当翻绿（那时本探针升级为门禁）。
+//!   ★ 分段落盘方案随后被实测否定（产品现行**单文件**，见 `platform/recorder/mod.rs` 注），
+//!   所以 ② 依旧不翻绿——本探针保留为崩溃场景的回归见证。
 //!
 //! ## 跑法（**不进日常编译**，见 `Cargo.toml` 探针说明）
 //!
@@ -43,8 +44,8 @@
 //!   python build/probe.py run crash_loss -- --nocapture
 //! ```
 //!
-//! ★ 子进程会初始化 `env_logger`（`info` 级），`recorder.rs` 那条
-//!   "分段：第 N 段已落盘 … 切换耗时 X ms" 因此可见 —— 那是段切换代价的唯一实测来源。
+//! ★ 子进程会初始化 `env_logger`（`info` 级）。原来的"分段：第 N 段已落盘 … 切换耗时
+//!   X ms"日志已随分段方案退役；本探针的时间戳与产物大小是崩溃代价的唯一实测来源。
 //!
 //! ★ 必须 `--test-threads=1`（`probe.py` 已带）：DXGI 桌面复制全进程只容一份。
 
@@ -69,7 +70,7 @@ fn out_path() -> PathBuf {
     d.join("crash_loss.mp4")
 }
 
-/// 分段目录（`recorder.rs` 里 `parts_dir_for` 的同款规则）。
+/// 分段目录（探针自定义规则——产品侧的分段方案已退役，无对应函数）。
 fn parts_dir_of(final_path: &std::path::Path) -> PathBuf {
     let mut p = final_path.to_path_buf();
     let stem = p
@@ -95,7 +96,7 @@ fn is_playable(p: &std::path::Path) -> (bool, u64) {
 /// ★ `CRASH_NOKILL=1` 时改为**正常停止**（走完整收尾）：用于量"段与段的接缝"——
 ///   硬杀模式下最后一段永远没收尾，量不出接缝质量。
 fn child() {
-    // ★ logger 必须自己初始化：`recorder.rs` 里那条"段切换耗时 X ms"是 `log::info`，
+    // ★ logger 必须自己初始化（当年 `recorder` 的"段切换耗时 X ms"是 `log::info`，已随方案退役），
     //   不初始化就永远看不到，切换代价只能靠猜。
     let _ = env_logger::builder()
         .parse_filters("info")

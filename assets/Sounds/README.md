@@ -29,10 +29,10 @@ ffmpeg -i in.wv out.wav
 
 ## 文件名与配置
 
-- 配置里记的是**文件名（不含扩展名）**，即 `build/config.json` 里
-  **顶层** `sound_bindings.<键>.file`（`{"左键": {"file": "click1", …}}`）。
-  ★ 不是 `trail.sound_bindings`——那是 1.0 旧模型的残留路径，新模型一律读写顶层那张表
-  （旧字段只作为迁移源保留）。
+- 配置里记的是**文件名（不含扩展名）**，即 `config.json` 的
+  `trail.sound_bindings.<键>.file`（`{"left": {"file": "click1", …}}`）。
+  ★ 键名是 `left` / `right` / `middle` / `x1` / `x2`，不是中文；旧模型的顶层
+  `sound_bindings` 只作为迁移源保留。
 - 因此把 `click1.wav` 换成 `click1.mp3`（同名不同格式）**不会**让配置失效。
 - 同名不同格式同时存在时只取优先级最高的一个（顺序见 `platform/audio.rs` 的
   `SUPPORTED_EXT`，`wav` 优先）。
@@ -50,7 +50,7 @@ ffmpeg -i in.wv out.wav
 
 `click*.wav` / `mouseclick1.wav` / `mouserelease1.wav` / `rollover*.wav` /
 `switch1*.wav` 来自 [Kenney UI Audio](https://github.com/Calinou/kenney-ui-audio)，
-CC0 1.0——许可声明与 CC0 全文随包分发（见 `THIRD-PARTY-NOTICES.md` 的
+CC0 1.0——许可声明与 CC0 全文随包分发（见随包的 `licenses/THIRD-PARTY-NOTICES.md` 里
 「随包分发的素材」一节与 `licenses/CC0-1.0.txt`）。
 
 > ★ 目录即来源：这里每个音频文件（不论代码是否直引其名）都是面板下拉里的一个可选项。

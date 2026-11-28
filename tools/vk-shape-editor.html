@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>虚拟鼠标轮廓编辑器 · CurSeen · 纯 Q 路径</title>
+<style>
+:root{--bg:#f7f7f5;--panel:#fff;--line:#d8d8d2;--ink:#23231f;--muted:#77776f;--accent:#185fa5;--accentbg:#e6f1fb;--danger:#a32d2d;--l:#185fa5;--q:#0f6e56;--mono:ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;font:13px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg)}
+header{display:flex;align-items:center;gap:12px;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{font-size:15px;font-weight:500;margin:0}
+header .sp{flex:1}
+button{font:13px system-ui;padding:5px 11px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:6px;cursor:pointer}
+button:hover{border-color:var(--accent);color:var(--accent)}
+button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+button.primary:hover{background:#0c447c;color:#fff}
+button.mini{font:11px system-ui;padding:2px 7px}
+.wrap{display:grid;grid-template-columns:224px 1fr 300px;gap:12px;padding:12px;height:calc(100vh - 52px)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto}
+.panel h2{font-size:13px;font-weight:500;margin:0 0 10px}
+.label{font-size:12px;color:var(--muted);margin:10px 0 4px}
+.row{display:flex;align-items:center;gap:8px;margin:5px 0}
+.row label{width:92px;flex:none;color:var(--muted);font-size:12px}
+input[type=number],input[type=text],select{font:12px var(--mono);padding:4px 6px;border:1px solid var(--line);border-radius:5px;background:#fff;color:var(--ink);width:100%}
+.hint{font-size:11px;color:var(--muted);line-height:1.6}
+.hint b{font-weight:500;color:var(--ink)}
+.list{display:flex;flex-direction:column;gap:3px}
+.list button{text-align:left;border-color:transparent;background:transparent;padding:6px 8px}
+.list button.on{background:var(--accentbg);border-color:var(--accent);color:var(--accent)}
+.canvas-box{flex:1;min-height:0;display:flex;flex-direction:column}
+#stage{flex:1;width:100%;border:1px solid var(--line);border-radius:8px;background:#fbfbf9;touch-action:none;cursor:crosshair;min-height:360px}
+.toolbar{display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
+.toolbar .tag{font-size:12px;color:var(--muted)}
+textarea{font:11px var(--mono);width:100%;min-height:230px;border:1px solid var(--line);border-radius:6px;padding:8px;resize:vertical;background:#fdfdfc;color:var(--ink)}
+.status{font-size:11px;color:var(--muted);margin-top:6px;white-space:pre-wrap}
+.err{color:var(--danger)}
+.badge{display:inline-block;font:11px var(--mono);padding:1px 6px;border-radius:4px;background:#f1efe8;color:var(--muted)}
+table.v{width:100%;border-collapse:collapse;font:11px var(--mono)}
+table.v td{padding:2px 4px;border-bottom:1px solid #eee}
+table.v td:first-child{color:var(--muted)}
+table.v input{width:62px;padding:2px 3px}
+.seg{display:flex;align-items:center;gap:5px;margin:3px 0;font:11px var(--mono)}
+.seg .t{width:20px;text-align:center;border-radius:3px;padding:1px 0;color:#fff}
+.seg .t.Q{background:var(--q)}
+.seg button{margin-left:auto}
+</style>
+</head>
+<body>
+<header>
+  <h1>虚拟鼠标轮廓编辑器</h1>
+  <span class="badge">纯 Q 路径 · 无需编译</span>
+  <span class="sp"></span>
+  <button id="btnLoad">载入 mouse_only</button>
+  <button id="btnImport">导入 JSON</button>
+  <button id="btnReset">重置</button>
+  <button id="btnExportWidget">导出 widget JSON</button>
+  <button id="btnExportPoly">导出 poly JSON</button>
+  <button id="btnExportPath" class="primary">导出 path JSON</button>
+</header>
+<div class="wrap">
+  <div class="panel">
+    <h2>部件</h2>
+    <div class="list" id="parts"></div>
+    <div class="label">采样精度（每条 Q 段）</div>
+    <div class="row"><label>steps</label><input type="number" id="steps" min="1" max="64" value="12"></div>
+    <div class="hint" style="margin-top:10px">
+      <b>左键拖</b>实心锚点 / 空心控制柄，<b>方向键</b>微调（Shift 加速）。<br>
+      <b>右键点</b>线段插入锚点；<b>右键点</b>锚点删除它。<br>
+      <b>末点自动连回起点</b>（Z 闭合）：两个点各自独立可拖，位置不锁定。<br>
+      右侧可<b>直接输入数值</b>定义锚点 / 控制柄，不必只靠拖。<br>
+      所有段都是 <span style="color:var(--q)">Q（二次贝塞尔）</span>：控制柄落在两端中点即为直线。
+    </div>
+    <div class="label">鼠标整体</div>
+    <div class="row"><label>at X / Y</label><input type="number" id="wx" step="0.1"><input type="number" id="wy" step="0.1"></div>
+    <div class="row"><label>宽 w</label><input type="number" id="ww" step="0.1"></div>
+    <div class="row"><label>高 h</label><input type="number" id="wh" step="0.1"></div>
+  </div>
+
+  <div class="panel canvas-box">
+    <div class="toolbar">
+      <span class="tag" id="selName">未选中</span>
+      <span class="sp" style="flex:1"></span>
+      <span class="tag">缩放</span><input type="range" id="zoom" min="20" max="120" value="62" style="width:130px">
+      <button id="btnFit">适配</button>
+      <label class="tag"><input type="checkbox" id="showGrid" checked> 网格</label>
+      <label class="tag"><input type="checkbox" id="showAll" checked> 显示全部部件</label>
+    </div>
+    <canvas id="stage" tabindex="0"></canvas>
+    <div class="status" id="status"></div>
+  </div>
+
+  <div class="panel">
+    <h2>选中路径</h2>
+    <div id="props"></div>
+    <div class="label">导出结果</div>
+    <textarea id="out" spellcheck="false"></textarea>
+    <div class="row" style="margin-top:8px">
+      <button id="btnCopy">复制</button>
+      <button id="btnDownload">下载 .json</button>
+    </div>
+    <div class="status" id="outStatus"></div>
+    <div class="hint" style="margin-top:10px">
+      <b>path JSON</b> 是主路径：只存锚点 + Q 命令，几十个数字，程序加载时按 steps 采样。<br>
+      <b>poly JSON</b> 是兼容路径：展开成顶点数组，不需要新格式时的退路。<br>
+      两者都写到 <code>assets/VirtualKeyboards/layouts/&lt;id&gt;.layout.json</code>，面板刷新即生效，<b>不用重编译</b>。
+    </div>
+  </div>
+</div>
+<input type="file" id="fileIn" accept=".json,application/json" hidden>
+
+<script>
+"use strict";
+const PI=Math.PI;
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+const r4=v=>+v.toFixed(4);
+const DEFAULT_WIDGET={kind:"mouse",at:[0,0],w:6.0,h:8.4,taper:0.55,wheel_w:0.15,wheel_h:0.24,button_round:0.28,direction:"dot"};
+
+// ── 几何引擎：与 asset.rs::sample_path 严格一致 ──
+function normalize(pts){
+  let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+  for(const [x,y] of pts){x0=Math.min(x0,x);y0=Math.min(y0,y);x1=Math.max(x1,x);y1=Math.max(y1,y);}
+  const sx=x1>x0?x1-x0:1,sy=y1>y0?y1-y0:1;
+  return pts.map(([x,y])=>[(x-x0)/sx,(y-y0)/sy]);
+}
+function pathVerts(path,steps){
+  const st=clamp(steps|0,1,64);
+  let pts=[path.start.slice()],cur=path.start;
+  for(const s of path.segs){
+    if(s.t==="L"){pts.push(s.p.slice());cur=s.p;}
+    else{
+      for(let i=1;i<=st;i++){
+        const t=i/st,u=1-t;
+        pts.push([u*u*cur[0]+2*u*t*s.c[0]+t*t*s.p[0],u*u*cur[1]+2*u*t*s.c[1]+t*t*s.p[1]]);
+      }
+      cur=s.p;
+    }
+  }
+  return path.normalize===false?pts:normalize(pts);
+}
+// L 是 Q 的特例（控制柄落在两端中点即为直线）：编辑器内部统一存 Q。
+const mid=(a,b)=>[(a[0]+b[0])/2,(a[1]+b[1])/2];
+function asQ(path){
+  let cur=path.start;
+  const segs=path.segs.map(s=>{
+    const out=s.t==="Q"?{t:"Q",c:s.c.slice(),p:s.p.slice()}:{t:"Q",c:mid(cur,s.p),p:s.p.slice()};
+    cur=out.p;return out;
+  });
+  const out={start:path.start.slice(),segs};
+  if(path.normalize===false)out.normalize=false;
+  return out;
+}
+const mirror=(p)=>[1-p[0],p[1]];
+
+// ── 初始形状：少量锚点，L 只是 Q 的特例（写 L 便于阅读，buildParts 里统一转 Q）──
+function initialPath(){
+  return {
+    body:{start:[0.10,0.06],segs:[
+      {t:"Q",c:[0.50,-0.05],p:[0.90,0.06]},
+      {t:"Q",c:[1.06,0.30],p:[0.96,0.58]},
+      {t:"Q",c:[0.84,0.82],p:[0.80,0.92]},
+      {t:"Q",c:[0.65,1.04],p:[0.50,1.02]},
+      {t:"Q",c:[0.35,1.04],p:[0.20,0.92]},
+      {t:"L",p:[0.18,0.68]},
+      {t:"Q",c:[0.16,0.45],p:[0.18,0.24]},
+      {t:"Q",c:[0.12,0.15],p:[0.10,0.06]},
+    ]},
+    left:{start:[0.06,0.10],segs:[
+      {t:"Q",c:[0.45,-0.08],p:[0.94,0.02]},
+      {t:"L",p:[0.90,1.00]},
+      {t:"L",p:[0.02,1.00]},
+      {t:"Q",c:[-0.06,0.45],p:[0.06,0.10]},
+    ]},
+    wheelTop:{normalize:false,start:[0,0.5],segs:[
+      {t:"Q",c:[0,0],p:[0.5,0]},
+      {t:"Q",c:[1,0],p:[1,0.5]},
+      {t:"L",p:[0,0.5]},
+    ]},
+    wheelBottom:{normalize:false,start:[0,0.5],segs:[
+      {t:"L",p:[1,0.5]},
+      {t:"Q",c:[1,1],p:[0.5,1]},
+      {t:"Q",c:[0,1],p:[0,0.5]},
+    ]},
+    middle:{start:[0.22,0],segs:[
+      {t:"Q",c:[1,0],p:[1,0.22]},
+      {t:"L",p:[1,0.78]},
+      {t:"Q",c:[1,1],p:[0.78,1]},
+      {t:"L",p:[0.22,1]},
+      {t:"Q",c:[0,1],p:[0,0.78]},
+      {t:"L",p:[0,0.22]},
+      {t:"Q",c:[0,0],p:[0.22,0]},
+    ]},
+    side:{start:[0,0.5],segs:[
+      {t:"Q",c:[0,0],p:[0.5,0]},
+      {t:"Q",c:[1,0],p:[1,0.5]},
+      {t:"Q",c:[1,1],p:[0.5,1]},
+      {t:"Q",c:[0,1],p:[0,0.5]},
+    ]},
+  };
+}
+
+let S={widget:{...DEFAULT_WIDGET},parts:[],sel:0,steps:12,zoom:62,showGrid:true,showAll:true,drag:null,hover:null};
+
+function buildParts(widget){
+  const w=widget,ox=w.at[0],oy=w.at[1],P=initialPath();
+  const parts=[];
+  const add=o=>{parts.push(o);return o;};
+  add({id:"body",name:"机身",role:"mouse.body",code:null,kind:"backdrop",
+    x:ox,y:oy+w.h*0.43,w:w.w,h:w.h*0.57,path:asQ(P.body)});
+  const btnW=w.w*0.418,btnH=w.h*0.41,gap=w.w*0.164;
+  add({id:"left",name:"左键",code:"MouseLeft",role:"mouse.button.left",kind:"key",
+    x:ox+0.01,y:oy,w:btnW,h:btnH,path:asQ(P.left)});
+  add({id:"right",name:"右键",code:"MouseRight",role:"mouse.button.right",kind:"key",
+    x:ox+btnW+gap,y:oy,w:btnW,h:btnH,path:asQ({start:mirror(P.left.start),segs:P.left.segs.map(s=>({t:s.t,c:s.c?mirror(s.c):undefined,p:mirror(s.p)}))})});
+  const ww=w.w*(w.wheel_w??0.145),wh=w.h*(w.wheel_h??0.22),wx=ox+(w.w-ww)/2,wy=oy+w.h*0.10;
+  add({id:"wheelUp",name:"滚轮·上",code:"WheelUp",role:"mouse.wheel",kind:"key",
+    x:wx,y:wy,w:ww,h:wh,path:asQ(P.wheelTop)});
+  add({id:"wheelDown",name:"滚轮·下",code:"WheelDown",role:"mouse.wheel",kind:"key",
+    x:wx,y:wy,w:ww,h:wh,path:asQ(P.wheelBottom)});
+  // 中键占位：数据定义（上方 P.middle）与 Rust KeyCode::MouseMiddle 均保留，
+  // 但官方 mouse_1/2/3 三套鼠标方案未给中键，故默认构建不再摆出。以后要启用，取消下面注释。
+  // const mbH=w.h*0.055,mbW=ww*1.15,mbX=ox+(w.w-mbW)/2;
+  // add({id:"middle",name:"中键",code:"MouseMiddle",role:"mouse.button.middle",kind:"key",
+  //   x:mbX,y:wy+wh+w.h*0.015,w:mbW,h:mbH,path:asQ(P.middle)});
+  const sw=w.w*0.11,sh=w.h*0.115,sx=ox+w.w*0.02;
+  for(let i=0;i<2;i++){
+    add({id:i===0?"sideFront":"sideBack",name:i===0?"侧键·前进":"侧键·后退",
+      code:i===0?"MouseX2":"MouseX1",role:i===0?"mouse.button.forward":"mouse.button.back",kind:"key",
+      x:sx,y:oy+w.h*(0.50+0.16*i),w:sw,h:sh,path:asQ(P.side)});
+  }
+  return parts;
+}
+
+// 锚点 i：i=0 → start；i>0 → segs[i-1].p。共 n+1 个锚点，段 i 从锚点 i 到锚点 i+1。
+// 闭合由导出时的 ["Z"] + 渲染层 closePath 保证；起点与末点是两个独立点，位置不锁定。
+const anchorCount=p=>p.path.segs.length+1;
+function anchorAt(p,i){return i===0?p.path.start:p.path.segs[i-1].p;}
+function setAnchor(p,i,q){if(i===0)p.path.start=q.slice();else p.path.segs[i-1].p=q.slice();}
+function segStart(p,i){return anchorAt(p,i);}
+function segEnd(p,i){return anchorAt(p,i+1);}
+function partVerts(p){return pathVerts(p.path,S.steps);}
+function worldVerts(p){return partVerts(p).map(([x,y])=>[p.x+x*p.w,p.y+y*p.h]);}
+function qbez(a,c,b,t){const u=1-t;return [u*u*a[0]+2*u*t*c[0]+t*t*b[0],u*u*a[1]+2*u*t*c[1]+t*t*b[1]];}
+function segMid(p,i){
+  const s=p.path.segs[i],a=segStart(p,i),b=s.p;
+  return qbez(a,s.c,b,0.5);
+}
+
+// ── 画布 ──
+const cv=document.getElementById("stage"),ctx=cv.getContext("2d");
+function resize(){
+  const r=cv.getBoundingClientRect(),dpr=window.devicePixelRatio||1;
+  cv.width=Math.max(1,Math.round(r.width*dpr));cv.height=Math.max(1,Math.round(r.height*dpr));
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+}
+let origin={x:70,y:30};
+const U=()=>S.zoom;
+const sx=x=>origin.x+x*U(),sy=y=>origin.y+y*U();
+// 归一化局部坐标 → 画布坐标：必须叠加部件的 at/w/h，和 worldVerts() 同一变换。
+const asx=(p,q)=>sx(p.x+q[0]*p.w),asy=(p,q)=>sy(p.y+q[1]*p.h);
+function draw(){
+  const W=cv.clientWidth,H=cv.clientHeight;
+  ctx.clearRect(0,0,W,H);
+  if(S.showGrid){
+    ctx.strokeStyle="#ecece7";ctx.lineWidth=1;
+    for(let x=0;x<=12;x++){ctx.beginPath();ctx.moveTo(sx(x),0);ctx.lineTo(sx(x),H);ctx.stroke();}
+    for(let y=0;y<=14;y++){ctx.beginPath();ctx.moveTo(0,sy(y));ctx.lineTo(W,sy(y));ctx.stroke();}
+  }
+  const sel=S.parts[S.sel];
+  S.parts.forEach((p,i)=>{
+    if(!S.showAll&&i!==S.sel)return;
+    const vs=worldVerts(p).map(([x,y])=>[sx(x),sy(y)]);
+    ctx.beginPath();vs.forEach(([x,y],k)=>k?ctx.lineTo(x,y):ctx.moveTo(x,y));ctx.closePath();
+    ctx.fillStyle=p.role==="mouse.body"?"#3a3a36":(p.role.startsWith("mouse.wheel")?"#8a8a82":"#55554f");
+    ctx.fill();
+    ctx.strokeStyle=i===S.sel?"#185fa5":"#d8d8d2";ctx.lineWidth=i===S.sel?2:1.2;ctx.stroke();
+  });
+  if(S.widget.direction!=="none"){
+    const cx=sx(S.widget.at[0]+S.widget.w*0.5),cy=sy(S.widget.at[1]+S.widget.h*0.70);
+    const r=S.widget.w*0.42*0.5*U();
+    ctx.strokeStyle="#185fa5";ctx.lineWidth=1.5;
+    ctx.beginPath();ctx.arc(cx,cy,r,0,2*PI);ctx.stroke();
+    ctx.beginPath();ctx.arc(cx,cy,Math.max(2,r*0.13),0,2*PI);ctx.fillStyle="#185fa5";ctx.fill();
+  }
+  if(!sel)return;
+  // 段：颜色区分类型；Q 的控制多边形用虚线
+  sel.path.segs.forEach((s,i)=>{
+    const a=segStart(sel,i),b=s.p;
+    ctx.strokeStyle="#b9d9ce";ctx.lineWidth=1;ctx.setLineDash([3,3]);
+    ctx.beginPath();ctx.moveTo(asx(sel,a),asy(sel,a));ctx.lineTo(asx(sel,s.c),asy(sel,s.c));ctx.lineTo(asx(sel,b),asy(sel,b));ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle="#0f6e56";ctx.lineWidth=2.5;
+    ctx.beginPath();for(let k=0;k<=S.steps;k++){
+      const [x,y]=qbez(a,s.c,b,k/S.steps),wx=sel.x+x*sel.w,wy=sel.y+y*sel.h;
+      k?ctx.lineTo(sx(wx),sy(wy)):ctx.moveTo(sx(wx),sy(wy));
+    }ctx.stroke();
+    const m=segMid(sel,i),mx=asx(sel,m),my=asy(sel,m);
+    ctx.fillStyle="#0f6e56";
+    ctx.beginPath();ctx.arc(mx,my,8,0,2*PI);ctx.fill();
+    ctx.fillStyle="#fff";ctx.font="500 11px system-ui";ctx.textAlign="center";ctx.textBaseline="middle";
+    ctx.fillText("#"+i,mx,my+0.5);
+  });
+  // Q 控制柄（空心）
+  sel.path.segs.forEach(s=>{
+    const px=asx(sel,s.c),py=asy(sel,s.c);
+    ctx.beginPath();ctx.arc(px,py,5,0,2*PI);ctx.fillStyle="#fff";ctx.fill();
+    ctx.strokeStyle="#0f6e56";ctx.lineWidth=1.5;ctx.stroke();
+  });
+  // 锚点（实心）
+  for(let i=0;i<anchorCount(sel);i++){
+    const a=anchorAt(sel,i),px=asx(sel,a),py=asy(sel,a);
+    ctx.beginPath();ctx.arc(px,py,4.5,0,2*PI);ctx.fillStyle="#23231f";ctx.fill();
+    ctx.strokeStyle="#fff";ctx.lineWidth=1;ctx.stroke();
+  }
+  // Z 闭合：末点 → 起点画提示虚线；两点各自独立可拖，坐标不锁定
+  const ns=sel.path.segs.length;
+  if(ns){
+    const aS=anchorAt(sel,0),aE=anchorAt(sel,ns);
+    ctx.strokeStyle="#9aa7b5";ctx.lineWidth=1.5;ctx.setLineDash([4,3]);
+    ctx.beginPath();ctx.moveTo(asx(sel,aE),asy(sel,aE));ctx.lineTo(asx(sel,aS),asy(sel,aS));ctx.stroke();ctx.setLineDash([]);
+    const ex=asx(sel,aE),ey=asy(sel,aE);
+    ctx.beginPath();ctx.arc(ex,ey,8.5,0,2*PI);
+    ctx.strokeStyle="#a32d2d";ctx.lineWidth=1.5;ctx.setLineDash([2,2]);ctx.stroke();ctx.setLineDash([]);
+  }
+  // 起点标记（蓝虚线圈）
+  const a0=anchorAt(sel,0),hx=asx(sel,a0),hy=asy(sel,a0);
+  ctx.beginPath();ctx.arc(hx,hy,8.5,0,2*PI);
+  ctx.strokeStyle="#185fa5";ctx.lineWidth=1.5;ctx.setLineDash([2,2]);ctx.stroke();ctx.setLineDash([]);
+}
+
+// ── 交互 ──
+function ptr(e){const r=cv.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top];}
+function hit(p,px,py,filter){
+  const R2=15*15;
+  let ai=-1,ad=R2,ci=-1,cd=R2;
+  for(let i=0;i<anchorCount(p);i++){
+    const a=anchorAt(p,i),d=(asx(p,a)-px)**2+(asy(p,a)-py)**2;
+    if(d<ad){ad=d;ai=i;}
+  }
+  p.path.segs.forEach((s,i)=>{
+    const d=(asx(p,s.c)-px)**2+(asy(p,s.c)-py)**2;
+    if(d<cd){cd=d;ci=i;}
+  });
+  if(filter==="anchor")return ai;
+  if(filter==="ctrl")return ci;
+  if(ai>=0&&ci>=0)return cd<=ad?{kind:"ctrl",idx:ci}:{kind:"anchor",idx:ai};
+  if(ai>=0)return {kind:"anchor",idx:ai};
+  if(ci>=0)return {kind:"ctrl",idx:ci};
+  return null;
+}
+function hitSeg(p,px,py){
+  let best=-1,bd=1e9;
+  p.path.segs.forEach((s,i)=>{
+    const m=segMid(p,i),d=(asx(p,m)-px)**2+(asy(p,m)-py)**2;
+    if(d<bd){bd=d;best=i;}
+  });
+  return bd<=13*13?best:-1;
+}
+cv.addEventListener("pointerdown",e=>{
+  cv.focus();
+  const [px,py]=ptr(e),p=S.parts[S.sel];if(!p)return;
+  const h=hit(p,px,py);
+  if(h){
+    S.drag=h;S.hover=h;cv.setPointerCapture(e.pointerId);
+    status(`${h.kind==="anchor"?"锚点 "+h.idx:"Q 控制柄（段 "+h.idx+"）"}：拖动或方向键微调（Shift 加速）`);
+    return;
+  }
+  S.hover=null;
+});
+
+cv.addEventListener("pointermove",e=>{
+  if(!S.drag)return;
+  const [px,py]=ptr(e),p=S.parts[S.sel];
+  const nx=clamp((px-origin.x)/U()-p.x,p.w*-0.4,p.w*1.4)/p.w;
+  const ny=clamp((py-origin.y)/U()-p.y,p.h*-0.4,p.h*1.4)/p.h;
+  const q=[r4(nx),r4(ny)];
+  if(S.drag.kind==="anchor")setAnchor(p,S.drag.idx,q);
+  else p.path.segs[S.drag.idx].c=q;
+  status(` → (${q[0]}, ${q[1]})`);
+  draw();
+});
+const endDrag=()=>{if(S.drag)renderProps();S.drag=null;};
+cv.addEventListener("pointerup",endDrag);
+cv.addEventListener("pointercancel",endDrag);
+cv.addEventListener("keydown",e=>{
+  if(!S.hover||!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key))return;
+  e.preventDefault();
+  const p=S.parts[S.sel];if(!p)return;
+  const st=e.shiftKey?0.05:0.01;
+  const dx=e.key==="ArrowLeft"?-st:e.key==="ArrowRight"?st:0;
+  const dy=e.key==="ArrowUp"?-st:e.key==="ArrowDown"?st:0;
+  let q;
+  if(S.hover.kind==="anchor"){
+    const cur=anchorAt(p,S.hover.idx);
+    q=[r4(cur[0]+dx),r4(cur[1]+dy)];setAnchor(p,S.hover.idx,q);
+  }else{
+    const c=p.path.segs[S.hover.idx].c;
+    q=[r4(c[0]+dx),r4(c[1]+dy)];p.path.segs[S.hover.idx].c=q;
+  }
+  status(`微调 ${S.hover.kind} ${S.hover.idx} → (${q[0]}, ${q[1]})`);
+  draw();
+});
+cv.addEventListener("contextmenu",e=>{
+  e.preventDefault();
+  const [px,py]=ptr(e),p=S.parts[S.sel];if(!p)return;
+  const ai=hit(p,px,py,"anchor");
+  if(ai>=0&&anchorCount(p)>3){deleteAnchor(p,ai);status(`删除锚点 ${ai}，剩 ${anchorCount(p)} 个`);renderProps();draw();return;}
+  const si=hitSeg(p,px,py);
+  if(si>=0){insertAnchor(p,si);status(`在段 ${si} 插入锚点，共 ${anchorCount(p)} 个`);renderProps();draw();}
+});
+function insertAnchor(p,i){
+  const s=p.path.segs[i],a=segStart(p,i);
+  const lerp=(u,v)=>[(u[0]+v[0])/2,(u[1]+v[1])/2];
+  const A=lerp(a,s.c),B=lerp(s.c,s.p),M=lerp(A,B);
+  p.path.segs.splice(i,1,{t:"Q",c:A,p:M},{t:"Q",c:B,p:s.p});
+}
+function deleteAnchor(p,i){
+  const n=anchorCount(p),segs=p.path.segs;
+  if(i===0){p.path.start=segs[0].p.slice();segs.shift();}
+  else if(i===n-1){segs.pop();}
+  else{const s1=segs[i-1],s2=segs[i];segs.splice(i-1,2,{t:"Q",c:s1.c,p:s2.p});}
+  S.hover=null;
+}
+
+// ── UI ──
+function status(s){document.getElementById("status").textContent=s;}
+function renderParts(){
+  const box=document.getElementById("parts");box.innerHTML="";
+  S.parts.forEach((p,i)=>{
+    const b=document.createElement("button");
+    b.textContent=p.name+` · ${anchorCount(p)}点`;
+    if(i===S.sel)b.className="on";
+    b.onclick=()=>{S.sel=i;S.hover=null;renderParts();renderProps();draw();};
+    box.appendChild(b);
+  });
+}
+function renderProps(){
+  const p=S.parts[S.sel],box=document.getElementById("props");
+  document.getElementById("selName").textContent=p?p.name:"未选中";
+  if(!p){box.innerHTML="";return;}
+  let h=`<div class="row"><label>id</label><input type="text" id="pid" value="${p.id}"></div>`;
+  h+=`<div class="row"><label>role</label><input type="text" id="prole" value="${p.role}"></div>`;
+  h+=`<div class="row"><label>矩形 x,y</label><input type="number" id="px" step="0.01" value="${+p.x.toFixed(3)}"><input type="number" id="py" step="0.01" value="${+p.y.toFixed(3)}"></div>`;
+  h+=`<div class="row"><label>矩形 w,h</label><input type="number" id="pw" step="0.01" value="${+p.w.toFixed(3)}"><input type="number" id="ph" step="0.01" value="${+p.h.toFixed(3)}"></div>`;
+  const n=anchorCount(p);
+  h+=`<div class="hint">${n} 个锚点 / ${p.path.segs.length} 段 / ${partVerts(p).length} 采样顶点。末点自动连回起点（Z），两点可独立拖动。</div>`;
+  h+=`<div class="label">锚点与 Q 控制柄（归一化坐标，可直接输入）</div>`;
+  h+=`<table class="v"><tr><td>点</td><td>x</td><td>y</td></tr>`;
+  h+=`<tr><td>锚点 0 · 起点</td><td><input type="number" step="0.01" id="a0x" value="${r4(p.path.start[0])}"></td><td><input type="number" step="0.01" id="a0y" value="${r4(p.path.start[1])}"></td></tr>`;
+  p.path.segs.forEach((s,i)=>{
+    h+=`<tr><td>柄 ${i}</td><td><input type="number" step="0.01" id="c${i}x" value="${r4(s.c[0])}"></td><td><input type="number" step="0.01" id="c${i}y" value="${r4(s.c[1])}"></td></tr>`;
+    if(i<n-1)h+=`<tr><td>锚点 ${i+1}</td><td><input type="number" step="0.01" id="a${i+1}x" value="${r4(s.p[0])}"></td><td><input type="number" step="0.01" id="a${i+1}y" value="${r4(s.p[1])}"></td></tr>`;
+  });
+  h+=`</table>`;
+  box.innerHTML=h;
+  const set=(id,key,parse=Number)=>{const el=document.getElementById(id);if(el)el.onchange=()=>{p[key]=parse(el.value);renderProps();draw();};};
+  set("pid","id",v=>v);set("prole","role",v=>v);set("px","x");set("py","y");set("pw","w");set("ph","h");
+  const bindPt=(pre,setv)=>{
+    const ex=document.getElementById(pre+"x"),ey=document.getElementById(pre+"y");
+    if(!ex||!ey)return;
+    const apply=()=>{
+      const x=Number(ex.value),y=Number(ey.value);
+      if(Number.isFinite(x)&&Number.isFinite(y)){setv([r4(x),r4(y)]);renderProps();draw();}
+    };
+    ex.onchange=apply;ey.onchange=apply;
+  };
+  bindPt("a0",q=>setAnchor(p,0,q));
+  p.path.segs.forEach((s,i)=>{
+    bindPt("c"+i,q=>{p.path.segs[i].c=q;});
+    if(i<n-1)bindPt("a"+(i+1),q=>setAnchor(p,i+1,q));
+  });
+}
+function renderGlobals(){
+  const w=S.widget;
+  document.getElementById("wx").value=w.at[0];document.getElementById("wy").value=w.at[1];
+  document.getElementById("ww").value=w.w;document.getElementById("wh").value=w.h;
+  document.getElementById("steps").value=S.steps;
+  document.getElementById("zoom").value=S.zoom;
+  document.getElementById("showGrid").checked=S.showGrid;
+  document.getElementById("showAll").checked=S.showAll;
+}
+function bindGlobals(){
+  const w=S.widget;
+  for(const [id,set] of [["wx",v=>w.at[0]=v],["wy",v=>w.at[1]=v],["ww",v=>w.w=v],["wh",v=>w.h=v]]){
+    document.getElementById(id).onchange=e=>{set(Number(e.target.value));buildAndDraw();};
+  }
+  document.getElementById("steps").onchange=e=>{S.steps=clamp(Number(e.target.value)|0,1,64);renderProps();draw();};
+  document.getElementById("zoom").oninput=e=>{S.zoom=Number(e.target.value);draw();};
+  document.getElementById("showGrid").onchange=e=>{S.showGrid=e.target.checked;draw();};
+  document.getElementById("showAll").onchange=e=>{S.showAll=e.target.checked;draw();};
+}
+function buildAndDraw(){S.parts=buildParts(S.widget);renderParts();renderProps();draw();}
+
+// ── 导出 ──
+function compactPath(path){
+  const segments=path.segs.map(s=>["Q",r4(s.c[0]),r4(s.c[1]),r4(s.p[0]),r4(s.p[1])]);
+  segments.push(["Z"]);
+  const out={start:[r4(path.start[0]),r4(path.start[1])],segments,steps:S.steps};
+  if(path.normalize===false)out.normalize=false;
+  return out;
+}
+function polyOf(p){return partVerts(p).map(([x,y])=>[r4(x),r4(y)]);}
+function baseDoc(kind){
+  const w=S.widget;
+  const doc={schema:1,kind:"layout",id:kind==="path"?"mouse_only_path":(kind==="poly"?"mouse_only_poly":"mouse_only"),name:"鼠标·编辑器导出",rows:[{keys:[]}]};
+  if(w.direction!=="none"){
+    doc.indicator={at:[r4(w.at[0]+w.w*0.5),r4(w.at[1]+w.h*0.70)],size:r4(w.w*0.42),style:w.direction,role:"mouse.body"};
+  }
+  return doc;
+}
+function exportPath(){
+  const doc=baseDoc("path");
+  for(const p of S.parts){
+    if(p.kind==="backdrop"){
+      doc.backdrop={x:r4(p.x),y:r4(p.y),w:r4(p.w),h:r4(p.h),radius:0,role:p.role,path:compactPath(p.path)};
+    }else{
+      doc.rows[0].keys.push({id:p.id,code:p.code,role:p.role,text:" ",at:[r4(p.x),r4(p.y)],w:r4(p.w),h:r4(p.h),path:compactPath(p.path)});
+    }
+  }
+  return JSON.stringify(doc,null,2);
+}
+function exportPoly(){
+  const doc=baseDoc("poly");
+  for(const p of S.parts){
+    if(p.kind==="backdrop"){
+      doc.backdrop={x:r4(p.x),y:r4(p.y),w:r4(p.w),h:r4(p.h),radius:0,role:p.role,poly:polyOf(p)};
+    }else{
+      doc.rows[0].keys.push({id:p.id,code:p.code,role:p.role,text:" ",at:[r4(p.x),r4(p.y)],w:r4(p.w),h:r4(p.h),poly:polyOf(p)});
+    }
+  }
+  return JSON.stringify(doc,null,2);
+}
+function exportWidget(){
+  const fresh=buildParts(S.widget);
+  let same=S.parts.length===fresh.length;
+  if(same)S.parts.forEach((p,i)=>{if(JSON.stringify(p.path)!==JSON.stringify(fresh[i].path))same=false;});
+  if(!same){
+    document.getElementById("outStatus").innerHTML='<span class="err">锚点已编辑，无法还原为 widget 参数。请用「导出 path JSON」。</span>';
+    return null;
+  }
+  return JSON.stringify({schema:1,kind:"layout",id:"mouse_only",name:"鼠标·调试台",rows:[],widgets:[S.widget]},null,2);
+}
+function showOut(text){
+  document.getElementById("out").value=text||"";
+  if(text)document.getElementById("outStatus").textContent=`${text.length} 字符`;
+}
+document.getElementById("btnExportPath").onclick=()=>showOut(exportPath());
+document.getElementById("btnExportPoly").onclick=()=>showOut(exportPoly());
+document.getElementById("btnExportWidget").onclick=()=>showOut(exportWidget());
+document.getElementById("btnCopy").onclick=async()=>{
+  const t=document.getElementById("out").value;if(!t){status("先导出");return;}
+  try{await navigator.clipboard.writeText(t);status("已复制");}
+  catch(e){document.getElementById("out").select();status("已选中，按 Ctrl+C 复制");}
+};
+document.getElementById("btnDownload").onclick=()=>{
+  const t=document.getElementById("out").value;if(!t){status("先导出");return;}
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([t],{type:"application/json"}));
+  a.download=(JSON.parse(t).id||"layout")+".layout.json";a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+};
+
+// ── 载入 / 导入 / 重置 ──
+function safeLoadWidget(w){
+  S.widget=Object.assign({},DEFAULT_WIDGET,w);
+  S.widget.at=Array.isArray(w.at)?w.at.slice():[0,0];
+  S.sel=0;buildAndDraw();renderGlobals();status("已载入 widget 参数");
+}
+function segsFrom(arr){
+  return arr.filter(s=>s[0]!=="Z").map(s=>s[0]==="L"?{t:"L",p:[s[1],s[2]]}:{t:"Q",c:[s[1],s[2]],p:[s[3],s[4]]});
+}
+function pathFromDoc(src){
+  if(src.path){
+    const p={start:src.path.start.slice(),segs:segsFrom(src.path.segments)};
+    if(src.path.normalize===false)p.normalize=false;
+    return asQ(p);
+  }
+  if(src.poly){
+    const vs=src.poly;
+    return asQ({start:vs[0].slice(),segs:vs.slice(1).map(q=>({t:"L",p:q.slice()}))});
+  }
+  return null;
+}
+document.getElementById("btnLoad").onclick=()=>safeLoadWidget(DEFAULT_WIDGET);
+document.getElementById("btnReset").onclick=()=>safeLoadWidget(DEFAULT_WIDGET);
+document.getElementById("btnImport").onclick=()=>document.getElementById("fileIn").click();
+document.getElementById("fileIn").onchange=e=>{
+  const f=e.target.files[0];if(!f)return;
+  const r=new FileReader();
+  r.onload=()=>{
+    try{
+      const doc=JSON.parse(r.result);
+      if(doc.widgets&&doc.widgets.length&&doc.widgets[0].kind==="mouse"){
+        safeLoadWidget(doc.widgets[0]);status("已导入 widget JSON");return;
+      }
+      const parts=[];
+      if(doc.backdrop){
+        const path=pathFromDoc(doc.backdrop);
+        if(path)parts.push({id:"body",name:"机身",role:doc.backdrop.role||"mouse.body",code:null,kind:"backdrop",
+          x:doc.backdrop.x,y:doc.backdrop.y,w:doc.backdrop.w,h:doc.backdrop.h,path});
+      }
+      for(const row of (doc.rows||[]))for(const k of (row.keys||[])){
+        const path=pathFromDoc(k);
+        if(path)parts.push({id:k.id||k.code,name:k.code,code:k.code,role:k.role||"key",kind:"key",
+          x:(k.at||[0,0])[0],y:(k.at||[0,0])[1],w:k.w,h:k.h,path});
+      }
+      if(!parts.length){status("没有可编辑的 path 或 poly 或 widget");return;}
+      S.parts=parts;S.sel=0;
+      if(doc.indicator)S.widget.direction=doc.indicator.style||"dot";
+      if(doc.backdrop&&doc.backdrop.path&&doc.backdrop.path.steps)S.steps=doc.backdrop.path.steps;
+      renderParts();renderGlobals();renderProps();draw();status("已导入：锚点与 L/Q 段可直接编辑");
+    }catch(err){status("导入失败："+err.message);}
+  };
+  r.readAsText(f);e.target.value="";
+};
+document.getElementById("btnFit").onclick=()=>{
+  const W=cv.clientWidth,H=cv.clientHeight;
+  const z=Math.min((W-80)/S.widget.w,(H-60)/S.widget.h,120);
+  S.zoom=+z.toFixed(1);origin={x:40,y:30};renderGlobals();draw();
+};
+
+// ── 启动 ──
+window.addEventListener("resize",()=>{resize();draw();});
+resize();safeLoadWidget(DEFAULT_WIDGET);bindGlobals();draw();
+</script>
+</body>
+</html>

@@ -8,7 +8,7 @@
 //!
 //! # 判据
 //!
-//! `pin.rs::on_wheel` 的缩放就是一次 `SetWindowPos`（窗口尺寸 = 图片 × 百分比），画图时
+//! `layer/pin/canvas.rs` 的 `on_wheel` 缩放就是一次 `SetWindowPos`（窗口尺寸 = 图片 × 百分比），画图时
 //! `image_rect` 用 `fit_aspect` 在客户区里按原图比例取最大矩形。所以「图片到底有没有跟着
 //! 放大」**只取决于一件事**：`SetWindowPos` 要的尺寸是不是真的给到了窗口。
 //!

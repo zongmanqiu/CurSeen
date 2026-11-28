@@ -13,8 +13,19 @@
 //!
 //! 跑法：`cargo test --release -- --test-threads=1`（DXGI 桌面复制全进程只容一份，
 //! 这两个用例**必须串行**；仓库门禁本来就是单线程跑）。
+//!
+//! ★ 并行安全（2026-11-28）：裸 `cargo test --release`（默认并行）下这两个用例
+//!   **互为毒药**——故障注入走进程级 env `CURSEEN_REC_FAULT_AFTER`，fault 用例
+//!   set 到 remove 之间，normal 用例并发 start 就继承注入（"正常录制不应报错：
+//!   Some(测试注入的中断)"）。修法 = 模块内互斥锁强制串行 + 每个用例起录制前
+//!   **先清一次 env**（防前一个用例 panic 漏清）。至此并行也安全，但 DXGI 的
+//!   "全进程只容一份"没变，串行仍是这里的最快跑法。
 use curseen_ui::platform::recorder::{Hardware, RecKind, RecOptions, RecordArea, Recorder};
+use std::sync::Mutex;
 use std::time::Duration;
+
+/// DXGI 桌面复制 + MF SinkWriter 全进程只容一份，两个用例强制串行。
+static REC_GATE: Mutex<()> = Mutex::new(());
 
 fn mp4_opts(path: std::path::PathBuf) -> RecOptions {
     RecOptions {
@@ -54,6 +65,9 @@ fn assert_finalized(path: &std::path::Path) {
 
 #[test]
 fn record_normal_finishes_playable() {
+    let _g = REC_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    // 防御性清注入：前一个用例若 panic 漏清 env，这里不能继承它的故障。
+    std::env::remove_var("CURSEEN_REC_FAULT_AFTER");
     let dir = std::env::temp_dir().join("curseen_record_smoke");
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("smoke_normal.mp4");
@@ -73,6 +87,7 @@ fn record_normal_finishes_playable() {
 
 #[test]
 fn record_fault_midway_still_finalizes() {
+    let _g = REC_GATE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join("curseen_record_smoke");
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("smoke_fault.mp4");

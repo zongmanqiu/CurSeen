@@ -2,7 +2,7 @@
 
 > 面向"往面板加控件"和"写 Lua 脚本"的人。**改了组件库 / 参数类型 / Lua API 必须同步本文**。
 > 组件正本在 `src/ui/card.rs`；脚本参数系统在 `src/scripting/registry.rs`（声明侧）与
-> `src/ui/model.rs`（信号侧）；脚本 API 在 `src/scripting/api_*.rs`。
+> `src/ui/model/`（信号侧）；脚本 API 在 `src/scripting/api_*.rs`。
 > 设计取舍见 `DESIGN.md`；踩过的坑见 `docs/踩坑记录*.md`（分册）。
 
 ## 一、面板行组件库（`ui::card`，唯一正本）
@@ -284,13 +284,13 @@ function run(ctx, params) … end      -- keysound / image 扩展的统一入口
 
 返回值：`run` 返回字符串 → 自动弹可复制的结果框（**多行文本直接用 `\n`**，宿主会
 归一化成 EDIT 控件要的 `\r\n`）；返回空/nil = 脚本已自己 `ext:result`。
-内置扩展脚本在 **`assets/lua/scripts/`**（通用扩展与在线包根）：散置单文件 id = 相对 lua 根的
+扩展脚本装在 **`assets/lua/scripts/`**（在线包根；随包为空，装包后才出现）：散置单文件 id = 相对 lua 根的
 路径去扩展名；在线包 / 自打包是 `<id>/` 文件夹（`pack.json` + 平铺脚本 + `info/`）。
 击键音效脚本在键盘页专属的 **`assets/lua/KeySound/`**：`KeySound/unified_sound.lua`、
 `KeySound/class_sound.lua`。
 **AI 写脚本 / 图片体检 / OCR 文字识别 / 条码识别已迁到 `CurSeen-Scripts` 仓库**
 （2026-10-30，作为在线包安装）：AI 包 `scripts/AI/ai_chat.lua` 连 `ai_chat_api.txt` 一起装；
-OCR 与条码包自带官方工具（源码在仓库 `tools/ocr`、`tools/barcode`，编译产物不进仓库），装包即用。
+OCR 与条码包自带官方工具（源码与编译产物都在脚本仓库侧，不进本仓），装包即用。
 复合示例 `3.composite_demo.lua` 已按用户口径删除，`tests/fixtures` 留了测试夹具。
 守门测试见 `tests/script_pack.rs` 与 `repo_image_report_runs_with_image_context`。
 
@@ -320,7 +320,7 @@ OCR 与条码包自带官方工具（源码在仓库 `tools/ocr`、`tools/barcod
 脚本卡排序（2026-10-29）：卡片先按可选 `category` 分组——`mouse` → `picture` → `text` → `ai`，
 未知分类随后、**没有 `category` 的老脚本最后**（组内仍按原 id 顺序）。分类只影响排序，
 不改显示名、不改 id；包卡从 `pack.json` 的 `category` 读，单脚本从顶层 `category = "…"` 读。
-脚本页**没有刷新按钮**（m35 定稿）：宿主用 `ReadDirectoryChangesW` 监听**整个 `assets/`**
+脚本页**没有刷新按钮**（定稿）：宿主用 `ReadDirectoryChangesW` 监听**整个 `assets/`**
 （`platform/dir_watch`，空闲零 CPU；2026-10-29 从 `assets/lua` 扩大），目录一变只置一个脏标记，
 由 250 ms 对账在 UI 线程上重扫：脚本卡、拖尾/悬浮标/点击效果下拉、声音与键音列表、
 虚拟键盘方案都在四分之一秒内自动更新，**不动配置与正在运行的实例**（新脚本按配置现值
@@ -378,9 +378,9 @@ OCR 与条码包自带官方工具（源码在仓库 `tools/ocr`、`tools/barcod
 - `image` 这一族是**手动动作**：勾上 = 菜单里出现**这一条**，关掉 = **这一条**收起
   （不是整个「脚本」消失，见下一条）。过滤点只有 `runtime::Runtime::lua_ext_menu_items`
   一个——`reg.scan()` 之后连过两道：`role_is_active("image", id)`（勾没勾）**与** `s.available()`
-  （脚本声明的 `requires` 外置文件在不在，m13）。**"过滤"这件事仍然只有这一处**，
+  （脚本声明的 `requires` 外置文件在不在）。**"过滤"这件事仍然只有这一处**，
   两道都只是这一个点上的判据；别在 `scan()` 里丢弃条目（脚本页那列复选框要用 `list()`），
-  也别在 `pin.rs` 拼表时再判一次。
+  也别在 `runtime/layer/pin/` 拼表时再判一次。
 - ★ 一句话记住历史：**手动动作 ≠ 自动运行，两者不许共用一张闸。** `image` 的开关只管
   "入口存在性"，从不喂常驻实例；反过来常驻实例的运行状态也影响不到菜单。
 - 子菜单**恒挂载**——「脚本」这一级不会因为没脚本就消失；只有**里面有没有条目**
@@ -391,7 +391,7 @@ OCR 与条码包自带官方工具（源码在仓库 `tools/ocr`、`tools/barcod
 
 1. **行组件** → `src/ui/card.rs` 加正本（带"为什么"的文档注释），页面删私有拷贝改调
    `card::`；**布局变化**（标签列宽、行高、间距）只动 `option_row` 一处。
-2. **信号侧** → `ui::model.rs`：新信号 + `from_config` 初始化 + `apply_to` 写回
+2. **信号侧** → `src/ui/model/`：新信号 + `fromcfg.rs` 初始化 + `apply.rs` 写回
    （对账语义见第二节；量程常量进 `core::config` 单一来源）。
 3. **测试** → 量纲往返（`every_real_valued_slider_roundtrips`）+ 对账/无幽灵写入
    （`model_no_spurious_change` 自动覆盖 + 专项测试）。

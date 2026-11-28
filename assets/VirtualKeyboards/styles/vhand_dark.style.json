@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "style",
+  "id": "vhand_dark",
+  "name": "单色-终端绿",
+  "tokens": {
+    "unit": 32,
+    "scale": 1.0,
+    "fill": "#272822FF",
+    "text": "#D7FF12FF",
+    "border": "#858585FF",
+    "side": "#00000000",
+    "radius": 4.0,
+    "gap": 0.0,
+    "font_size": 14.0,
+    "depth": 0.0
+  },
+  "overall": [
+    "unit",
+    "scale",
+    "depth",
+    "radius",
+    "gap",
+    "font_size",
+    "fill",
+    "text",
+    "border",
+    "press_fill",
+    "press_text"
+  ],
+  "roles": {
+    "key": {
+      "idle": {
+        "fill": "#272822FF",
+        "text": "#D7FF12FF",
+        "border": "#858585FF"
+      },
+      "pressed": {
+        "fill": "#49483EFF"
+      }
+    },
+    "mouse": {
+      "idle": {
+        "fill": "#272822FF",
+        "text": "#D7FF12FF",
+        "border": "#858585FF"
+      },
+      "pressed": {
+        "fill": "#49483EFF"
+      }
+    }
+  },
+  "states": {}
+}

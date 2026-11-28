@@ -76,7 +76,7 @@ check 却说读不到"——`write_script` 返回的 `id` 就是简写，调用�
 | `assets/lua/HoverDot/` | 「悬浮标」卡片的类型下拉 | ✅ 文件变化后重建 |
 | `assets/lua/ClickFx/` | 「点击效果」各键的下拉 | ✅ 文件变化后重建 |
 | `assets/lua/scripts/`（含 `scripts/包名/`） | 「脚本」页的常驻卡片，**不进**上面三个下拉 | ✅ 每帧 stat |
-| `assets/lua/KeySound/` | 「点击声音」卡片的音效脚本 | ✅ 下一次按键 |
+| `assets/lua/KeySound/` | 「击键音效」卡片的音效脚本 | ✅ 下一次按键 |
 
 底层驱动是同一份（`mouse_script_works_wherever_the_file_is_dropped` 钉住"丢哪都一样"），
 **差别只在 UI 入口与热重载**。所以：
@@ -180,7 +180,7 @@ AI 最容易浪费时间的两个问题不是"怎么写"，而是"**说明在哪
 ## 七、已知限制
 
 - **离屏 `params` 不合并 `schema()` 默认值**：`trace` / `shot` 只把显式 `--param` 交给脚本；
-  真机侧也只有 `image` 角色的 `run` 模型（`scripting/ext_runner.rs::merged_params`，m17）
+  真机侧也只有 `image` 角色的 `run` 模型（`scripting/ext_runner.rs::merged_params`）
   会合并，击键音效与四个回调宿主仍吃裸配置（现行契约见 `assets/lua/API.md` §8）。脚本里
   `params.x or V` 的 V 必须与 schema 的 `default` 一致，否则离屏与真机两条路径行为不同
   （外部 AI 实测：改默认值三轮出图不变，传 `--param` 立刻变）。修它会整体改变出厂脚本的

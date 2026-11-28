@@ -1225,7 +1225,7 @@ fn collapse_height(coll: bool, cur_h: i32, normal_h: i32) -> (i32, i32) {
 /// 收起 / 展开。
 ///
 /// ★★★ 标志必须**在改尺寸之前**立好。`SetWindowPos` 会**同步**派发 `WM_SIZE`，
-///   `reposition_edit` 正是靠 `FLG_COLLAPSED` 决定"要不要把 `normal_h` 记成当前高度"——
+///   `on_frame_resized` 正是靠 `FLG_COLLAPSED` 决定"要不要把 `normal_h` 记成当前高度"——
 ///   标志若晚一步（旧代码放在函数末尾），折叠时 `normal_h` 就被同步改成的 26 覆盖，
 ///   于是展开只能回到 `26.max(26+40) = 66`（真机实测 220 → 26 → **66**，回不去）。
 fn set_collapsed(hwnd: HWND, coll: bool) {

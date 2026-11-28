@@ -169,7 +169,7 @@ impl Runtime {
         //   - 选区录屏：确认即进倒计时（一键开关，不需要 GIF 那种控件条）；
         //   - GIF 选框：只把矩形交给控件条等「开始」。
         //   剪贴板 / 留档 / 白闪都是「截图」语义，套在「要录哪一块」上是错的——用户
-        //   没截图，把剪贴板冲掉是纯副作用（m08：GIF 分支原来排在两个副作用之后）。
+        //   没截图，把剪贴板冲掉是纯副作用（：GIF 分支原来排在两个副作用之后）。
         match mode {
             snap::SnapMode::Mp4Region => {
                 self.arm_mp4_region(rect);
@@ -383,7 +383,7 @@ impl Runtime {
     ///   `frame()` 里**跑的 —— 那时 `&mut Runtime` 还被借用着，对话框一旦抽消息，
     ///   覆盖层的窗口过程就会回来再借一次同一份状态（windui 铁律 6）。所以登记 + 发一条
     ///   `UiMsg`，由 UI 线程的事件分发点 `ctx.defer_blocking` 去执行（与「贴图 Ctrl+S」
-    ///   同款，见 `overlay::save_shot_as`）。
+    ///   同款，见 `overlay::toasts::save_shot_as`）。
     pub(crate) fn stash_save_as(&mut self, bmp: &RgbaBitmap, prefix: &str) {
         let Some(shot) = crate::core::backdrop::bitmap_to_shot(bmp) else {
             log::warn!("另存为：位图无法转回帧格式");
@@ -396,7 +396,7 @@ impl Runtime {
         }
     }
 
-    /// 取走待存盘的那张图（UI 线程在对话框前后各取一次，见 `overlay::save_shot_as`）。
+    /// 取走待存盘的那张图（UI 线程在对话框前后各取一次，见 `overlay::toasts::save_shot_as`）。
     pub fn take_pending_save_as(&mut self) -> Option<(Shot, String)> {
         self.pending_save_as.take()
     }
@@ -952,7 +952,7 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::testkit::*;
+    use crate::runtime::tests_kit::*;
 
     /// ★ 截图总开关是贴图环轮询的总闸（2026-10-24，用户报「全关还有东西在跑」）：
     /// 关着时连剪贴板序列号都不该读。开的那一半必须有反应——否则这条门写成恒
@@ -987,7 +987,7 @@ mod tests {
             .unwrap_or(0)
     }
 
-    /// ★★ m08 回归锁：GIF 选框确认**只交矩形**，不能碰截图出口的两件事。
+    /// ★★ 回归锁：GIF 选框确认**只交矩形**，不能碰截图出口的两件事。
     ///
     /// 缺陷现场（2026-10-24 静态审查 + 探针复现）：剪贴板写入与 `temp/screenshot` 留档
     /// 排在 `match mode` 之前，于是每次确认 GIF 选框都会把用户剪贴板换成一张裁剪图，

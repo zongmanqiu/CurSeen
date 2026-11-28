@@ -13,10 +13,10 @@
 //!    会得到时序错乱的音频——求和是正确做法。
 //! 5. **降噪**：仅作用于麦克风，单一下拉（`off` / `weak` / `medium` / `strong`）。
 //!    底层是 **`nnnoiseless`**（Xiph RNNoise 神经网络降噪算法的纯 Rust 移植，BSD-3-Clause，
-//!    见 `third_party/nnnoiseless`）——**不再自写谱减**。自写谱减在「强」档会冒出电子音
+//!    即 Cargo 依赖 `nnnoiseless`）——**不再自写谱减**。自写谱减在「强」档会冒出电子音
 //!    （musical noise，谱减法的经典缺陷），神经网络降噪没有这个问题。三档靠「干湿混合比」
 //!    模拟（见 [`DenoiseStrength::wet_ratio`]）：弱=50% 湿、中=80%、强=100%（全 RNNoise）。
-//!    实测对比见 `tests/denoise_probe.rs`。
+//!    实测对比见 `tests/probes/denoise_probe.rs`。
 //!
 //!    - `Off`：原样透传。
 //!    - `Rnnoise`：`nnnoiseless` 神经网络降噪，每 480 样本（10ms @ 48kHz）一帧、无需重叠相加；
@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, eRender, EDataFlow, IAudioCaptureClient, IAudioClient, IAudioRenderClient,
     IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
@@ -41,6 +42,33 @@ use windows::Win32::System::Com::{
     COINIT_MULTITHREADED,
 };
 use windows::Win32::System::Threading::{CreateEventA, WaitForSingleObject};
+
+/// WASAPI 事件句柄的 RAII 包装（2026-11-24 审查 BUG-5）。
+///
+/// windows-rs 的 `HANDLE` 是 POD、无 Drop，`IAudioClient::SetEventHandle` 也不接管
+/// 所有权（MSDN 要求应用自行 CloseHandle）。两处采集循环各有若干 `?` 早退路径，
+/// 靠手工在尾部补 CloseHandle 必漏；用守卫覆盖全部退出路径。Deref 到 HANDLE 供
+/// `WaitForSingleObject` 直接使用（它按值传 HANDLE，Copy 语义）。
+struct EventHandle(HANDLE);
+
+impl EventHandle {
+    fn new() -> std::result::Result<Self, String> {
+        // SAFETY: CreateEventA 此处参数全为常量（无 lpName、不继承、初始无信号），
+        // 不触碰任何调用方传入的裸指针，无 UB 可能；句柄所有权随即交给本守卫。
+        unsafe { CreateEventA(None, false, false, None) }
+            .map(Self)
+            .map_err(|e| format!("创建事件失败: {e}"))
+    }
+    fn get(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for EventHandle {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
 
 /// 麦克风降噪引擎档位。
 ///
@@ -320,6 +348,19 @@ impl AudioCapture {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// 停止并**真正等到采集线程退出**（2026-11-24 审查 BUG-8）。
+    ///
+    /// `stop()` 只置标志，线程最慢还要等一个 `WaitForSingleObject(event, 100)` 周期
+    /// 才观察到并退出；录制尾部若固定 sleep 50ms 就取最后一批，可能撞上线程仍在
+    /// 写缓冲 → 末尾音频丢失。这里显式 join，退出后再取即为完整尾批。取完 threads
+    /// 已空，Drop 里的 join 循环空转无害（同一份所有权，不重复 join）。
+    pub fn wait_stopped(&mut self) {
+        self.stop();
+        for h in self.threads.drain(..) {
+            let _ = h.join();
+        }
+    }
+
     pub fn is_stopped(&self) -> bool {
         self.stop.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -553,9 +594,9 @@ unsafe fn init_and_capture(
         )
         .map_err(|e| format!("初始化音频客户端失败: {e}"))?;
 
-    let event = CreateEventA(None, false, false, None).map_err(|e| format!("创建事件失败: {e}"))?;
+    let event = EventHandle::new()?;
     client
-        .SetEventHandle(event)
+        .SetEventHandle(event.get())
         .map_err(|e| format!("设置事件句柄失败: {e}"))?;
 
     let capture_client: IAudioCaptureClient = client
@@ -573,7 +614,7 @@ unsafe fn init_and_capture(
             break;
         }
 
-        let wait_result = WaitForSingleObject(event, 100);
+        let wait_result = WaitForSingleObject(event.get(), 100);
         if wait_result.0 != 0 {
             continue;
         }
@@ -603,6 +644,10 @@ unsafe fn init_and_capture(
 
         let byte_count = num_frames as usize * bytes_per_frame;
         let samples: Vec<i16> = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 == 0 {
+            // SAFETY: `data_ptr`/`num_frames` 由 GetBuffer 成功返回（上面 is_err 与
+            // null/0 已挡掉），`byte_count = num_frames * nBlockAlign` 正是有效样本区
+            // 长度（nBlockAlign = 声道数 × 位深/8）；只在 ReleaseBuffer 之前只读访问，
+            // 由 WASAPI 保证该区间有效且与其它写入不重叠。
             let src = std::slice::from_raw_parts(data_ptr, byte_count);
             match target.wBitsPerSample {
                 16 => src
@@ -764,7 +809,7 @@ impl Drop for ComGuard {
 ///   实际是 **10 秒**。差 100 倍，而且**不报任何错** —— 它只是安静地把缓冲放大 100 倍。
 ///
 ///   在**渲染**流上后果是致命的：起播前"铺满静音"会一举占掉整段缓冲，于是
-///   麦克风试听的前 6 秒全是静音、之后就永远晚 6 秒（`tests/monitor_probe.rs`
+///   麦克风试听的前 6 秒全是静音、之后就永远晚 6 秒（`tests/probes/monitor_probe.rs`
 ///   的时间线实测：直到 `[6.0s)` 那一箱才出现 440Hz）。
 fn hns_from_ms(ms: u64) -> i64 {
     (ms * 10_000) as i64
@@ -920,7 +965,7 @@ impl MicProcessor {
 ///
 /// 存在的理由：面板上的「试听」是**实时**链 —— 要有麦克风、要有人说话、还要一台
 /// 播放设备，自动化测试和排障脚本都用不了它。这条是同一套算法的**离线**入口，
-/// `tests/denoise_probe.rs` 用它量"降噪前后噪声底差多少 dB"。
+/// `tests/probes/denoise_probe.rs` 用它量"降噪前后噪声底差多少 dB"。
 ///
 /// `setting` 是配置里的降噪取值（`off`/`weak`/`medium`/`strong`，遗留 `gate`/`spectral`/
 /// `rnnoise` 也认，统一并入 RNNoise 中等强度）；`channels` 必须是采集格式的**真实**声道数
@@ -1008,6 +1053,24 @@ pub struct MicMonitor {
     join: Option<thread::JoinHandle<()>>,
 }
 
+/// 有界等一个后台线程退出：超时就分离句柄，不让 UI 无限等。
+/// `recorder::join_bounded` 的同款写法，这里独立一份避免 platform 内跨模块耦合。
+fn join_and_forget_within(join: thread::JoinHandle<()>, secs: u64) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let spawned = thread::Builder::new()
+        .name("mic-monitor-join".into())
+        .spawn(move || {
+            let _ = join.join();
+            let _ = tx.send(());
+        });
+    match spawned {
+        Ok(_) => rx
+            .recv_timeout(std::time::Duration::from_secs(secs))
+            .is_ok(),
+        Err(_) => false, // 看护线程起不来：句柄已随闭包分离，不阻塞
+    }
+}
+
 impl MicMonitor {
     /// 起试听线程。返回 `Ok` 表示链路已建好（设备能开、格式能协商）。
     ///
@@ -1034,13 +1097,16 @@ impl MicMonitor {
                 join: Some(join),
             }),
             Ok(Err(e)) => {
-                let _ = join.join();
+                // 链路建好前就报错：线程已自行收摊；有界等一下，绝不无限等——
+                // 设备驱动卡在关闭路径时裸 join 能把 UI 永久挂住（2026-11-28 外审）。
+                let _ = join_and_forget_within(join, 3);
                 Err(e)
             }
             Err(_) => {
-                // 超时：多半是设备打开卡住。停掉线程，报一个可读的原因。
+                // 超时：多半是设备打开卡住。置停止位后**不**无限等它退出——
+                // JoinHandle drop 即分离，线程看见 stop 自己收摊，UI 先拿到可读错误。
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                let _ = join.join();
+                let _ = join_and_forget_within(join, 3);
                 Err("打开麦克风超时（设备被独占或在切换中）".to_string())
             }
         }
@@ -1101,8 +1167,7 @@ fn monitor_loop(
             return Err("麦克风格式异常（nBlockAlign = 0）".to_string());
         }
 
-        let ev =
-            CreateEventA(None, false, false, None).map_err(|e| format!("创建试听事件失败: {e}"))?;
+        let ev = EventHandle::new()?;
         cap_client
             .Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
@@ -1114,7 +1179,7 @@ fn monitor_loop(
             )
             .map_err(|e| format!("初始化麦克风失败: {e}"))?;
         cap_client
-            .SetEventHandle(ev)
+            .SetEventHandle(ev.get())
             .map_err(|e| format!("设置麦克风事件失败: {e}"))?;
         let cap: IAudioCaptureClient = cap_client
             .GetService()
@@ -1236,7 +1301,7 @@ fn monitor_loop(
                 }
             }
             // 无事件时睡 5ms（WASAPI 的缓冲是 60ms，5ms 粒度足够，且不空转 CPU）。
-            let _ = WaitForSingleObject(ev, 5);
+            let _ = WaitForSingleObject(ev.get(), 5);
         }
 
         let _ = ren_client.Stop();

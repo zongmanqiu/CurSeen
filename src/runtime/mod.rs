@@ -1,4 +1,5 @@
-//! 运行时模块。管理三个特效模块的完整生命周期。
+//! 运行时模块：逐帧驱动（`frame`）、输入门与模块生命周期编排——覆盖特效/击键回显/虚拟
+//! 键盘/标注/截图贴图/录制/画中画/剪贴板历史/工具等全部功能域。
 
 mod frame;
 mod gif;
@@ -16,7 +17,7 @@ pub mod shot_edit;
 mod snap_flow;
 mod spotlight;
 #[cfg(test)]
-mod testkit;
+mod tests_kit;
 mod timer;
 mod zoom;
 
@@ -75,7 +76,7 @@ pub mod snap;
 use crate::ui::model::PanelModel;
 
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use windui::prelude::Sender;
 
 // 截图 / 录屏的反馈浮字：与标注浮字用同一套 `Notify`，但生命周期独立（一条截图提示
@@ -86,17 +87,19 @@ const PANEL_SAVE_DEBOUNCE_MS: u64 = 600;
 
 /// ★ 输入门（补丁 012）：**是否有任何模块消费鼠标输入**。
 ///
-/// 判据是"有没有鼠标的消费者"，不是"要不要出帧"：鼠标事件的消费者只有拖尾
-/// （`push_sample` / `on_click`，受 `enabled_trail` 管）和屏幕书写（`drawing.tick`，受
-/// `enabled_draw` 管）。击键回显不消费鼠标，故 `enabled_key` 单独打开时也不该放行鼠标。
+/// 判据是"谁要消费整股鼠标流（MouseMove）"，不是"要不要出帧"：只有拖尾
+/// （`push_sample` / `on_click`，受 `trail.trail_enabled` 管）和屏幕书写（`drawing.tick`，
+/// 受 `drawing.enabled` 管）要整股流。回显的按下/抬起、虚拟键盘的键帽与方向指示器
+/// 各走独立门（`MOUSE_ECHO_ARMED` / `VK_MOUSE_ARMED` / `VK_MOUSE_MOVE_ARMED`，
+/// 见 `sync_input_gate`），不为它们放行鼠标移动流。
 ///
 /// 为什么需要它：输入桥接线程把每条事件都经 `App::channel` 发出去，而**每次 `send` 都会
 /// 唤醒 UI 线程一帧**（`Waker::wake` → `PostMessageW(WM_APP_WAKE)`）。低频钩子实测鼠标
 /// 移动约 1000 条/秒，于是一台什么都没开的机器也要被鼠标移动钉成 1000 帧/秒的唤醒。
 /// 原 1.0 线有同样的门（`app::runtime::INPUT_NEEDS_FRAME`），2.0 重写时丢了。
 ///
-/// 读端在桥接线程（`RUNTIME::spawn_input_bridge`），故走原子；写端在 UI 线程的
-/// [`Runtime::sync_ui`]（每帧 + 250ms 对账都经过它）。
+/// 读端在桥接线程（`overlay::eventloop::spawn_input_bridge`），故走原子；写端在 UI
+/// 线程的 [`Runtime::sync_input_gate`]（`frame()` 每帧对账 + 启动时先同步初值）。
 pub static MOUSE_INPUT_NEEDED: AtomicBool = AtomicBool::new(false);
 
 /// ★ 虚拟键盘的**鼠标按下/抬起**门（2026-09-26 新增）。
@@ -118,20 +121,24 @@ pub static MOUSE_INPUT_NEEDED: AtomicBool = AtomicBool::new(false);
 /// （[`crate::modules::virtual_keyboard::VirtualKeyboardModule::wants_mouse`]）。
 pub static VK_MOUSE_ARMED: AtomicBool = AtomicBool::new(false);
 
-/// ★ 数位板"起笔 0.5 秒延迟"直通（2026-09-28，三报根治）。
+/// ★ 虚拟键盘**方向指示器**的 MouseMove 门（2026-11-21 新增）。
 ///
-/// 笔的输入走覆盖层窗口的 `WM_POINTER` 直通（windui 补丁 093），笔尖接触的**当帧**就到；
-/// 而系统"指针→传统鼠标消息"翻译层补发的那份要晚 ~0.5s 才被 `WH_MOUSE_LL` 看到
-/// （Windows Ink 已知行为：起笔段被手势消歧缓冲，见 docs/踩坑记录）。两份都喂绘制
-/// 就会把一笔画两遍、还倒着画 —— 所以笔驱动绘制期间，钩子侧把补发的鼠标消息整段丢弃。
+/// 为什么它不能并进 [`MOUSE_INPUT_NEEDED`]：那道门里虚拟键盘只在「启用且**未勾
+/// 鼠标穿透**」时才算数——因为穿透态不需要收 1000 条/秒的 MouseMove（命中区是空的，
+/// 收了也没用）。但鼠标机身中央的方向圆点**恰恰相反**：它最常见的场景就是直播时
+/// 勾着穿透的纯展示板，用户要的就是"鼠标动、圆点跟着动"。焊在穿透判据上的下场是
+/// MouseMove 在桥接线程被整条丢弃、`move_dir` 恒为 (0,0)，圆点永远定在正中间
+/// （2026-11-21 用户报"圆点很好，但是它不动啊"）。
 ///
-/// - `PEN_ACTIVE`：本进程真的在用笔驱动绘制（覆盖层按下置位 / 抬起清位）。
-/// - `PEN_LAST_MS`：最后一次笔事件的 `win_util::tick_ms()` —— 笔的 Up 万一丢失
-///   （切屏、消息异常），钩子靠 1.5s 新鲜度自动恢复放行，**绝不会**把鼠标永久吞掉。
-///
-/// 读端在钩子线程（`platform::input::mouse`），写端在 UI 线程（`runtime::overlay`）。
-pub static PEN_ACTIVE: AtomicBool = AtomicBool::new(false);
-pub static PEN_LAST_MS: AtomicU64 = AtomicU64::new(0);
+/// 与 [`VK_MOUSE_ARMED`] 同理：MouseMove 是高频事件，所以这道门**只在方案真的带
+/// 方向指示器（`indicator != none`）时才开**；纯键盘/无指示器的鼠标板一律关着，
+/// 不付 1000 次/秒唤醒的代价。写端在 [`Runtime::sync_input_gate`]。
+pub static VK_MOUSE_MOVE_ARMED: AtomicBool = AtomicBool::new(false);
+
+// ★ 数位板"起笔 0.5 秒延迟"直通（2026-09-28，三报根治）。笔的进程级标志
+// `PEN_ACTIVE` / `PEN_LAST_MS` 已下沉到 `core::state`（2026-11-28：读端在
+// `platform::input::mouse` 钩子线程，platform 不得引用 runtime，跨层协调量放更低的层）；
+// 口径说明见 `core::state` 文档。
 
 /// 应用运行时。持有所有模块状态。
 /// 上一呈现帧聚光灯的关键信息（增量帧判定缓存，**补丁 032**）。
@@ -181,20 +188,20 @@ pub struct Runtime {
     pub clipboard: ClipboardModule,
     pub clock: FrameClock,
     pub draw_list: DrawList,
-    /// ★ 直播合成窗的第二份绘制指令（m82 B1）：按 `config.live.route_virtual_keyboard`
+    /// ★ 直播合成窗的第二份绘制指令（B1）：按 `config.live.route_virtual_keyboard`
     /// 把虚拟键盘画进来，由 `layer/live_window.rs` 渲到普通窗。与桌面 `draw_list`
     /// 同生命周期（render() 开头一起清空）。
     pub live_draw_list: DrawList,
-    /// 直播表面脏标记（m82 B4）：`render()` 每重算一次 `live_draw_list` 置一次，
+    /// 直播表面脏标记（B4）：`render()` 每重算一次 `live_draw_list` 置一次，
     /// 由合成窗的 33ms 轮询排空后跨窗失效。**为什么走标记而不是直接失效**：呈现上限
     /// 归一到 30fps，且节流吞掉的那一帧不会丢——标记留在原地等下一拍，淡出收尾帧
     /// 必定落地（否则直播画面上会永久留一颗亮键）。
     pub live_frame_pending: Cell<bool>,
-    /// 直播捕获窗的**世界物理原点**（m82 B6）：画布用它把世界坐标换算进这块小窗。
+    /// 直播捕获窗的**世界物理原点**（B6）：画布用它把世界坐标换算进这块小窗。
     /// 由 `layer::live_window::sync` 每拍按键盘包围盒刷新；出厂 (0,0) = 覆盖层原点，
     /// 也就是"整块虚拟桌面 1:1"那套老语义。
     pub live_view: Cell<(f32, f32)>,
-    /// 浏览器源的最新一帧（m83）。HTTP 线程只认这个槽，渲染线程每排空一次脏标记就发布一帧。
+    /// 浏览器源的最新一帧。HTTP 线程只认这个槽，渲染线程每排空一次脏标记就发布一帧。
     pub(crate) web_frames: std::sync::Arc<crate::runtime::layer::web_out::FrameHub>,
     /// 本地 HTTP 服务句柄（`None` = 没在跑；`Drop` 会停 accept 并断开所有流）。
     pub(crate) web_server: Option<crate::runtime::layer::web_out::Server>,
@@ -279,7 +286,7 @@ pub struct Runtime {
     overlay_repaint_hint: bool,
     /// 自更新状态（面板可见的信号 + 流程机器状态）。
     pub update: UpdateState,
-    /// 在线脚本库状态（m36）：同样常驻——下载/安装可能在面板关着的时候完成。
+    /// 在线脚本库状态：同样常驻——下载/安装可能在面板关着的时候完成。
     pub store: crate::ui::store_state::StoreState,
     /// ★ 面板「工作文件夹」卡：`<exe>/temp` 的占用（后台统计，结果经 [`UiMsg::TempUsage`] 回来）。
     ///
@@ -299,7 +306,7 @@ pub struct Runtime {
     /// 故意放 `Option<Recorder>` 而不是「运行时全局单例」：录屏生命周期由
     /// `start_recording_now` / `stop_recording_now` 显式管理（见下）。
     recorder: Option<Recorder>,
-    /// 进行中的纯录音（m81 #3；与录屏状态机完全独立，见 `platform::audio_record` 模块头）。
+    /// 进行中的纯录音（#3；与录屏状态机完全独立，见 `platform::audio_record` 模块头）。
     /// 即按即录、再按即停；收尾走 `finish_detached`，结论经 AUDIO_FINISH_NOTICES 回 UI。
     audio_rec: Option<crate::platform::audio_record::AudioRecorder>,
     /// 进行中这段录音的产物路径（随 `audio_rec` 成对存取；停止时交给收尾通知）。
@@ -355,7 +362,7 @@ pub struct Runtime {
     /// 锚点语义下帧节奏/停帧都天然免疫：倒计时按真实时间走，帧只负责展示与触发。
     rec_countdown_anchor: std::time::Instant,
     rec_countdown_total_ms: f32,
-    /// ★ 倒计时归零后要录的是**纯录音**（m81 #3；与 `rec_pending` 的 MP4/GIF 互斥）。
+    /// ★ 倒计时归零后要录的是**纯录音**（#3；与 `rec_pending` 的 MP4/GIF 互斥）。
     /// 共用同一只倒计时钟与同一张横幅（2026-11-16 用户口径：全功能统一成
     /// 「即将开始 N」，见 `draw_countdown_banner`），只是归零后的动作不同。
     audio_pending: bool,
@@ -606,7 +613,7 @@ impl Runtime {
         // 开关边沿检测的初值必须在把 `config` 移动进结构体**之前**算好：
         // 结构体字面量里 `config,` 这一项之后 `config` 就不可用了。
         let initial_enabled = ModuleEnabled::read(&config);
-        // 在线脚本库的"更新源"下拉初值 = 配置里存的来源（m40：切换后持久化）。
+        // 在线脚本库的"更新源"下拉初值 = 配置里存的来源（：切换后持久化）。
         let store_source = config.store.source_index();
         // ★ 工作文件夹自动清理（2026-09-28 用户口径）：**每次启动执行一次**，后台线程
         //   进行——递归 stat + 删除几十个录屏文件是几十毫秒到秒级，留在启动路径上就是
@@ -922,7 +929,7 @@ impl Runtime {
     /// 铁律仍然成立（开关不喂给常驻实例，只管入口存在性），而用户不必再为了用一次
     /// 图片信息跑去改配置。
     ///
-    /// 调用方（pin.rs）据此恒挂载「脚本」子菜单，空表时挂空壳 + 灰色占位项。
+    /// 调用方（layer/pin/）据此恒挂载「脚本」子菜单，空表时挂空壳 + 灰色占位项。
     pub fn lua_ext_menu_items(&self) -> Vec<(String, String)> {
         let mut reg = crate::scripting::registry_ext::LuaExtRegistry::new(&self.lua_ext_dir);
         reg.scan();
@@ -930,7 +937,7 @@ impl Runtime {
             .into_iter()
             // 开关是唯一判据，且判定函数只有一个（config::LuaExtSettings::role_is_active）。
             .filter(|s| self.config.lua_ext.role_is_active("image", &s.id))
-            // 外置文件没到位的项不出现（`requires`，m13）。
+            // 外置文件没到位的项不出现（`requires`）。
             .filter(|s| s.available())
             .map(|s| (s.id.clone(), s.menu.clone().unwrap_or_else(|| s.id.clone())))
             .collect()
@@ -1001,7 +1008,7 @@ impl Runtime {
             .collect()
     }
 
-    /// 重扫 `assets/lua` 并重建脚本页的卡片表（面板「刷新」按钮，m33）。
+    /// 重扫 `assets/lua` 并重建脚本页的卡片表（面板「刷新」按钮）。
     ///
     /// ★ 只换"列表"，**不碰配置、也不碰正在运行的实例**：开关/参数都在 `config` 里，
     ///   新卡片按现值初始化；常驻实例由下一次 `sync_trail_if_stale` 对账（新加的复合脚本
@@ -1036,7 +1043,7 @@ impl Runtime {
         action: crate::core::events::StoreAction,
     ) -> Result<(), String> {
         use crate::core::events::StoreAction as A;
-        // 状态行只有 7 个短词（m46）：检查中… / 下载中… / 已更新 / 已卸载 /
+        // 状态行只有 7 个短词：检查中… / 下载中… / 已更新 / 已卸载 /
         // 安装失败 / 卸载失败 / 离线。这里只给"进行中"的两个；卸载很快，不单独报。
         let label = match &action {
             A::RefreshCatalog { .. } => "检查中…",
@@ -1152,7 +1159,7 @@ impl Runtime {
         }
     }
 
-    /// `assets/` 变化后的**自动**重扫（m35）：由覆盖层的 250 ms 对账调用。
+    /// `assets/` 变化后的**自动**重扫：由覆盖层的 250 ms 对账调用。
     ///
     /// 监听线程（[`crate::platform::dir_watch`]）只置一个原子标记；真正的重扫在这里（UI 线程）
     /// ——一阵突发（解压一个 20 文件的包）会在 250 ms 的窗口里自然合流成一次。
@@ -1175,7 +1182,11 @@ impl Runtime {
         let _ = crate::platform::dir_watch::take_dirty();
         self.asset_revision = self.asset_revision.wrapping_add(1);
         self.last_assets_change_ms = Some(host_state::now_ms());
-        // ★ m86：先让**正在运行的实例**热重载（面板没开时这步也要跑）。脚本页的下拉只是
+        // ★ 虚拟键盘皮肤图同名替换（2026-11-24 用户实测）：settings 不变时
+        //   vk_cfg_cached 一直复用旧 VkConfig（含旧位图），mtime 检测没机会跑。
+        //   资产目录一变就强制丢弃配置/皮肤缓存，下一帧重新解码合成。
+        self.vk.invalidate_asset_cache();
+        // ★ 先让**正在运行的实例**热重载（面板没开时这步也要跑）。脚本页的下拉只是
         //   "能选到什么"，实例才是"屏幕上正在发生什么"；AI 改脚本时用户多半关着面板。
         let reloaded = self.trail.reload_assets();
         let mut cards = 0;
@@ -1220,7 +1231,7 @@ impl Runtime {
         // ★★ "按**当前图片**处理"（2026-10-28 用户口径：镜像了，就按镜像后的图处理）。
         //   图片取的是**选中的那张贴图此刻的像素**——旋转 / 镜像 / 上一次脚本回写之后的样子，
         //   不是"钉进来那一刻"的出厂图（`pin_content` 那份只给「恢复原图」与贴图环用）。
-        //   没有选中的贴图 ⇒ 传 `None`，脚本会自己回落到剪贴板里的截图（m30）。
+        //   没有选中的贴图 ⇒ 传 `None`，脚本会自己回落到剪贴板里的截图。
         let ctx = self.selected_pin().and_then(|seq| {
             let image = crate::runtime::layer::pin::current_bitmap(seq)?;
             let hwnd = crate::runtime::layer::pin::current_hwnd(seq)? as usize;
@@ -1304,12 +1315,12 @@ impl Drop for Runtime {
 #[cfg(test)]
 mod tests {
 
-    /// ★ m18：脚本那句「正在运行」只能用**既有的**浮字通道，代价上限 = `Notify::DURATION`。
+    /// ★ 脚本那句「正在运行」只能用**既有的**浮字通道，代价上限 = `Notify::DURATION`。
     ///
     /// 这条同时钉两件事：① 显示期间 `input_needs_frame()` 为真（否则 park 之后没有 paint，
     /// 浮字永远淡不掉——这正是"提示卡在屏幕上"的形状）；② 它**不会**变成常驻需求：
     /// 2 秒之后帧门重新归假，覆盖层可以照常休眠。低占用那把尺子就落在这格上。
-    /// ★ m35：目录变化 → 250 ms 对账里**自动**重扫脚本页（不重启、不点按钮）。
+    /// ★ 目录变化 → 250 ms 对账里**自动**重扫脚本页（不重启、不点按钮）。
     /// 用临时目录而不是出厂资产：判据要证明"刷的是配置里那个目录"。
     #[test]
     fn assets_change_refreshes_the_open_panel_once() {
@@ -1348,7 +1359,7 @@ function run(ctx) return \"ok\" end
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// ★ m86：资产变化必须先让**正在运行的实例**热重载，再考虑刷面板。
+    /// ★ 资产变化必须先让**正在运行的实例**热重载，再考虑刷面板。
     /// 面板没开时旧实现直接 `return false`，用户关着面板看效果时 AI 改脚本永远不生效。
     #[test]
     fn asset_change_reloads_running_scripts_before_touching_the_panel() {
@@ -1358,7 +1369,7 @@ function run(ctx) return \"ok\" end
             .find(
                 "
 #[cfg(test)]
-mod tests",
+mod tests {",
             )
             .unwrap_or(src.len())];
         let take = src.find("dir_watch::take_dirty()").expect("应能取脏标记");
@@ -1378,7 +1389,7 @@ mod tests",
     /// 监听根与标签（避免以后又收窄回 `assets/lua`）。
     #[test]
     fn assets_watch_covers_the_whole_assets_tree() {
-        let src = include_str!("overlay.rs");
+        let src = include_str!("overlay/eventloop.rs");
         assert!(
             src.contains("asset_dir(\"\")"),
             "监听根应是 assets/（`asset_dir(\"\")`），不是某个子目录"
@@ -1516,7 +1527,7 @@ mod tests",
     /// 位置在 `want_park` 判定**之前**。
     #[test]
     fn the_disable_reconcile_runs_while_parked_and_before_the_frame_gate() {
-        let overlay = include_str!("overlay.rs");
+        let overlay = include_str!("overlay/eventloop.rs");
         // ⚠ 必须锚在**250ms 轮询**那处（`poll_rt` 那一组），不能取 `find` 的首个命中：
         // 文件前部还有键盘钩子那两处 `input_needs_frame()`，与本门禁无关。
         // 判据取 `poll_rt` 这个变量名 —— 它只出现在轮询回调里。
@@ -1654,7 +1665,7 @@ mod tests",
         // 那正是假绿。本条 ①②③ 只管开关那两道闸。
     }
 
-    /// ★ `requires`（m13）：**勾开了但外置文件不在 ⇒ 不进菜单**；文件补上 ⇒ 不重启就出现。
+    /// ★ `requires`：**勾开了但外置文件不在 ⇒ 不进菜单**；文件补上 ⇒ 不重启就出现。
     ///
     /// 为什么单开一条而不用出厂脚本碰运气：出厂态里"有没有未满足的 requires"是会变的
     /// （谁把 `ocr\` 拷进源目录，那条就静默跳过＝假绿）。这里自带夹具，两档都是必然发生。
@@ -1728,7 +1739,7 @@ requires = { \"./tools/x.exe\" }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// m46：红色状态行只允许 7 个短词（3–4 个汉字）；旧的摘要/包名/URL 长文案不许回潮。
+    /// 红色状态行只允许 7 个短词（3–4 个汉字）；旧的摘要/包名/URL 长文案不许回潮。
     #[test]
     fn store_status_vocabulary_stays_short() {
         let src = include_str!("mod.rs");
@@ -1764,7 +1775,7 @@ requires = { \"./tools/x.exe\" }
         }
     }
 
-    /// m69：切源不能只改配置——行尾动作与「N 个可下载」都在建树时按来源定档，
+    /// 切源不能只改配置——行尾动作与「N 个可下载」都在建树时按来源定档，
     /// `sync_store_source` 必须在切源当帧重放**已有清单**（不联网），否则灰字来源
     /// 会与按钮状态对不上。
     #[test]
@@ -1792,7 +1803,7 @@ requires = { \"./tools/x.exe\" }
         );
     }
 
-    /// m72：点「更新」后 UI 必须先切到下载态（按钮→进度条），再等网络。
+    /// 点「更新」后 UI 必须先切到下载态（按钮→进度条），再等网络。
     #[test]
     fn download_start_event_flips_the_update_row_immediately() {
         let p = include_str!("panel.rs");

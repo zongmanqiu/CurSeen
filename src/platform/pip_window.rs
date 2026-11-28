@@ -477,6 +477,12 @@ impl Default for PipWindow {
 
 impl Drop for PipWindow {
     fn drop(&mut self) {
+        // ★ 必须和 `hide()` 一样清掉共享槽（2026-11-23 用户报告"关掉画中画后它永久
+        //   留在录屏画面里"）。取消勾选卡片走的是生命周期对账里 `pip_magnifier = None`
+        //   → 这里 Drop，根本不经过 `hide()`；而槽是**进程级命名共享内存**，不随窗口
+        //   销毁而消失。漏清的后果：录制线程每帧 `snapshot()` 仍读到最后一帧面板位图，
+        //   一直贴进视频。两条退出路径（hide / Drop）必须收敛到同一个清理点。
+        capture_share::clear(self.title);
         drop(self.panel.take());
         if let Some(hwnd) = self.hwnd.take() {
             unsafe {
@@ -649,6 +655,46 @@ mod tests {
     fn read_px(v: &[u8], w: i32, x: i32, y: i32) -> (u8, u8, u8) {
         let i = (y as usize * w as usize + x as usize) * 4;
         (v[i], v[i + 1], v[i + 2])
+    }
+
+    /// ★★ 回归（2026-11-23 用户报告"关掉画中画后它永久留在录屏画面上"）：
+    /// 取消勾选卡片走生命周期对账的 `pip_magnifier = None` → `PipWindow` 被 Drop，
+    /// **不经过 `hide()`**。槽是进程级命名共享内存，不随窗口销毁而消失；Drop 若不清，
+    /// 录制线程每帧 `snapshot()` 仍读到最后一帧面板位图、一直贴进视频。
+    /// 本测试钉住"Drop 与 hide 收敛到同一清理点"这条不变量。
+    #[test]
+    fn dropping_window_clears_the_published_share_slot() {
+        capture_share::set_enabled(true);
+        // 先确认没有残留干扰（前一场测试/进程可能留下槽）。
+        capture_share::clear(PIP_WINDOW_TITLE);
+        capture_share::clear(FULLSCREEN_WINDOW_TITLE);
+        assert!(capture_share::snapshot().is_empty());
+
+        // 发布一帧面板画面到画中画的槽。
+        capture_share::publish(
+            PIP_WINDOW_TITLE,
+            capture_share::PipFrame {
+                x: 0,
+                y: 0,
+                w: 4,
+                h: 4,
+                bgra: vec![0x37; 4 * 4 * 4],
+            },
+        );
+        assert_eq!(
+            capture_share::snapshot().len(),
+            1,
+            "发布后录制端应能看到面板"
+        );
+
+        // 不建真窗、不调 hide()：直接 Drop，模拟"取消勾选 → 模块载出"路径。
+        drop(PipWindow::new());
+
+        assert!(
+            capture_share::snapshot().is_empty(),
+            "PipWindow 销毁后共享槽必须清空，否则面板永久残留在录屏画面上"
+        );
+        capture_share::set_enabled(false);
     }
 
     /// ★★ 缩放必须真的发生：源图的**每一个**像素要被铺成 `z×z` 的方块。

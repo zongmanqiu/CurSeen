@@ -40,7 +40,7 @@ impl Runtime {
         self.timer_ms = 0.0;
     }
 
-    /// 停掉计时器并清零。关掉功能开关时也走这里（见 `Runtime::reconcile_disabled_tasks`）。
+    /// 停掉计时器并清零。关掉功能开关时也走这里（见 `Runtime::reclaim_disabled_modules`）。
     ///
     /// ★ 单列一个函数，是因为"停止"有三个入口（快捷键、倒计时到点、关开关），而它们
     ///   必须清**同样**的三样：`timer_running` / `timer_start` / `timer_ms`。

@@ -14,9 +14,9 @@
 //!
 //! # 为什么这里是 trait 而不是一串参数
 //!
-//! 五个成员里有两个（`config_snapshot` / `open_panel`）是**建树一次性**动作，另外三个
-//! （`update_state` / `temp_usage_state` / `ui_sender`）是要交给 `'static` 闭包捕获的
-//! **值**。trait 把"面板与宿主的全部接触面"钉在一处，将来要加成员只会在这里出现，
+//! 六个成员里有两个（`config_snapshot` / `open_panel`）是**建树一次性**动作，另外四个
+//! （`update_state` / `store_state` / `temp_usage_state` / `ui_sender`）是要交给
+//! `'static` 闭包捕获的**值**。trait 把"面板与宿主的全部接触面"钉在一处，将来要加成员只会在这里出现，
 //! 比散在函数签名里好审。
 
 // ★★ `Sender` 必须是 **windui** 的那个（`windui::sync::Sender`），不是
@@ -47,12 +47,12 @@ pub trait PanelHost {
     /// 必须拿到能拷贝进去的东西。
     fn update_state(&self) -> UpdateState;
 
-    /// 在线脚本库状态（m36）：行表 / 状态行 / 忙碌位 / 两段式卸载的待确认项。
+    /// 在线脚本库状态：状态行 / 忙碌位 / 清单×安装记录的合并视图。
     ///
     /// 与 [`Self::update_state`] 同款：`Signal` 组成的值，只能由宿主（UI 线程）持有并拷进面板。
     fn store_state(&self) -> crate::ui::store_state::StoreState;
 
-    /// 设置页「工作文件夹」卡的状态（`<exe>/temp` 的占用文本 + 统计重入位）。
+    /// 「高级」卡「工作文件夹」段的状态（`<exe>/temp` 的占用文本 + 统计重入位）。
     ///
     /// 与 [`Self::update_state`] 同款：`Signal` 组成的值，只能由宿主（UI 线程）持有并
     /// 拷贝给面板；后台统计线程碰不到它（见 `ui::temp_usage`）。

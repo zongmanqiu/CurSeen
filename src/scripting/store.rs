@@ -1,4 +1,4 @@
-//! 在线脚本包：清单解析、安装 / 更新 / 卸载（m36，**宿主内置**）。
+//! 在线脚本包：清单解析、安装 / 更新 / 卸载（**宿主内置**）。
 //!
 //! # 包的形状（与《CurSeen-Scripts》仓库的打包脚本一一对应）
 //!
@@ -38,7 +38,6 @@ use std::path::{Component, Path, PathBuf};
 pub const RECORD_NAME: &str = ".curseen-pack.json";
 
 /// 当前宿主支持的 Lua 脚本 API 级别。清单里的 `api` 高于它 ⇒ `too_new`（按钮置灰）。
-/// 当前宿主支持的 Lua 脚本 API 级别。
 ///
 /// 3 = 新增 `ext:data_dir`（脚本私有持久目录）；2 = `ext:open_temp/open_url`；
 /// 1 = 1.0 时代的接口集。
@@ -456,9 +455,12 @@ fn install_v2_folder(staging: &Path, assets_root: &Path) -> Result<InstallReport
                 .collect()
         })
         .unwrap_or_default();
+    // ★ `listed` 在上方"pack.json 预检"里已逐条过过 `safe_package_rel`（不过即整单拒绝），
+    //   这里直接复用那份已验证集合拼装目标路径——不再二次清洗，也就没有 unwrap 的位置。
+    //   （旧写法对同一批路径再跑一次 `safe_package_rel(rel).unwrap()`，单看这一行像
+    //   "清单混进非法路径就 panic"，实际不可达，但隐式契约不该靠读者翻 60 行上文。）
     let mut new_set = BTreeSet::new();
-    for rel in &manifest.files {
-        let p = safe_package_rel(rel).unwrap();
+    for p in &listed {
         new_set.insert(Path::new("scripts").join(&manifest.id).join(p));
     }
     let added = new_set.difference(&old_set).count();
@@ -635,11 +637,11 @@ mod tests {
         make_zip(&refs)
     }
 
-    /// #6 三类内容卸载的端到端（m81 批次一遗留的真机级点验，无头版）：
+    /// #6 三类内容卸载的端到端（批次一遗留的真机级点验，无头版）：
     /// 官方特效包 / 工具脚本包 / AI 包在真实 v2 契约下安装 → 逐一卸载 →
     /// 只删记录里登记的文件、安装记录一并消失、用户与出厂脚本一个不动、
     /// 包目录自底向上清空。GUI 两段式确认已有 ui/pages/store.rs 的测试锁，
-    /// 本条锁的是文件系统那半（m81 §6 验收的磁盘残留核对）。
+    /// 本条锁的是文件系统那半（§6 验收的磁盘残留核对）。
     #[test]
     fn uninstall_removes_only_recorded_files_across_three_pack_shapes() {
         let root = tmpdir("uninstall3");
@@ -1036,7 +1038,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// m43 用户口径：生产代码里不许再出现全局 `lua_packs` 目录。
+    /// 用户口径：生产代码里不许再出现全局 `lua_packs` 目录。
     #[test]
     fn production_code_has_no_global_pack_folder() {
         for (name, all) in [

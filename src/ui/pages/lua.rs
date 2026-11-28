@@ -17,7 +17,7 @@
 //!   专属下拉（**归属由目录决定**）；
 //! - `role = keysound` → 键盘页「击键音效」卡。
 //!
-//! ★ m69（2026-10-31 用户口径）：在线资源下载搬回本页，**固定是第一张卡**——获取内容
+//! ★ （2026-10-31 用户口径）：在线资源下载搬回本页，**固定是第一张卡**——获取内容
 //!   与配置内容同页，先下载、后配置；展开态 id 仍叫 `global.store`（卡片搬家不换 id，
 //!   见 `core::config::CARD_IDS`）。下载来的脚本仍由目录监听自动出卡。
 //!
@@ -88,12 +88,12 @@ fn script_card(
 /// 与未声明 role 的脚本都住这里——开关 = 常驻运行（落 `composite_active`，见
 /// `LuaExtSettings::role_list` 的落点映射），不再按 role 白名单过滤。
 ///
-/// ★ m35：**没有刷新按钮**——宿主监听 `assets/lua`，放入 / 删除 / 解压出来的脚本会在
+/// ★ **没有刷新按钮**——宿主监听 `assets/lua`，放入 / 删除 / 解压出来的脚本会在
 ///   250 ms 内自动出现在这张表里（`platform::dir_watch` 只置标记，
 ///   `Runtime::refresh_assets_if_changed` 在 UI 对账里重扫）。卡片表是信号，
 ///   换表只重建列表、不重建面板，正在跑的实例与开关状态一概不动。
 ///
-/// ★ m69：在线资源下载回到本页并**固定排第一**（先获取、后配置），展开态 id 沿用
+/// ★ 在线资源下载回到本页并**固定排第一**（先获取、后配置），展开态 id 沿用
 ///   `global.store`（卡片搬家不换 id，见 `core::config::CARD_IDS`）。
 pub fn build_lua_page(m: &PanelModel, store: StoreState, sender: Option<Sender<UiMsg>>) -> Element {
     let col1_w = card::COL1_W;
@@ -140,7 +140,7 @@ mod tests {
         &all[..cut]
     }
 
-    /// m69（用户口径）：官方资源下载卡挂在脚本页，且**永远是第一张卡**——
+    /// （用户口径）：官方资源下载卡挂在脚本页，且**永远是第一张卡**——
     /// 顺序在建树处写死（商店卡先于脚本列表）；卡建好却忘了挂同样会被抓住。
     #[test]
     fn store_card_is_the_first_card_on_the_script_page() {

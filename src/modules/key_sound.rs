@@ -184,10 +184,11 @@ impl KeySoundModule {
         let dir = crate::core::paths::sounds_dir()
             .to_string_lossy()
             .into_owned();
-        if self.sound_dir != dir {
-            self.sound_dir = dir;
-            self.sounds = wav_filenames(&self.sound_dir);
-        }
+        // ★ 每次对账都重扫（见上方注释）：目录内容可能在进程外变化（用户丢文件进去），
+        //   只按路径字符串缓存会让 `ctx.sounds` 一直停在启动时的列表，脚本按索引取音
+        //   会指向旧文件/落空。目录通常只有几个文件，扫描成本可忽略。
+        self.sound_dir = dir;
+        self.sounds = wav_filenames(&self.sound_dir);
     }
 
     /// 按键（KeyDown）入口。返回是否真的发起了播放（测试与日志用）。

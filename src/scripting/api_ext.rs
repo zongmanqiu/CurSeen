@@ -152,8 +152,8 @@ fn modal_block(on_ui_thread: bool) -> Option<&'static str> {
 const MODAL_BLOCK_MSG: &str =
     "逐帧脚本（draw）里不能开文件对话框：那会冻住整个屏幕。请把这段逻辑放进 role=\"image\" 的脚本（它跑在工作线程上）。";
 
-/// `nil, 中文原因` 这一档返回值的共同构造（`ext:proc` / `ext:open_file` /
-/// `ext:save_file` / `ext:clip_set` 五处同一条形状，只留这一份实现）。
+/// `nil, 中文原因` 这一档返回值的共同构造：所有"拒了要说什么"的入口共用
+/// 这一份实现，免得各处各写一套形状。
 fn lua_nil_err(lua: &Lua, msg: String) -> mlua::Result<mlua::MultiValue> {
     Ok(mlua::MultiValue::from_vec(vec![
         mlua::Value::Nil,
@@ -279,24 +279,18 @@ impl UserData for ExtApi {
             Ok(())
         });
         // ext:proc{exe, args, cwd, timeout_ms, ansi} -> table | nil, err：跑**脚本自己目录里**的
-        // 外部程序（m10「外置工具」通道）。
+        // 外部程序（「外置工具」通道）。
         //
         // 一条调用，一次等待：脚本线程阻塞到子进程退出（或超时被宿主杀掉），UI 线程零等待
         // （与 `ext:http` 同一条线程语义）。返回
         // `{ code=int|nil, stdout=string, stderr=string, timed_out=bool, truncated=bool,
         //    elapsed_ms=int }`；`elapsed_ms` 是**整次调用**的墙钟（含起进程、加载 dll、跑任务），
-        // 这才是用户感到的延迟——工具自己报的内部耗时不是同一个数（m09 实测过这条差别）。
+        // 这才是用户感到的延迟——工具自己报的内部耗时不是同一个数（实测过这条差别）。
         //
         // `ansi = true` ⇒ 按系统码页（中文系统 = GBK）解输出，默认按 UTF-8。只能由脚本声明，
         // 因为宿主猜不到对面那工具吐什么：两边都实测过——UTF-8 的工具（RapidOCR CLI）标了
         // `ansi` 就出来"鏂囧瓧璇嗗埆"，国标码的工具按 UTF-8 读就是一串替换字符
         // （`examples/ext_proc_ocr.rs` 的臂 1b 专门钉这条）。
-        //
-        // 一条调用，一次等待：脚本线程阻塞到子进程退出（或超时被宿主杀掉），UI 线程零等待
-        // （与 `ext:http` 同一条线程语义）。返回
-        // `{ code=int|nil, stdout=string, stderr=string, timed_out=bool, truncated=bool,
-        //    elapsed_ms=int }`；`elapsed_ms` 是**整次调用**的墙钟（含起进程、加载 dll、跑任务），
-        // 这才是用户感到的延迟——工具自己报的内部耗时不是同一个数（m09 实测过这条差别）。
         //
         // ★ 为什么 `exe` 只能是相对路径：这条 API 等价于"在本机执行任意代码"，路径收口只有一道，
         //   写在 [`resolve_tool`]——**只能是脚本自己目录（含子目录）里的 .exe**。绝对路径、
@@ -387,7 +381,7 @@ impl UserData for ExtApi {
             Ok(mlua::MultiValue::from_vec(vec![mlua::Value::Table(t)]))
         });
         // ext:script_dir() -> string：脚本自己所在目录的绝对路径（拼给外部程序用——
-        // 它们多数只认绝对路径，m09 实测：CLI 以自己为工作目录，相对路径直接找不到图）。
+        // 它们多数只认绝对路径， 实测：CLI 以自己为工作目录，相对路径直接找不到图）。
         methods.add_method("script_dir", |lua, _this, ()| {
             let s = script_dir()
                 .map(|p| p.display().to_string())
@@ -410,7 +404,7 @@ impl UserData for ExtApi {
                 .map_err(|e| mlua::Error::external(format!("创建临时目录失败：{e}")))?;
             lua.create_string(d.display().to_string().as_bytes())
         });
-        // ext:open_file(kind?, start_dir?) -> string | nil | nil, err：原生「打开」对话框（m13）。
+        // ext:open_file(kind?, start_dir?) -> string | nil | nil, err：原生「打开」对话框。
         // 返回选中的**绝对路径**；三档要分清：取消 = `nil`（"没选"，不是错误，脚本自己收尾），
         // `kind` 不在词表 / 在逐帧脚本里调用 = `nil, 原因`。
         // `kind` = any（默认）/ image / audio / gif / mp4，**只影响过滤器**。
@@ -439,7 +433,7 @@ impl UserData for ExtApi {
                 )
             },
         );
-        // ext:read_file(path) -> string | nil, err：读**任意路径**的字节（m14「回程」第一格）。
+        // ext:read_file(path) -> string | nil, err：读**任意路径**的字节（「回程」第一格）。
         // 与 `ctx.fs:read` 的分工就在"任意路径"这四个字上：那个限脚本目录（防手滑的纪律），
         // 这个不限——外部工具的产物落在哪儿都取回来了。以前只能指望工具自己打 stdout，
         // 而它写文件的时候（RapidOCR 就是写 `-result.txt`）脚本一点办法都没有。
@@ -561,10 +555,10 @@ impl UserData for ExtApi {
                 Err(e) => lua_nil_err(lua, e),
             }
         });
-        // ext:load_image(path) -> ExtImage | nil, err：把文件读成图片对象（m14 回程第三格）。
+        // ext:load_image(path) -> ExtImage | nil, err：把文件读成图片对象（回程第三格）。
         // 这一格才让"外部工具改了张图"接得回脚本：`ext:proc` 跑完 → `ext:load_image(产物)`
         // → 像素、`png_base64`、再喂下一个工具。
-        // ★ **按原尺寸解**（m21）：走 `platform::image_decode` 那条常驻 worker + WIC，
+        // ★ **按原尺寸解**：走 `platform::image_decode` 那条常驻 worker + WIC，
         //   支持面以 WIC 在本机的解码器为准（PNG/JPEG/BMP/GIF/TIFF 通常都有；格式不认识 /
         //   本机缺解码器 / 文件坏掉这三种，WIC 只报同一个失败——所以原因里如实写"三种之一"，
         //   不假装分得清）。为什么不在脚本线程就地解：COM 是线程级的，那里先按 MTA 起 WIC
@@ -582,7 +576,7 @@ impl UserData for ExtApi {
             let v = ext_image_value(lua, img)?;
             Ok(mlua::MultiValue::from_vec(vec![v]))
         });
-        // ext:set_image(源) -> true | nil, err：把**眼前这张贴图**换成另一张图（m15 回写）。
+        // ext:set_image(源) -> true | nil, err：把**眼前这张贴图**换成另一张图（回写）。
         // 源可以是 `ExtImage`（`ctx.image` / `ext:get_image()` / `ext:load_image(p)` 给的都算），
         // 也可以直接给一个 **PNG 路径字符串**（等价于先 `load_image` 再换）。
         //
@@ -592,7 +586,7 @@ impl UserData for ExtApi {
         //     既有语义，不是回写新引入的分叉）；
         //   · **不写盘**：要留结果就显式 `ext:save_file` 选落点，或贴图右键「另存为」；
         // 尺寸不同会自动跟换图一起重算窗口（= 图 × 当前缩放 + 2px 描边，左上角不动）。
-        // ★ m16 起有退路：像素与出厂那份不同时，贴图右键会出现「恢复原图」，脚本侧不必自己留原图。
+        // ★ 有退路：像素与出厂那份不同时，贴图右键会出现「恢复原图」，脚本侧不必自己留原图。
         // 没有贴图上下文（脚本页里直接跑、或热键触发时没选中贴图）⇒ `nil, 原因`，不去猜是哪一张。
         methods.add_method("set_image", |lua, _this, src: mlua::Value| {
             let fail = |lua: &Lua, msg: String| lua_nil_err(lua, msg);
@@ -665,7 +659,7 @@ impl UserData for ExtApi {
         // ext:clip_set(text) -> true | 抛错：把文本写进剪贴板（识别完的文字交回粘贴目标）。
         // ★ **写完读回来核一遍**才报成功：底层 `copy_text` 不返回结果（失败只落日志），
         //   而"剪贴板里其实没变"这种事绝不能由脚本替我们宣布成功（同一条不许假成功的纪律）。
-        // ext:clip_image() -> ExtImage | nil（m27）：剪贴板里的**位图**（CF_DIB）。
+        // ext:clip_image() -> ExtImage | nil：剪贴板里的**位图**（CF_DIB）。
         // 让"截图 → 分析"不用先钉成贴图：Win+Shift+S / QQ 截图的结果就在剪贴板里，
         // 直接 `ext:clip_image()` → 取色板 / 对比度 / OCR 识别与清洗 / img:crop → img:save。
         // ★ 没有图像 ⇒ `nil`（与 `clip_get` 没有文本同一条纪律）；读失败（畸形 DIB、被独占）
@@ -675,7 +669,10 @@ impl UserData for ExtApi {
         });
         methods.add_method("clip_set", |_lua, _this, text: String| {
             crate::platform::clipboard_history::copy_text(&text);
-            match crate::platform::clipboard::get_text() {
+            // ★ 必须用 `get_text_raw()`：`get_text()` 会 `trim_end_matches(['\r','\n',' '])`
+            //   并 trim 首尾空白、空串归 None —— 写入成功但带结尾换行/缩进时会被判成
+            //   "读回的不是这段内容"（OCR 结果、多行文本最容易踩）。raw 版才是逐字符一致。
+            match crate::platform::clipboard::get_text_raw() {
                 Some(back) if back == text => Ok(true),
                 Some(other) => Err(mlua::Error::external(format!(
                     "剪贴板写入后读回的不是这段内容（前 20 字：{:?}）",
@@ -718,7 +715,10 @@ impl UserData for ExtApi {
         // ext:json_encode(value) -> string：Lua 表 / 标量 → JSON 文本。数字、布尔、字符串
         // 直转；表按"1..n 连续整数键 = 数组、其余 = 对象"分流；nil / 函数等不支持的值 → null。
         methods.add_method("json_encode", |lua, _this, v: mlua::Value| {
-            let s = serde_json::to_string(&lua_to_json(&v)).unwrap_or_default();
+            // 自引用表会让递归无限深 → 宿主栈溢出（catch_unwind 接不住栈溢出）。
+            // 深度上限 + 祖先表指针集合，遇到环 / 过深就放 null，脚本写错不拖垮宿主。
+            let mut seen = Vec::new();
+            let s = serde_json::to_string(&lua_to_json(&v, 0, &mut seen)).unwrap_or_default();
             Ok(mlua::Value::String(lua.create_string(s.as_bytes())?))
         });
         // ext:http(method, url, headers, body) -> { status=int, body=string }（阻塞 HTTP）。
@@ -753,7 +753,7 @@ impl UserData for ExtApi {
                 Ok(out)
             },
         );
-        // ext:download(url, path[, headers]) -> 字节数 | nil, 原因（m32）。
+        // ext:download(url, path[, headers]) -> 字节数 | nil, 原因。
         // 流式写盘（`.partial` → 原子改名，失败清半成品），上限 512 MB。
         // ★ 阻塞：只能从 `run` 模型的脚本里调（`draw` 跑在 UI 线程，网络会冻全屏）——
         //   与 `ext:http` 同一条线程纪律。★ 地址不受限制（脚本是用户自己的代码，
@@ -797,7 +797,7 @@ impl UserData for ExtApi {
                 }
             },
         );
-        // ext:unzip(zip, dest_dir) -> 文件数 | nil, 原因（m32）。
+        // ext:unzip(zip, dest_dir) -> 文件数 | nil, 原因。
         // 只认 stored / deflate；`..`、绝对路径、盘符、符号链接一律拒（防手滑）；
         // CRC 不符 / 超限 / 加密条目都拒，绝不留半成品。
         methods.add_method("unzip", |lua, _this, (zip, dest): (String, String)| {
@@ -869,8 +869,12 @@ fn json_to_lua(lua: &Lua, v: &serde_json::Value) -> mlua::Result<mlua::Value> {
 ///
 /// 表的分流判据：`1..=len` 每个位置都有值 → 数组；否则按字符串键 → 对象。
 /// 递归深度极浅的脚本数据够用；函数 / userdata 之类不支持的值一律落 `null`。
-fn lua_to_json(v: &mlua::Value) -> serde_json::Value {
+fn lua_to_json(v: &mlua::Value, depth: usize, seen: &mut Vec<mlua::Table>) -> serde_json::Value {
     use serde_json::Value as J;
+    const MAX_JSON_DEPTH: usize = 64; // 深层嵌套是脚本自己的事，但不能把宿主栈打穿
+    if depth > MAX_JSON_DEPTH {
+        return J::Null;
+    }
     match v {
         mlua::Value::Nil => J::Null,
         mlua::Value::Boolean(b) => J::Bool(*b),
@@ -880,30 +884,49 @@ fn lua_to_json(v: &mlua::Value) -> serde_json::Value {
             .unwrap_or(J::Null),
         mlua::Value::String(s) => J::String(s.to_string_lossy()),
         mlua::Value::Table(t) => {
-            let len = t.raw_len();
-            let mut arr = Vec::with_capacity(len);
-            let mut is_array = len > 0;
-            for i in 1..=len {
-                match t.get::<mlua::Value>(i) {
-                    Ok(val) if !matches!(val, mlua::Value::Nil) => arr.push(lua_to_json(&val)),
-                    _ => {
-                        is_array = false;
-                        break;
-                    }
-                }
+            // 环检测：只比较当前递归栈上的祖先（不全局去重，共享子表重复出现是合法的）。
+            // mlua 的 Table clone 指向同一张 Lua 表，`equals` 是引用相等。
+            if seen.iter().any(|anc| anc.equals(t).unwrap_or(false)) {
+                return J::Null;
             }
-            if is_array {
-                return J::Array(arr);
-            }
-            let mut obj = serde_json::Map::new();
-            for pair in t.pairs::<String, mlua::Value>().flatten() {
-                let (k, val) = pair;
-                obj.insert(k, lua_to_json(&val));
-            }
-            J::Object(obj)
+            seen.push(t.clone());
+            let out = lua_table_to_json(t, depth, seen);
+            seen.pop();
+            out
         }
         _ => J::Null,
     }
+}
+
+fn lua_table_to_json(
+    t: &mlua::Table,
+    depth: usize,
+    seen: &mut Vec<mlua::Table>,
+) -> serde_json::Value {
+    use serde_json::Value as J;
+    let len = t.raw_len();
+    let mut arr = Vec::with_capacity(len);
+    let mut is_array = len > 0;
+    for i in 1..=len {
+        match t.get::<mlua::Value>(i) {
+            Ok(val) if !matches!(val, mlua::Value::Nil) => {
+                arr.push(lua_to_json(&val, depth + 1, seen))
+            }
+            _ => {
+                is_array = false;
+                break;
+            }
+        }
+    }
+    if is_array {
+        return J::Array(arr);
+    }
+    let mut obj = serde_json::Map::new();
+    for pair in t.pairs::<String, mlua::Value>().flatten() {
+        let (k, val) = pair;
+        obj.insert(k, lua_to_json(&val, depth + 1, seen));
+    }
+    J::Object(obj)
 }
 
 /// 脚本 → 宿主**模态结果窗**，阻塞到用户关窗（在工作线程调用，UI 线程零等待）。
@@ -1003,10 +1026,6 @@ fn image_ok(lua: &Lua, bmp: RgbaBitmap) -> mlua::Result<mlua::MultiValue> {
     Ok(mlua::MultiValue::from_vec(vec![v]))
 }
 
-/// `crop` 的边界判据：越界时**点名是哪一角**出的界。
-///
-/// ★ 刻意不钳制（clamp）：悄悄裁一半的症状是"它有时候少一块"，比当场给一句
-///   "要到 (120, 40)，图只有 100×40" 难查得多。脚本作者要的是"我算错了"。
 /// `ext:clip_image` 的实现：把"从哪拿一张 `Shot`"做成参数——运行时交
 /// `clipboard::get_image`，测试交一张合成图（**不写也不读用户的剪贴板**）。
 ///
@@ -1027,6 +1046,10 @@ fn clip_image_value(
     image_ok(lua, bmp)
 }
 
+/// `crop` 的边界判据：越界时**点名是哪一角**出的界。
+///
+/// ★ 刻意不钳制（clamp）：悄悄裁一半的症状是"它有时候少一块"，比当场给一句
+///   "要到 (120, 40)，图只有 100×40" 难查得多。脚本作者要的是"我算错了"。
 fn crop_out_of_range(img: &RgbaBitmap, x: i64, y: i64, w: i64, h: i64) -> Option<String> {
     if w <= 0 || h <= 0 {
         return Some(format!("裁出的宽高必须为正：给的是 {w}×{h}"));
@@ -1036,7 +1059,7 @@ fn crop_out_of_range(img: &RgbaBitmap, x: i64, y: i64, w: i64, h: i64) -> Option
         return Some(format!("起点不能是负数：给了 ({x}, {y})，图是 {iw}×{ih}"));
     }
     // ★ `checked_add`：脚本能传 `2^63-1` 这种值，直接相加在 debug 下 panic、release 下回绕，
-    //   两种都不是我们想要的（m24 审查）。溢出归到"数值太大"这一类，与越界分开说。
+    //   两种都不是我们想要的（审查）。溢出归到"数值太大"这一类，与越界分开说。
     let (Some(x2), Some(y2)) = (x.checked_add(w), y.checked_add(h)) else {
         return Some(format!(
             "给的坐标/尺寸太大，加不出边界：({x}, {y}) + {w}×{h}"
@@ -1051,7 +1074,7 @@ fn crop_out_of_range(img: &RgbaBitmap, x: i64, y: i64, w: i64, h: i64) -> Option
 }
 
 /// `ext:get_image()` 返回的贴图 userdata：只读尺寸 + `png_base64()` / `save(path)` /
-/// `pixel(x, y)` / `bytes()`，加 m19 的一组**像素动作**
+/// `pixel(x, y)` / `bytes()`，加 的一组**像素动作**
 /// （`crop` / `rotate_cw90` / `flip_h` / `flip_v`）。
 ///
 /// ★ 对象本身仍是**只读快照**：动作返回的是**新图**，这张不动。要让屏幕上那张变，
@@ -1077,7 +1100,7 @@ impl UserData for ExtImage {
         methods.add_method("png_base64", |_lua, this, ()| {
             base64_png(&this.img).map_err(mlua::Error::external)
         });
-        // save(path[, quality])：**按扩展名分派**（m25）——`.png` 走无损、`.jpg`/`.jpeg` 走有损
+        // save(path[, quality])：**按扩展名分派**——`.png` 走无损、`.jpg`/`.jpeg` 走有损
         // （quality 1–100，默认 90）。别的扩展名给一句点名"只认哪两种"的原因。
         methods.add_method(
             "save",
@@ -1104,7 +1127,7 @@ impl UserData for ExtImage {
         methods.add_method("bytes", |lua, this, ()| {
             Ok(mlua::Value::String(lua.create_string(&this.img.rgba)?))
         });
-        // —— 像素动作（m19）：只开 `core::image` 里**已经写完、各自带测试**的那几个。
+        // —— 像素动作：只开 `core::image` 里**已经写完、各自带测试**的那几个。
         // 每个都返回**新图**（手里这张是快照，不动）；要让屏幕上那张变，必须显式
         // `ext:set_image(结果)` —— 贴图是用户摆在那里的东西，不许被一次计算悄悄换掉。
         // ★ 刻意**没有**任意缩放：`core` 里没有通用 resize。
@@ -1176,7 +1199,7 @@ fn save_png(img: &RgbaBitmap, path: &str) -> Result<(), String> {
         .map_err(|e| format!("保存失败：{e}"))
 }
 
-/// `img:save` 的分派：看**扩展名**决定编码器（m25）。
+/// `img:save` 的分派：看**扩展名**决定编码器。
 ///
 /// · `.png` → 无损（`png` crate，走 [`save_png`]）；`quality` 传了就是**错**，不静默忽略；
 /// · `.jpg` / `.jpeg` → WIC 的 JPEG 编码器（有损，1–100，默认 90；透明合成白底）；
@@ -1235,7 +1258,7 @@ mod tests {
         use crate::core::events::UiMsg;
         use std::sync::Mutex;
         static SEEN: Mutex<Vec<(String, bool, String, String)>> = Mutex::new(Vec::new());
-        // 回写贴图（m15）那一路记的是"目标句柄 + 新图尺寸"——像素不进台账，太大。
+        // 回写贴图那一路记的是"目标句柄 + 新图尺寸"——像素不进台账，太大。
         static SEEN_IMG: Mutex<Vec<(isize, u32, u32)>> = Mutex::new(Vec::new());
 
         let installed = crate::core::ui_bus::install(move |msg| {
@@ -1385,10 +1408,10 @@ mod tests {
         }
     }
 
-    /// ★ m19 的五个像素动作**逐字节对拍**：与手算的期望像素比，不比"看起来像"。
+    /// ★ 的五个像素动作**逐字节对拍**：与手算的期望像素比，不比"看起来像"。
     ///
     /// 夹具是一张 **2×2 且 α 各像素不同**的图 —— 同尺寸能同时抓两件事：α 被刷成实心
-    /// （m14 那个真缺陷的同形变体），以及行优先顺序搞反（2×2 是方阵，转置不会露馅，
+    /// （那个真缺陷的同形变体），以及行优先顺序搞反（2×2 是方阵，转置不会露馅，
     /// 但 `flip_v` 与 `flip_h` 的输出会互换，这一格就红）。
     #[test]
     fn image_ops_are_byte_exact_and_keep_alpha() {
@@ -1426,7 +1449,7 @@ mod tests {
         );
     }
 
-    /// ★ m25：`img:save` **按扩展名分派**——判据是**落盘文件的魔数**，不是"没报错"。
+    /// ★ `img:save` **按扩展名分派**——判据是**落盘文件的魔数**，不是"没报错"。
     /// 写错了（比如两条都走 PNG）这张表会当场露馅：`.jpg` 的文件头必须是 `FF D8`。
     #[test]
     fn save_dispatches_by_extension_and_the_file_magic_proves_it() {
@@ -1475,7 +1498,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// ★ m27：`ext:clip_image` 的接缝格（**不碰真剪贴板**——测试交一张合成 `Shot`）。
+    /// ★ `ext:clip_image` 的接缝格（**不碰真剪贴板**——测试交一张合成 `Shot`）。
     /// 两件事一起钉：BGR→RGB 顺序对；**α 走抓屏语义**（DIB 里那格写 128，交出来必须是 255）。
     #[test]
     fn clip_image_wraps_a_shot_with_screen_alpha_semantics() {
@@ -1516,7 +1539,7 @@ mod tests {
         assert!(matches!(vals[0], mlua::Value::Nil), "那一个必须是 nil");
     }
 
-    /// ★ m32：`ext:download` 真的走网络、真的落盘、字节一致——用 **127.0.0.1 的回环
+    /// ★ `ext:download` 真的走网络、真的落盘、字节一致——用 **127.0.0.1 的回环
     /// HTTP 服务**（离线可跑），body 故意是 0..=255 循环的二进制（不是 UTF-8 文本）。
     #[test]
     fn download_streams_a_binary_body_to_the_given_path() {
@@ -1599,7 +1622,7 @@ Connection: close
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// ★ m32：`ext:unzip` 走的是 `platform::unzip`——这里只钉**接线**（正反两面各一格）；
+    /// ★ `ext:unzip` 走的是 `platform::unzip`——这里只钉**接线**（正反两面各一格）；
     /// 容器解析 / 路径逃逸 / CRC 那几格在 `platform::unzip` 的测试里。
     #[test]
     fn unzip_wires_through_and_reports_escaping_entries() {
@@ -1642,7 +1665,7 @@ Connection: close
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// ★ 脚本面的整数边界（m24 审查）：`crop` 的 `x + w` 过去直接相加 —— 传 `2^63-1` 时
+    /// ★ 脚本面的整数边界（审查）：`crop` 的 `x + w` 过去直接相加 —— 传 `2^63-1` 时
     /// debug 构建**直接 panic**（release 会回绕成负数、判据走错分支）。公开 API 不该被一个
     /// 畸形参数打崩，这一格钉的是"给原因而不是崩"。
     #[test]
@@ -1799,7 +1822,7 @@ Connection: close
         assert_eq!(&bytes[..4], &[0x89, b'P', b'N', b'G']);
     }
 
-    /// ★ 回写贴图（m15）的四档前置拒绝：全都发生在**碰总线之前**，所以单测里不会挂住。
+    /// ★ 回写贴图的四档前置拒绝：全都发生在**碰总线之前**，所以单测里不会挂住。
     ///
     /// 判据是"绝不含糊成功"：拿不到目标贴图、句柄为 0、源不是图、总线没起来——四种都得
     /// `nil` + 原因；只有 UI 线程明确回过"换好了"才返回 `true`。
@@ -1853,7 +1876,7 @@ Connection: close
         clear_ext_context();
     }
 
-    /// ★ 回程第一格（m14）：写出去的字节能**一字不差**读回来，且**绝对路径**走得通。
+    /// ★ 回程第一格：写出去的字节能**一字不差**读回来，且**绝对路径**走得通。
     /// 绝对路径就是这条 API 的全部意义——`ctx.fs` 刻意拒绝它，于是外部工具写在任何地方
     /// 的产物脚本都取不回来。样本含 `0x00`、0..=255 全部字节值与中文：这条链上有
     /// `as_bytes` / `fs::write` / `create_string` 三段，任何一段偷偷按文本处理都会在这里红。
@@ -1974,7 +1997,7 @@ Connection: close
         );
     }
 
-    /// ★ m21：`ext:load_image` 交出来的必须是**原尺寸**。1200×800 走的是 WIC 原尺寸那条路；
+    /// ★ `ext:load_image` 交出来的必须是**原尺寸**。1200×800 走的是 WIC 原尺寸那条路；
     /// 若退回缩略图口径（`min(720,w)`）会读到 720×480——这条与 `image_decode` 里那两格是
     /// 同一条判据的两个入口（Lua 面 / Rust 面），**小样本永远绿**，所以两边都喂了大图。
     #[test]
@@ -2013,7 +2036,7 @@ Connection: close
     }
 
     /// 非图文件要**给一句能追下去的原因**（点名文件 + 说明是哪一类失败），
-    /// 不许含糊成"解不出图"让用户去猜格式；也不许再声称"只支持 PNG"（m21 起走 WIC）。
+    /// 不许含糊成"解不出图"让用户去猜格式；也不许再声称"只支持 PNG"（走 WIC）。
     #[test]
     fn load_image_says_which_formats_it_reads() {
         let dir = ext_proc_dir("imgbad", &[]);
@@ -2031,7 +2054,7 @@ Connection: close
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(out.starts_with("nil|"), "该返回 nil + 原因，实际：{out}");
-        // ★ m21 起不再有"只支持 PNG"这回事：读图走 WIC（原尺寸），支持面以本机解码器为准。
+        // ★ 不再有"只支持 PNG"这回事：读图走 WIC（原尺寸），支持面以本机解码器为准。
         //   判据改成两条：**点名文件**，并如实说"WIC 的三种失败分不开"——不许再声称只吃 PNG，
         //   也不许假装能分清"没解码器"和"文件坏了"。
         assert!(out.contains("解不了"), "要给一句人话，实际：{out}");
@@ -2069,7 +2092,7 @@ Connection: close
         assert!(out.contains("上限"), "要说清是撞上上限，实际：{out}");
     }
 
-    /// `tmpdir` 之前那条测试的位置：文件对话框三格见下面 m13 那组。
+    /// `ext:open_file` 的 kind 白名单：未知 kind 必须在弹出任何对话框之前被拒。
     #[test]
     fn open_file_rejects_unknown_kind_before_opening_anything() {
         let lua = Lua::new();
@@ -2226,7 +2249,7 @@ Connection: close
         lua.load(code).set_name("t").eval::<String>().unwrap()
     }
 
-    /// ★ 路径收口本体（m10）：脚本目录**之外**的一律不起，`.exe` 之外的一律不起。
+    /// ★ 路径收口本体：脚本目录**之外**的一律不起，`.exe` 之外的一律不起。
     /// 这条测的是"能不能被手滑起走"，不是"能不能被绕过"——`ext:write_file` 就往那个目录里写得
     /// 进 exe，所以它**从来不是安全边界**（口径见 [`resolve_tool`] 的注释）。
     /// 这条不测"能跑"，只测"拒绝"：能被 `C:\Windows\System32\cmd.exe` 走通的那一挡
@@ -2324,8 +2347,6 @@ Connection: close
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `ext:tmpdir()` 必须是**绝对路径且已创建**——外部程序多数只认绝对路径（实测），
-    /// 而脚本要能把位图落成文件递出去。
     /// 安全门先于系统调用：非图片扩展、非 http(s) 网址都必须在 ShellExecute 之前被拒。
     #[test]
     fn open_temp_extension_allowlist_is_raster_only() {
@@ -2337,6 +2358,24 @@ Connection: close
         for bad in ["exe", "bat", "cmd", "ps1", "lnk", "url", "svg", "html", ""] {
             assert!(!open_temp_ext_allowed(bad), "{bad}");
         }
+    }
+
+    /// 自引用表不能让 json_encode 无限递归打穿宿主栈（2026-11-28 外审）。
+    #[test]
+    fn json_encode_handles_cyclic_table_without_overflow() {
+        let lua = Lua::new();
+        lua.globals()
+            .set("ext", lua.create_userdata(ExtApi).unwrap())
+            .unwrap();
+        let s: String = lua
+            .load("local t={} t.self=t return ext:json_encode(t)")
+            .eval()
+            .unwrap();
+        assert!(
+            !s.is_empty(),
+            "环表应得到有限 JSON（循环处 null），不是崩溃"
+        );
+        assert!(s.contains("null"), "自引用处应放 null：{s}");
     }
 
     #[test]
@@ -2377,6 +2416,8 @@ Connection: close
         );
     }
 
+    /// `ext:tmpdir()` 必须是**绝对路径且已创建**——外部程序多数只认绝对路径（实测），
+    /// 而脚本要能把位图落成文件递出去。
     #[test]
     fn tmpdir_is_absolute_and_exists() {
         let dir = ext_proc_dir("tmp", &[]);

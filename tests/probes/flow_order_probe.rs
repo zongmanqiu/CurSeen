@@ -31,7 +31,7 @@
 //! CURSEEN_PROBE_ALLOW_CLIPBOARD=1 python build/probe.py run flow_order_probe
 //! ```
 //!
-//! 注意：本文件**不是门禁**（探针不在默认测试列表里）。GIF 那条自 m08 起是**硬断言**
+//! 注意：本文件**不是门禁**（探针不在默认测试列表里）。GIF 那条一直是**硬断言**
 //! （`archive_delta=0 / seq_delta=0`），但阳性对照臂与剪贴板备份门都保留——必须先证明
 //! 同一条链在 `Shot` 下两件事都看得见，否则"GIF 没写"可能只是量具坏了。
 
@@ -307,7 +307,7 @@ fn gif_confirm_does_not_touch_delivery_side_effects() {
     }
     // GIF 分支跑到 = 确认链确实走到了「只交矩形」那一步；否则零副作用可能只是没测量。
     assert!(gif_ready, "GIF 分支没跑到，测量无效");
-    // m08 回归断言：GIF 确认只交矩形，截图出口的两件事都不能发生。
+    // 回归断言：GIF 确认只交矩形，截图出口的两件事都不能发生。
     // ★ seq_delta 是全进程剪贴板序列号的差值：共享桌面上若有别的进程在同一毫秒内写
     //   剪贴板，这里会假红——先看 dump 出的日志有没有「GIF 选框就绪」，再重跑一次。
     assert_eq!(gif_archive, 0, "GIF 确认留下了截图留档（旧顺序回归）");
@@ -324,7 +324,7 @@ fn script_card_gates_enable_the_mouse_hook() {
     let mut cfg = Config::default();
     cfg.clipboard.enabled = false;
 
-    // 全关：门必须是关的（m03 的"按需"起点）。
+    // 全关：门必须是关的（的"按需"起点）。
     let rt_off = Runtime::new(cfg.clone());
     println!(
         "ALL_OFF          mouse_input_needed={} hook_wanted={}",

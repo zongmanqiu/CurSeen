@@ -414,15 +414,18 @@ impl HoverDot {
         self.wall_ms = ms;
     }
 
-    /// 脚本请求的续帧间隔（毫秒）：各实例 `draw` 返回值解释结果的**合并**（取最大，
-    /// 只要任一实例还要帧就得画）。None = 全都不需要。
+    /// 脚本请求的续帧间隔（毫秒）：各实例 `draw` 返回值解释结果的**合并**。
+    ///
+    /// ★ 取 **min** 而不是 max：这个值是"多久之后要下一帧"，要同时满足所有实例，
+    ///   必须按**最早**的那个截止时刻唤醒。取 max 会让"每帧都要画"的实例被"500ms
+    ///   之后"的实例拖成 2fps（多悬浮标同时启用时肉眼可见的卡顿）。
     ///
     /// ★ 未启用时一律 None：脚本停画之后残留的请求会把帧门钉成空转。
     pub fn next_frame_ms(&self) -> Option<u32> {
         if !self.enabled {
             return None;
         }
-        self.instances.iter().filter_map(|i| i.next_frame_ms).max()
+        self.instances.iter().filter_map(|i| i.next_frame_ms).min()
     }
 
     /// 生成绘制指令。返回本帧是否真的画了东西（脏区/续帧判据用）。

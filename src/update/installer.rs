@@ -155,6 +155,13 @@ echo [3/5] Copying files ...
 REM ★ 排除用户数据与日志：更新包里的 config.json/presets.json 不该覆盖用户的配置。
 robocopy "%SRCDIR%" "%APP%" /e /njh /njs /ndl /nc /ns /np /is /it /xf config.json presets.json /xd log update >nul 2>nul
 echo [3/5] robocopy exit=%ERRORLEVEL%
+REM ★ robocopy 的 0–7 是成功（含"文件已复制/额外文件"），≥8 才是真失败。
+REM   旧版只 echo 不判：复制半途失败仍往下删 zip、清理解压目录、启动一个
+REM   新旧混合的安装——用户资产可能就此残缺。失败走 :fail（保留 zip，不启动）。
+if %ERRORLEVEL% GEQ 8 (
+    echo ERROR: 文件复制失败（robocopy exit=!ERRORLEVEL!），保留 ZIP、不启动混合安装
+    goto fail
+)
 
 REM ── 4. 清理解压目录（zip 留着，失败时用户能自己解压重试）──
 echo [4/5] Cleaning up ...

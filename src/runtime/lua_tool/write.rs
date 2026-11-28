@@ -16,9 +16,9 @@
 //!
 //! `serde` 反序列化会**丢掉本版本不认识的键**（结构体没开 `deny_unknown_fields`），
 //! 于是一次"改个开关"就可能把用户配置里更新的字段抹掉。所以这里在 `serde_json::Value`
-//! 上按路径改，其余内容不动；路径与结构体字段的一致性由单测
-//! `every_config_path_seeded_by_the_tool_exists` 钉住（拿 `Config::default()` 的序列化
-//! 结果对账）：字段改名会让它红，而不是让工具静默写到没人读的键上。
+//! 上按路径改，其余内容不动；路径与结构体字段的一致性由 `set_active_writes_keys_the_program_actually_reads` 的
+//! serde 往返钉住（拿 `Config::default()` 的序列化结果对账）：字段改名会让它红，
+//! 而不是让工具静默写到没人读的键上。
 
 use std::path::{Path, PathBuf};
 
@@ -481,8 +481,9 @@ fn set_active_inner(
     let mut notes: Vec<String> = Vec::new();
     match host {
         Host::Hover => {
-            // 悬浮标：开关在 hover_enabled；选中项是**裸 stem**（与 hover_active 的带前缀
-            // 口径不同，历史原因，工具替调用方抹平）。
+            // 悬浮标：开关在 hover_enabled；选中项是**裸 stem**（`trail.hover_type` 是
+            // legacy 字段，新代码不再写它——仅当用户没勾过列表（hover_active=None）时
+            // 播种生效，见 `core::config::sections` 注）。
             let t = obj_map(obj, "trail")?;
             put(
                 t,
@@ -883,7 +884,7 @@ mod tests {
             "CRLF 必须被换成 LF（否则报错行号错位）"
         );
         assert_eq!(v["id"], "HoverDot/a");
-        assert_eq!(v["hot_reload"], true, "m86 起所有挂载都热重载");
+        assert_eq!(v["hot_reload"], true, "所有挂载都热重载");
 
         // 同名再写：拒绝（这是"别覆盖出厂脚本"的那道闸）
         let (code, v) = write_script(&ctx, "HoverDot/a.lua", "x = 9\n", false);

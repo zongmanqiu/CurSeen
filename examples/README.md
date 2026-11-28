@@ -19,6 +19,8 @@ cargo run --example gen_update_bat -- <程序目录> <zip 路径> <exe 文件名
 
 ## 文件
 
+共 27 个，全量清单以 `Cargo.toml` 的 `[[example]]` 为准；下面只列常驻判据用的，其余是一次性诊断探针。
+
 - `shape_probe.rs`：箭头"一体成型"与序号"圆内居中"的像素判据（被 `src/modules/drawing/*`
   多处注释引用为验收标准）。
 - `text_in_box_probe.rs`：`DrawCmd::TextInBox` 的像素判据 —— 图例墨迹是否在矩形里
@@ -50,3 +52,13 @@ cargo run --example gen_update_bat -- <程序目录> <zip 路径> <exe 文件名
   命中退 0，落空退 1。会开两个窗、约 1.5s 自动退出。
 - `mp4_probe.rs`：MP4 预览解码与裁剪的端到端探针（时长 / 逐时刻解帧 / 裁剪产物自检）。
   跑法见文件头；`MP4_PROBE_DUMP_RAW=<目录>` 落原始 RGBA 供 PIL 转 PNG 人眼核对行序与颜色。
+- `panel_width_preview.rs`：把**同一棵生产内容树**在三档客户区宽度下拍 PNG，量化
+  "窗变宽后多出来的宽度有没有被用起来"（判据是最右有墨的列号）——面板限宽居中的取证。
+- `vk_border_probe.rs`（/）：键帽描边「四边等厚」的像素探针，与
+  `tests/vk_border_pixels.rs` 共用同一套几何，另出 PNG 与逐边颜色序列供肉眼核对。
+- `vk_map_probe.rs`：地图图（map-ddnet）切图位置的离屏验收——`Config.virtual_keyboard` →
+  生产 `DrawList` → 生产翻译层 → PNG，产物写到 `temp/vk_map_probe/`。★ cwd 必须是 `main/`。
+- `vk_style_probe.rs`（/）：出厂风格的**控件表**离屏探针。风格 JSON 里的 `overall`
+  不等于面板实际出的行（还要过"被角色级同名盖住就不出""没有侧壁色就不出厚度"两道过滤），
+  所以"每个风格的 UI 设置是否统一"只能用生成的控件表回答；同时打印每行的 `default` 与
+  生产取值口 `VkConfig::value_of`。

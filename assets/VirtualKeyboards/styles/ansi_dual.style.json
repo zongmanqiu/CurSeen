@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "style",
+  "id": "ansi_dual",
+  "name": "双色-荧光",
+  "tokens": {
+    "unit": 32,
+    "scale": 1.0,
+    "fill": "#000000BF",
+    "text": "#FFFF00FF",
+    "border": "#00FFFFBF",
+    "side": "#00000000",
+    "radius": 6.0,
+    "gap": 0.0,
+    "font_size": 14.0,
+    "depth": 0.0
+  },
+  "overall": [
+    "unit",
+    "scale",
+    "depth",
+    "radius",
+    "gap",
+    "font_size",
+    "fill",
+    "text",
+    "border",
+    "press_fill",
+    "press_text"
+  ],
+  "roles": {
+    "key": {
+      "idle": {
+        "fill": "#000000BF",
+        "text": "#FFFF00FF",
+        "border": "#00FFFFBF"
+      },
+      "pressed": {
+        "fill": "#00FFFF80"
+      }
+    },
+    "key.function": {
+      "idle": {
+        "fill": "#004040BF",
+        "text": "#FFFF00FF",
+        "border": "#00FFFFBF"
+      },
+      "pressed": {
+        "fill": "#008C8CBF"
+      }
+    },
+    "mouse": {
+      "idle": {
+        "fill": "#000000BF",
+        "text": "#FFFF00FF",
+        "border": "#00FFFFBF"
+      },
+      "pressed": {
+        "fill": "#00FFFF80"
+      }
+    }
+  },
+  "states": {}
+}

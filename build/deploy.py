@@ -155,7 +155,9 @@ ver_ok = None          # None = 未校验（源缺失 / 环境不支持）；Fal
 tk = subprocess.run(["taskkill", "/F", "/IM", "curseen.exe"], capture_output=True, text=True, errors="replace")
 lines.append(f"taskkill exit={tk.returncode} out={(tk.stdout or '').strip()} err={(tk.stderr or '').strip()}")
 # 非提权 shell 杀不掉提权的实例（Access denied），此时靠 place_file 的原子改名顶上。
+deploy_ok = True
 if not os.path.exists(SRC):
+    deploy_ok = False
     lines.append(f"SRC_MISSING {SRC}")
 else:
     method, leftover = place_file(SRC, DST)
@@ -165,6 +167,9 @@ else:
     lines.append(f"SRC {SRC}\n    size={sa} md5={a} mtime={os.path.getmtime(SRC)}")
     lines.append(f"DST {DST}\n    size={sb} md5={b} mtime={os.path.getmtime(DST)}")
     lines.append(f"MD5_MATCH={a == b}  SIZE_MATCH={sa == sb}")
+    if a != b or sa != sb:
+        deploy_ok = False
+        lines.append("   → 源/目标字节不一致：部署目录不是这次编译的产物，判失败")
     # `dir` 的输出是控制台代码页（中文系统 GBK），必须显式 `errors="replace"`：
     # 否则 `text=True` 会在读取线程里抛 UnicodeDecodeError——那行 traceback 会混在
     # 部署日志里，看着像部署失败，实际只是这一句在解码上摔了一跤（2026-09-17 修）。
@@ -265,4 +270,4 @@ print("\n".join(lines))
 
 # 只有 exe 就位 **且** 许可就位 **且** 版本资源完整，才算一个能分发的 build/。
 # （VERINFO 为 None = 环境不支持校验，不算失败；为 False = 三无 exe，不放行。）
-sys.exit(0 if (lic_ok and ver_ok is not False) else 1)
+sys.exit(0 if (deploy_ok and lic_ok and ver_ok is not False) else 1)

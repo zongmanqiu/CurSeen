@@ -1,4 +1,4 @@
-//! 直播捕获窗（m82 B6）：把虚拟键盘画在**一扇任何直播软件都认的普通小窗**上。
+//! 直播捕获窗（B6）：把虚拟键盘画在**一扇任何直播软件都认的普通小窗**上。
 //!
 //! ## 为什么是"屏内小窗"而不是"屏外大窗"（B6，2026-11-17 用户实测）
 //!
@@ -374,6 +374,22 @@ impl Widget for LiveCanvas {
         _style: &Style,
     ) {
         canvas.clear_rect(0.0, 0.0, bounds.w as f32, bounds.h as f32);
+        // ★ 抠图色底（2026-11-25 用户实测）：clear 是**透明**，而独立窗口是非分层窗、
+        //   alpha 通道被直接压成黑——窗口捕获抓到的底永远是黑，「抠图色」于是只对
+        //   浏览器源生效。先用抠图色填满客户区再画键帽：透明区露出的就是抠图色，
+        //   窗口捕获一样可以直接色键（`Window::bg` 的窗底色在 D2D 全覆盖下不可见，
+        //   保留它只是句柄层面的兜底）。透明度也尊重配置（默认不透明）。
+        let bg = {
+            let rt = self.runtime.borrow();
+            rt.config.live.bg
+        };
+        canvas.fill_rect(
+            0.0,
+            0.0,
+            bounds.w as f32,
+            bounds.h as f32,
+            &windui::render::Paint::fill(windui::geometry::Color::rgba(bg[0], bg[1], bg[2], bg[3])),
+        );
         let rt = self.runtime.borrow();
         // 世界（虚拟桌面物理坐标）→ 本窗本地逻辑：scale = 1/dpi，平移 = 负原点/dpi。
         // 原点不再是虚拟桌面左上角，而是键盘包围盒的外沿（`Shape::vx/vy`）——这就是

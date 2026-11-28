@@ -138,7 +138,7 @@ pub(crate) fn kept_total_ns(ranges: &[(i64, i64)]) -> i64 {
 /// 见 [`frame_rgba_at]）。
 /// 返回 `(reader, video_idx, audio_idx)`。
 ///
-/// ★ 两个下标都是 `Option`（m81 #3）：纯录音（M4A）没有视频流——`video_idx` 为 `None`
+/// ★ 两个下标都是 `Option`（#3）：纯录音（M4A）没有视频流——`video_idx` 为 `None`
 ///   不是错误，调用方按需取用（时长扫存在的流、预览对音频报错、裁剪按有无视频分账）。
 /// ★ `pub(crate)`：拼接（`mp4_concat`）逐段建 reader 时也走这条"不解码"的路。
 pub(crate) unsafe fn open_passthrough_reader(
@@ -217,7 +217,7 @@ pub fn mp4_duration_ns(src: &Path) -> Option<i64> {
             }
         };
         // 扫存在的流：屏幕录制必有视频（音频终点不会更晚，扫视频即可）；
-        // 纯录音（M4A，m81 #3）只有音频——改扫音频流。
+        // 纯录音（M4A， #3）只有音频——改扫音频流。
         let scan_idx = match (video_idx, audio_idx) {
             (Some(v), _) => v,
             (None, Some(a)) => a,
@@ -425,7 +425,7 @@ pub fn trim_ranges_progress(
         let (reader, video_idx, audio_idx) = open_passthrough_reader(src, None)?;
 
         // ① 预扫拿关键帧时间戳与总时长（不解码，很快）。有视频扫视频；纯录音
-        //   （M4A，m81 #3）没有视频流，改扫音频流——AAC 样本不参与关键帧吸附，
+        //   （M4A， #3）没有视频流，改扫音频流——AAC 样本不参与关键帧吸附，
         //   空表时 `snap_start` 原样返回。顺带记末样本时间戳——进度刻度用。
         let (prescan_idx, has_video) = match (video_idx, audio_idx) {
             (Some(v), _) => (v, true),
@@ -477,7 +477,7 @@ pub fn trim_ranges_progress(
                 e
             })?;
 
-        // ③ 目标：MP4 封装器直吃压缩样本。视频轨可选（M4A 只有音频，m81 #3）。
+        // ③ 目标：MP4 封装器直吃压缩样本。视频轨可选（M4A 只有音频， #3）。
         let video_type = match video_idx {
             Some(i) => Some(reader.GetCurrentMediaType(i)?),
             None => None,
@@ -548,7 +548,7 @@ pub fn trim_ranges_progress(
 
         // ④ 逐流拷贝 + 时间戳重映射。进度按"流"分账：视频占大头（样本体积在那儿），
         //   有音频时给它留 [`AUDIO_SPAN`]，没有音频则视频跑满 0→1；纯录音（无视频，
-        //   m81 #3）则音频独占全程。
+        //   #3）则音频独占全程。
         let (v_span, a_base, a_span) = match (v_out.is_some(), a_out.is_some()) {
             (true, true) => (1.0 - AUDIO_SPAN, 1.0 - AUDIO_SPAN, AUDIO_SPAN),
             (true, false) => (1.0, 0.0, 0.0),

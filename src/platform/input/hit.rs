@@ -34,13 +34,23 @@ use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, WindowFr
 use crate::core::events::KeyCode;
 use crate::core::geometry::Rect;
 
+/// 一个可点击键位：外接矩形 + 可选归一化多边形（0..1，相对矩形）。
+///
+/// `poly` 与 `KeyDef.poly` 同源：鼠标左右键、滚轮这类异形键帽只在实际形状内可点，
+/// 外接矩形的空白角落不算命中（2026-11-24 多边形命中）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct HitKey {
+    pub code: KeyCode,
+    pub rect: Rect,
+    pub poly: Option<Vec<(f32, f32)>>,
+}
+
 /// 命中区快照。
 #[derive(Debug, Default, Clone)]
 struct Region {
     /// 是否处于"可点击"态（键盘开着 **且** 没勾「鼠标穿透」）。
     active: bool,
-    /// 键帽矩形（虚拟桌面物理像素）→ 物理键码。
-    keys: Vec<(KeyCode, Rect)>,
+    keys: Vec<HitKey>,
 }
 
 static REGION: RwLock<Region> = RwLock::new(Region {
@@ -48,10 +58,10 @@ static REGION: RwLock<Region> = RwLock::new(Region {
     keys: Vec::new(),
 });
 
-/// 发布这一帧的键帽矩形。`active=false` 时 `keys` 传空即可（发布方负责）。
+/// 发布这一帧的键位命中区。`active=false` 时 `keys` 传空即可（发布方负责）。
 ///
 /// 与上次内容完全相同时直接返回：键盘静止时每帧调用的成本就是一次比较。
-pub fn publish(keys: Vec<(KeyCode, Rect)>, active: bool) {
+pub fn publish(keys: Vec<HitKey>, active: bool) {
     let Ok(mut g) = REGION.write() else {
         return;
     };
@@ -83,11 +93,19 @@ pub fn hit(x: i32, y: i32) -> Option<KeyCode> {
         return None;
     }
     let (fx, fy) = (x as f32, y as f32);
-    let result = g
-        .keys
-        .iter()
-        .find(|(_, r)| fx >= r.x && fx < r.x + r.w && fy >= r.y && fy < r.y + r.h)
-        .map(|(code, _)| *code);
+    // ★ 后画的键覆盖先画的（layout_hits_with 按绘制序发布），所以命中必须**从顶层往回找**。
+    //   旧版 iter() 取第一个 = 最下层：两颗键重叠时点到看不见的下层键（2026-11-28 外审）。
+    let result = g.keys.iter().rev().find_map(|k| {
+        let r = &k.rect;
+        if fx < r.x || fx >= r.x + r.w || fy < r.y || fy >= r.y + r.h {
+            return None;
+        }
+        match &k.poly {
+            // 异形键：先过外接矩形，再判归一化多边形。鼠标键帽的空白角落不该命中。
+            Some(poly) if !point_in_poly(poly, (fx - r.x) / r.w, (fy - r.y) / r.h) => None,
+            _ => Some(k.code),
+        }
+    });
     if result.is_none() {
         log::debug!(
             "hit: active=true, 但 x={x} y={y} 不在任何键帽里（已发布 {} 颗）",
@@ -95,6 +113,24 @@ pub fn hit(x: i32, y: i32) -> Option<KeyCode> {
         );
     }
     result
+}
+
+/// 点是否落在归一化多边形内（射线法，奇偶规则）。
+///
+/// 顶点按 `KeyDef.poly` 的约定归一化到 0..1；边界线本身不保证算"内"——
+/// 鼠标轮廓的描边只有 1~2px，落在边线上按外处理不会造成可感差异。
+fn point_in_poly(poly: &[(f32, f32)], u: f32, v: f32) -> bool {
+    let mut inside = false;
+    let mut j = poly.len().saturating_sub(1);
+    for i in 0..poly.len() {
+        let (xi, yi) = poly[i];
+        let (xj, yj) = poly[j];
+        if (yi > v) != (yj > v) && u < (xj - xi) * (v - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
 }
 
 /// 这次点击该不该被虚拟键盘**接管**（吞事件 + 注入按键）；要接管就给出那颗键。
@@ -164,23 +200,73 @@ mod tests {
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{DefWindowProcW, DestroyWindow};
 
+    fn rect_key(code: KeyCode, rect: Rect) -> HitKey {
+        HitKey {
+            code,
+            rect,
+            poly: None,
+        }
+    }
+
+    /// 重叠键命中必须取**顶层**（后画的覆盖先画的）：hits 按绘制序发布，
+    /// 旧版 `iter()` 取第一个会命中被盖住的下层键（2026-11-28 外审）。
+    #[test]
+    fn hit_prefers_topmost_drawn_key_on_overlap() {
+        let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let r = Rect::new(10.0, 10.0, 30.0, 30.0);
+        publish(
+            vec![
+                rect_key(KeyCode::Char('a'), r),
+                rect_key(KeyCode::Char('b'), r),
+            ],
+            true,
+        );
+        assert_eq!(hit(20, 20), Some(KeyCode::Char('b')), "后画的顶层键应命中");
+        publish(Vec::new(), false);
+    }
+
     /// 命中判定与开关、与点的位置都要对得上。
     #[test]
     fn hit_respects_region_and_active_flag() {
         let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
         let r = |x: f32, y: f32, w: f32, h: f32| Rect::new(x, y, w, h);
-        publish(vec![(KeyCode::Char('q'), r(10.0, 10.0, 30.0, 30.0))], true);
+        publish(
+            vec![rect_key(KeyCode::Char('q'), r(10.0, 10.0, 30.0, 30.0))],
+            true,
+        );
         assert_eq!(hit(20, 20), Some(KeyCode::Char('q')), "点在键帽内");
         assert_eq!(hit(9, 20), None, "左边界外");
         assert_eq!(hit(40, 20), None, "右边界外（右开区间）");
         assert_eq!(hit(20, 40), None, "下边界外");
 
         // 关掉（勾了「鼠标穿透」）→ 一律不命中
-        publish(vec![(KeyCode::Char('q'), r(10.0, 10.0, 30.0, 30.0))], false);
+        publish(
+            vec![rect_key(KeyCode::Char('q'), r(10.0, 10.0, 30.0, 30.0))],
+            false,
+        );
         assert_eq!(hit(20, 20), None);
         assert!(!is_active());
 
         // 复原，别影响同进程里其它用例
+        publish(Vec::new(), false);
+    }
+
+    /// `poly` 生效：外接矩形内的空白角落不算命中，形状内才算。
+    #[test]
+    fn poly_limits_hit_to_the_actual_shape() {
+        let _g = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        // 左上三角：归一化 (0,0) / (1,0) / (0,1)。矩形右下角在形状外。
+        publish(
+            vec![HitKey {
+                code: KeyCode::MouseLeft,
+                rect: Rect::new(0.0, 0.0, 100.0, 100.0),
+                poly: Some(vec![(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]),
+            }],
+            true,
+        );
+        assert_eq!(hit(10, 10), Some(KeyCode::MouseLeft), "形状内应命中");
+        assert_eq!(hit(90, 90), None, "外接矩形内、但形状外的空白角落不命中");
+        assert_eq!(hit(-1, 10), None, "外接矩形外不命中");
         publish(Vec::new(), false);
     }
 
@@ -282,8 +368,8 @@ mod tests {
     /// 【承重假设】`over_our_window` 之所以**看不见整屏覆盖层**，全靠"`WindowFromPoint`
     /// 跳过鼠标穿透窗口"这条系统行为。
     ///
-    /// 覆盖层是整屏、`WS_EX_LAYERED` + `WS_EX_TRANSPARENT`（非标注态常开，见
-    /// `layered::toggle_click_through`）。一旦 `WindowFromPoint` 会把穿透窗口取回来，
+    /// 覆盖层是整屏、`WS_EX_LAYERED` + `WS_EX_TRANSPARENT`（非标注态常开，由
+    /// `runtime::overlay` 的鼠标模式同步清/置）。一旦 `WindowFromPoint` 会把穿透窗口取回来，
     /// 后果是**全屏每一点**都被判成"压在我们自己的窗口上" → `claim` 永远 `None` →
     /// 键帽一颗都点不动（正是本轮要修的症状本身）。
     ///
@@ -347,8 +433,8 @@ mod tests {
         let far = KeyCode::Char('z');
         publish(
             vec![
-                (KeyCode::Char('q'), Rect::new(50.0, 50.0, 300.0, 300.0)),
-                (far, Rect::new(-5050.0, -5050.0, 100.0, 100.0)),
+                rect_key(KeyCode::Char('q'), Rect::new(50.0, 50.0, 300.0, 300.0)),
+                rect_key(far, Rect::new(-5050.0, -5050.0, 100.0, 100.0)),
             ],
             true,
         );

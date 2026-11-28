@@ -1,7 +1,7 @@
-"""按需跑门禁：只验你刚改的那一块，而不是每次都把 745 条全过一遍。
+"""按需跑门禁：只验你刚改的那一块，而不是每次都把上千条全过一遍。
 
 ★ 先说清楚**省的是哪一头**（本机实测，2026-09-22）：
-  - **745 条测试本身只跑 1.0 秒**（`cargo test --release --lib` 的输出里
+  - **上千条测试本身只跑几秒**（`cargo test --release --lib` 的输出里
     "finished in 1.04s"）。所以"少跑几条测试"省下的是**毫秒级**，不是分钟级。
   - 真正的开销是**编译**：改一个 .rs 后 cargo 要重编整个 crate（149 个文件）
     ≈ **1m12s**。加过滤**挡不住**这笔开销。
@@ -12,7 +12,7 @@
     ② 改完一批再编一次，不要"改一行编一次"。
 
 用法：
-  python build/gate.py                     # 全量（默认）
+  python build/gate.py                     # 全量（默认；含集成测试——docs_consistency 住 tests/）
   python build/gate.py paths key_display   # 只跑这两组
   python build/gate.py --list              # 看有哪些组
   python build/gate.py --check             # 只做类型检查（cargo check --release --tests）
@@ -39,7 +39,15 @@ AREAS = {
     "trail": "trail",                # 鼠标拖尾
     "hover": "hover",                # 悬浮标
     "magnifier": "magnifier",        # 画中画 / 全屏放大
-    "record": "recording",           # 录制链路
+    "record": "recorder",            # 录制链路（platform::recorder；2026-11-28 由 "recording" 修正——
+                                     # 旧值匹配不到任何测试名，这一组实际恒跑 0 条）
+    "gif": "gif_trim",               # GIF 裁剪 / 选区
+    "mp4": "mp4_trim",               # MP4 时间裁剪
+    "audio": "audio_capture",        # 音频采集
+    "sticky": "sticky_note",         # 便签
+    "pip": "capture_share",          # 录制合成通道
+    "clipboard": "clipboard",        # 剪贴板 / 历史面板
+    "image": "core::image",          # 位图容器与图像处理
     "runtime": "runtime::",          # 帧驱动 / 输入门
     "layout": "layout",              # 面板布局
     "script": "script",              # Lua 脚本宿主
@@ -80,7 +88,10 @@ def main():
 
     picked = [a for a in args if not a.startswith("--")]
     if not picked:
-        ok, _ = run(["cargo", "test", "--release", "--lib"], "全量 lib 测试")
+        # ★ 全量必须含集成测试（2026-11-28 由 `--lib` 改 `--tests`）：docs_consistency
+        #   那 18 条文档腐化门禁住在 tests/ 里，`--lib` 分支让它们永远不跑——
+        #   "全量"名不副实。并行现在是安全的（测试隔离已按并行口径修过，见台账）。
+        ok, _ = run(["cargo", "test", "--release", "--tests"], "全量测试（集成 + lib）")
         return 0 if ok else 1
 
     unknown = [p for p in picked if p not in AREAS]

@@ -1,6 +1,6 @@
 //! Lua 效果注册表 + 脚本 Manifest（schema）解析。
 //!
-//! 扫描 `assets/MouseTrail/` 下的每个 `.lua`，用一次性 VM 跑出：
+//! 递归扫描挂载目录（如 `assets/lua/MouseTrail/`）下的每个 `.lua`，用一次性 VM 跑出：
 //! - `effect_name`（显示名）
 //! - `schema()` 返回的参数表（名称/范围/默认值/类型）
 //!
@@ -128,7 +128,7 @@ impl ParamDef {
                 // 音效/文件夹没写 default 时给空串：音效的"默认"由宿主的扫描结果决定
                 // （首项），文件夹的空串语义就是"出厂目录"——不能拿 choices 去猜。
                 // ★ `Hotkey` / `Image` 过去会掉进下面的数值兜底（交回 `1.0`），而界面显示的是
-                //   空串——对拍格（`ui/model.rs::the_ui_initial_value_is_the_default_the_script_gets`）
+                //   空串——对拍格（`ui/model/tests_more.rs::the_ui_initial_value_is_the_default_the_script_gets`）
                 //   第一跑就是在这儿翻红的。这两档的值本来就是串：热键是键位串，图片是路径串。
                 ParamType::Sound
                 | ParamType::Folder
@@ -152,7 +152,7 @@ impl ParamDef {
     /// ★ 这条的存在理由只有一个：**默认值必须有唯一一个来源**。界面控件过去各自
     ///   `raw.and_then(as_bool).unwrap_or_else(|| p.default…)`（`ui/model.rs::cell_from_param_in`），
     ///   脚本侧则什么都拿不到（`Runtime::lua_ext_params` 原样交配置）——同一个 schema
-    ///   两种答案。现在两边都走这一个函数，等值由 `ui/model.rs` 里那格对拍钉住。
+    ///   两种答案。现在两边都走这一个函数，等值由 `ui/model/tests_more.rs` 里那格对拍钉住。
     ///
     /// 刻意**不**校验 `Choice` 的值在不在 `choices` 里：脚本改了候选项名字之后，老配置里那个
     /// 值该由脚本自己决定怎么办（回落首项是脚本的语义，不是宿主的），宿主只负责类型。

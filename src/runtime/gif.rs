@@ -136,7 +136,7 @@ impl Runtime {
 
     /// 当前 GIF 选框（覆盖层据此画边框，控件条据此定位）。
     ///
-    /// ★ 它同时是**控件条窗口生死的唯一判据**（见 `overlay::sync_gif_bar`），所以除了
+    /// ★ 它同时是**控件条窗口生死的唯一判据**（见 `overlay::sync::sync_gif_bar`），所以除了
     ///   `arm_gif` / `close_gif_bar`，任何地方都不该直接改这个字段。
     pub fn gif_selection(&self) -> Option<crate::core::geometry::ScreenRect> {
         self.gif_sel
@@ -152,7 +152,7 @@ impl Runtime {
         self.gif_sel.is_some() && !self.gif_armed() && !self.layer().active()
     }
 
-    /// GIF 选框**最小尺寸**（逻辑像素）。缩放被 clamp 到这个值为止。
+    /// GIF 选框**最小尺寸**（物理像素：`sel_geom::apply_zone` 直接在虚拟桌面物理矩形上夹，不乘 dpi）。
     pub const GIF_ZONE_MIN_SIZE: i32 = 20;
 
     /// 应用一次拖拽（平移 / 缩放）到当前 GIF 选框。
@@ -252,7 +252,7 @@ impl Runtime {
             self.rec_pending = None;
             self.rec_countdown_ms = None;
             self.pending_crop = None;
-            // ★ 录音与视频共用这只钟（m81 #3）：取消时把音频待录标记一并清掉。
+            // ★ 录音与视频共用这只钟（#3）：取消时把音频待录标记一并清掉。
             self.audio_pending = false;
             log::info!("录制倒计时已取消");
             return;
@@ -282,7 +282,7 @@ impl Runtime {
     /// 收起控件条与边框（工具条「关闭」按钮 / 再按一次快捷键）。
     ///
     /// ★ 控件条是**独立窗口**，本函数碰不到它（`Runtime` 不持有 HWND）；窗口的生死由
-    ///   overlay 侧按 `gif_selection()` 同步（见 `overlay::sync_gif_bar`）。这里只改状态
+    ///   overlay 侧按 `gif_selection()` 同步（见 `overlay::sync::sync_gif_bar`）。这里只改状态
     ///   并推消息——所以关闭**不会**出现"选框没了、按钮还挂在那里、点了没反应"。
     pub fn close_gif_bar(&mut self) {
         // ★ ✕ 在**上膛态**（倒计时 / 录制中）= 退出整个录制，绝不是只收边框：
@@ -296,7 +296,7 @@ impl Runtime {
             self.rec_pending = None;
             self.rec_countdown_ms = None;
             self.pending_crop = None;
-            self.audio_pending = false; // ★ 录音待录标记同清（共用倒计时钟，m81 #3）
+            self.audio_pending = false; // ★ 录音待录标记同清（共用倒计时钟， #3）
             log::info!("倒计时中点 ✕：取消本次录制");
         } else if self.recorder.as_ref().map(|r| r.kind()) == Some(self.sel_kind) {
             self.stop_recording_now();
@@ -340,7 +340,7 @@ impl Runtime {
         }
     }
 
-    /// 裁剪快捷键：**独立打开裁剪器**（[`TrimRequest::Blank`]），不依赖刚录过什么。    ///
+    /// 裁剪快捷键：**独立打开裁剪器**（[`TrimRequest::Blank`]），不依赖刚录过什么。
     /// ★ 窗口已经开着时什么都不用做 —— 开窗那条路走的是 `.single("gif_trim")`，框架会
     ///   把已有的那个窗聚焦而不是重建内容（见 `layer::gif_trim::spawn`）。这一点很重要：
     ///   用户在裁剪到一半时误按快捷键，手上的选择与已删段**不该被清掉**。
@@ -372,7 +372,7 @@ impl Runtime {
         }
     }
 
-    /// M4A 录音的裁剪入口（提示窗「裁剪」，m81 #3）：按**指定路径**开时间裁剪窗。
+    /// M4A 录音的裁剪入口（提示窗「裁剪」， #3）：按**指定路径**开时间裁剪窗。
     /// 走 [`TrimRequest::Path`]（TrimKind::Mp4 只是路由标记，窗口按扩展名自适应音频），
     /// 不吃 `last_mp4`——录音与录屏是两条产物线。
     pub fn request_mp4_trim_path(&mut self, path: std::path::PathBuf) {
@@ -442,7 +442,7 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::testkit::*;
+    use crate::runtime::tests_kit::*;
 
     /// GIF 平移：正常移动 + 越界 clamp（负原点）。
     #[test]

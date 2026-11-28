@@ -1,7 +1,7 @@
 //! 检查 Gitee 上的最新 Release。对齐 Python `update/checker.py`。
 //!
 //! 分成两半：**挑选逻辑是纯函数**（[`pick_latest`]，可单测、不碰网络），**取数**在这里
-//! 只做一次阻塞 GET（[`check`]），由 `app::update` 放到后台线程调用。
+//! 只做一次阻塞 GET（[`check`]），由 `update::task` 放到后台线程调用。
 
 use serde::Deserialize;
 
@@ -14,7 +14,7 @@ pub const RELEASE_BASE: &str = "https://gitee.com/qiuzongman/curseen/releases/do
 /// Gitee 对空 UA 会拒绝，带一个明确的 UA（与 Python 同款）。
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) CurSeen/2.0";
 /// 响应体上限：1.0.0 更新包实测 27MB（2026-10-08），给到 64MB 足够且仍有界。
-/// ★ 下载走的超时在 `downloader::DOWNLOAD_TIMEOUT_SECS`（10 分钟），别与这里的 10s 混用。
+/// ★ 下载**没有全局超时**（2026-10-08 拍板取消，判据见 `downloader` 头注与测试），别与这里的 10s 混用。
 pub(crate) const MAX_BODY: u64 = 64 * 1024 * 1024;
 /// 单次请求超时。
 const TIMEOUT_SECS: u64 = 10;

@@ -37,7 +37,7 @@ pub enum DisplayMode {
 }
 
 /// 击键回显设置。默认值来自 core/config.py:40-52。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KeyDisplaySettings {
     pub placement: Placement,
@@ -127,7 +127,7 @@ pub fn from_config(config: &crate::core::config::KeyDisplaySettings) -> KeyDispl
     }
 }
 
-/// 常量（plan.md M6-2）。
+/// 淡出/移除/粘滞超时常量（对照 Python 1.0.0 的 config 常量）。
 pub const FADE_DURATION: f32 = 0.5;
 pub const REMOVE_DELAY: f32 = 1.0;
 pub const MOD_STUCK_TIMEOUT: f32 = 5.0;

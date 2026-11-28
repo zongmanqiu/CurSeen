@@ -1,7 +1,7 @@
 //! 下载更新包并落到中转文件。对齐 Python `update/downloader.py`（那里用
 //! `QNetworkAccessManager` + `downloadProgress` 信号；这里换成阻塞读取 + 进度回调）。
 //!
-//! ★ 分块读写而不是 `read_to_vec()`：更新包典型 1~2MB，但要留出进度反馈，且避免把
+//! ★ 分块读写而不是 `read_to_vec()`：更新包实测几十 MB 一档（27MB 量级），要留出进度反馈，且避免把
 //! 整个响应体先堆在内存里再落盘（内存指标是硬约束）。
 
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ pub fn update_zip_path() -> PathBuf {
 /// 把 `url` 下载到 `dest`。`on_progress(已收字节, 总字节)` 在每块之后回调一次；
 /// 服务端未给 `Content-Length` 时 `total` 为 0（调用方据此显示"未知总量"）。
 ///
-/// 阻塞函数：调用方负责放到后台线程（见 `app::update`）。
+/// 阻塞函数：调用方负责放到后台线程（见 `update::task`）。
 pub fn download_to_file<F>(url: &str, dest: &Path, on_progress: F) -> Result<(), String>
 where
     F: FnMut(u64, u64),
@@ -31,7 +31,7 @@ where
     if !super::checker::is_safe_update_url(url) {
         return Err(format!("拒绝非信任更新地址: {url}"));
     }
-    // 流式下载本体在平台层（全仓唯一一份，m32 搬过去的）：分块写 `.partial` →
+    // 流式下载本体在平台层（全仓唯一一份， 搬过去的）：分块写 `.partial` →
     // 校验 Content-Length → 原子改名；无全局超时（慢网络不能半路被掐）。
     crate::platform::http::download_to_file(
         url,

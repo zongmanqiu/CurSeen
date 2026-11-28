@@ -217,7 +217,7 @@ fn register_format(name: &str) -> u32 {
 
 /// Chromium / Firefox 复制图片时写的 PNG 格式（注册名 `PNG`）。
 ///
-/// ★ 捕获重写上板（`clipboard_history::rewrite_image_board`）也要用同一个格式号：
+/// ★ 捕获重写上板（`clipboard_history::maybe_rewrite_board`）也要用同一个格式号：
 /// 注册是系统级幂等的（同名回同号），这里作为进程内唯一注册点。
 pub(crate) fn png_format() -> u32 {
     static F: OnceLock<u32> = OnceLock::new();
@@ -355,8 +355,15 @@ unsafe fn read_dib(fmt: u32) -> Option<Shot> {
     };
     // ★★ 像素起点：边界检查与下面的取址**必须共用这一个数**（见 [`pixel_offset`]）。
     let pixel_offset = pixel_offset(bi_size, compression);
+    // 行步长必须按 bpp 算：24bpp 是 3 字节/像素 + 4 字节对齐，按 4 字节/像素检查会把
+    // 所有 24bpp 图误判成"超出可读长度"而整档拒收（函数头承诺支持 24bpp）。
+    let stride = match bpp {
+        32 => (w as usize).saturating_mul(4),
+        24 => (w as usize).saturating_mul(3).div_ceil(4).saturating_mul(4),
+        _ => return None,
+    };
     // 像素区不可超出可读长度，畸形头会越界读（UB）。
-    if pixel_offset + h * ((w as usize) * 4) > total {
+    if pixel_offset.saturating_add(stride.saturating_mul(h)) > total {
         return None;
     }
     match bpp {
@@ -451,7 +458,7 @@ unsafe fn read_into(src: *const u8, dst: &mut [u8]) -> bool {
 ///
 /// ★★★ `GlobalSize` 报的只是句柄里记的那个数，**不是**"这块内存有多大"的保证：
 ///   2026-10-12 那次崩溃里它报 5,238,364，而 `ptr` 之后连续提交的只有 3,262,000 ——
-///   逐行拷到第 510 行时撞上未提交页。`VirtualQuery` 给的是页表的实话（从 `ptr` 起
+///   拷贝进行到一半就撞上未提交页（当年的行号是拆分前旧单文件的坐标）。`VirtualQuery` 给的是页表的实话（从 `ptr` 起
 ///   同状态同保护属性的那一段还剩多少），拿它把声称值夹住：越界就变成一次 `None`，
 ///   而不是把隔壁堆内存当成像素拷进缩略图。
 unsafe fn readable_bytes(ptr: *const u8, claimed: usize) -> Option<usize> {
@@ -498,6 +505,13 @@ fn pixel_offset(bi_size: usize, compression: u32) -> usize {
         bi_size
     }
 }
+
+/// 测试专用串行锁：真剪贴板是**进程级**共享资源（同进程一次只有一个线程能开板，
+/// 且板上内容全局只有一份），`cargo test` 默认并行时多个测试互写板上内容会造成
+/// 随机假阴性（2026-11-28 实测：e2e 读板读到 None、roundtrip 断言随机红）。
+/// 所有碰**真板**的测试先拿这把锁；只测纯函数（如 DROPFILES 解析）的不用。
+#[cfg(test)]
+pub(crate) static CLIPBOARD_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -556,6 +570,9 @@ mod tests {
     /// 于是写者的 `EmptyClipboard()` 能在读者 memcpy 的中途抽走那块内存。
     #[test]
     fn 剪贴板门禁串行化() {
+        let _g = crate::platform::clipboard::CLIPBOARD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use super::{lock_clip, with_clipboard};
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;

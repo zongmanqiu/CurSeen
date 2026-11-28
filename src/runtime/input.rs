@@ -39,6 +39,28 @@ pub(crate) enum SnapHotkey {
     ShotEdit { pin: bool },
 }
 
+/// 这次框选确认该不该转进**截图编辑态**（`Some(pin)` = 该进，`pin` = 确认后是否还贴图）。
+///
+/// 两个入口是**或**关系（见 [`Runtime::confirm_snap`] 的长注释）：
+///   · `SnapMode::ShotEdit` —— 按快捷键那一刻就按着 Ctrl，模式在 [`resolve_snap_hotkey`]
+///     里就定好了，此时**直接采用它的 `pin`、不重判 Ctrl**（否则"Ctrl+截图并贴图"
+///     在用户松开 Ctrl 后会退化成不贴图）；
+///   · `Shot` / `ShotPin` + 此刻按着 Ctrl —— "先触发、再按住 Ctrl 拖框"。
+///
+/// 抽成纯函数是为了**可测**：`ctrl_held()` 读的是键盘钩子维护的全局静态，单测造不出
+/// "Ctrl 按着"这个状态；把它与"读硬件"拆开后，真值表就能直接钉死在测试里。
+///
+/// GIF 选框**必须**返回 `None`：那不是在截图，是要"录哪一块"，它不该有编辑态 ——
+/// 否则按住 Ctrl 框 GIF 区域会掉进一个只剩取消的界面。
+pub(crate) fn shot_edit_entry(mode: snap::SnapMode, ctrl: bool) -> Option<bool> {
+    match mode {
+        snap::SnapMode::ShotEdit { pin } => Some(pin),
+        snap::SnapMode::Shot if ctrl => Some(false),
+        snap::SnapMode::ShotPin if ctrl => Some(true),
+        _ => None,
+    }
+}
+
 /// 三把截图 / 贴图快捷键 → [`SnapHotkey`]（`None` = 这一下不归它们管）。
 ///
 /// # 「按住 Ctrl 进编辑态」是怎么落地的
@@ -62,28 +84,6 @@ pub(crate) enum SnapHotkey {
 ///   含 Ctrl 的键才会踩 —— 那时
 ///   [`crate::core::config::Config::snap_keys_missing_ctrl_variant`] 会在加载时记一条日志，
 ///   不让它继续静默。
-/// 这次框选确认该不该转进**截图编辑态**（`Some(pin)` = 该进，`pin` = 确认后是否还贴图）。
-///
-/// 两个入口是**或**关系（见 [`Runtime::confirm_snap`] 的长注释）：
-///   · `SnapMode::ShotEdit` —— 按快捷键那一刻就按着 Ctrl，模式在 [`resolve_snap_hotkey`]
-///     里就定好了，此时**直接采用它的 `pin`、不重判 Ctrl**（否则"Ctrl+截图并贴图"
-///     在用户松开 Ctrl 后会退化成不贴图）；
-///   · `Shot` / `ShotPin` + 此刻按着 Ctrl —— "先触发、再按住 Ctrl 拖框"。
-///
-/// 抽成纯函数是为了**可测**：`ctrl_held()` 读的是键盘钩子维护的全局静态，单测造不出
-/// "Ctrl 按着"这个状态；把它与"读硬件"拆开后，真值表就能直接钉死在测试里。
-///
-/// GIF 选框**必须**返回 `None`：那不是在截图，是要"录哪一块"，它不该有编辑态 ——
-/// 否则按住 Ctrl 框 GIF 区域会掉进一个只剩取消的界面。
-pub(crate) fn shot_edit_entry(mode: snap::SnapMode, ctrl: bool) -> Option<bool> {
-    match mode {
-        snap::SnapMode::ShotEdit { pin } => Some(pin),
-        snap::SnapMode::Shot if ctrl => Some(false),
-        snap::SnapMode::ShotPin if ctrl => Some(true),
-        _ => None,
-    }
-}
-
 pub(crate) fn resolve_snap_hotkey(
     s: &crate::core::config::ScreenshotSettings,
     key: KeyCode,
@@ -503,7 +503,7 @@ impl Runtime {
             self.request_mp4_trim_standalone();
             return;
         }
-        // ★ 纯录音快捷键（m81 #3）：一键开关（3 秒倒计时后开录）。★★ 不受
+        // ★ 纯录音快捷键（#3）：一键开关（3 秒倒计时后开录）。★★ 不受
         //   `record.enabled` 管辖（2026-11-16 晚用户实测拍板：关掉「视频录制」卡，
         //   仅录音照常工作——它有独立的 WASAPI 通道，不占桌面复制单例）；热键留空
         //   = 停用。音源/降噪沿用「视频录制 > 声音」的三态配置。

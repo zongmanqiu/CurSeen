@@ -151,11 +151,15 @@ impl LiveStroke {
         }
     }
 
-    /// 间隔抽稀：保留奇数索引的点。
+    /// 间隔抽稀：保留首尾 + 奇数索引的点。
+    ///
+    /// ★ 首尾必须显式保留：只留奇数下标会把 `points[0]`（落笔点）丢掉，长度为奇数时
+    ///   连最后一个点（抬笔点）也丢 —— 超长笔迹的起笔端会被"啃掉"一段。
     fn thin(&mut self) {
         let mut kept = Vec::with_capacity(self.points.len().div_ceil(2));
+        let last = self.points.len().saturating_sub(1);
         for (i, p) in self.points.iter().enumerate() {
-            if i % 2 == 1 {
+            if i == 0 || i == last || i % 2 == 1 {
                 kept.push(*p);
             }
         }
@@ -219,6 +223,28 @@ mod tests {
         let sp = s.finish();
         match sp {
             StrokePoints::Polyline { points } => assert_eq!(points.len(), 2),
+            _ => panic!("expected Polyline"),
+        }
+    }
+
+    /// 超长笔迹抽稀必须保留落笔点与抬笔点（只留奇数下标会把两端都丢掉）。
+    #[test]
+    fn thinning_keeps_both_endpoints() {
+        let mut s = LiveStroke::begin(Point { x: 0.0, y: 0.0 });
+        for i in 1..=MAX_LIVE_POINTS {
+            s.extend(Point {
+                x: i as f32 * 2.0,
+                y: 0.0,
+            });
+        }
+        let first = s.points()[0];
+        let last = *s.points().last().expect("至少一个点");
+        match s.finish() {
+            StrokePoints::Polyline { points } => {
+                assert_eq!(points.first(), Some(&first), "落笔点不得被抽稀丢掉");
+                assert_eq!(points.last(), Some(&last), "抬笔点不得被抽稀丢掉");
+                assert!(points.len() <= MAX_LIVE_POINTS);
+            }
             _ => panic!("expected Polyline"),
         }
     }

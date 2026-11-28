@@ -13,7 +13,7 @@ use crate::core::config::Config;
 /// 取生效的面板快捷键。空串表示**未启用**（对齐 Python：`panel_hotkey` 为空即无效）。
 ///
 /// 出厂默认见 `GlobalSettings::default()`（`Ctrl+Shift+D`）。Python 的出厂默认是空串，
-/// 于是它的"面板快捷键"功能实际上从不生效；plan3 §1.3 决定把这个死字段落成真功能。
+/// 于是它的"面板快捷键"功能实际上从不生效；m 系列规划（编号已退役）决定把这个死字段落成真功能。
 pub fn panel_hotkey(config: &Config) -> &str {
     config.global.panel_hotkey.trim()
 }

@@ -4,6 +4,54 @@
 
 use super::*;
 
+/// 窗口客户区**物理像素** → `Window::new` 收的逻辑 dp。
+///
+/// `dpi` 必须是**窗口 DPI**（`GetDpiForWindow`），不是系统 DPI：混合 DPI 多屏下
+/// 两者可能不同，用系统 DPI 逆换算会让面板每开一次按比例漂移（的副作用）。
+pub(crate) fn panel_size_logical(client_phys: (i32, i32), dpi: u32) -> (i32, i32) {
+    let scale = dpi.max(24) as f32 / 96.0;
+    (
+        ((client_phys.0 as f32 / scale) as i32).max(crate::ui::panel::WIDTH),
+        ((client_phys.1 as f32 / scale) as i32).max(crate::ui::panel::HEIGHT),
+    )
+}
+
+/// 把客户区物理尺寸夹进「工作区 − 窗口外框」后的可用客户区，返回逻辑 dp。
+///
+/// 最大化客户区≈工作区，直接回灌会让外框溢出屏幕；扣掉 `frame_phys` 才是
+/// "这扇窗在这台显示器上放得下"的客户区上限。
+pub(crate) fn panel_size_fit_work_area(
+    client_phys: (i32, i32),
+    work_phys: (i32, i32),
+    frame_phys: (i32, i32),
+    dpi: u32,
+) -> (i32, i32) {
+    let logical = panel_size_logical(client_phys, dpi);
+    let scale = dpi.max(24) as f32 / 96.0;
+    let max_w = (((work_phys.0.saturating_sub(frame_phys.0)) as f32 / scale) as i32)
+        .max(crate::ui::panel::WIDTH);
+    let max_h = (((work_phys.1.saturating_sub(frame_phys.1)) as f32 / scale) as i32)
+        .max(crate::ui::panel::HEIGHT);
+    (logical.0.min(max_w), logical.1.min(max_h))
+}
+
+/// 开窗前的安全网：把配置里的尺寸夹进工作区（不扣外框——建窗时平台自己反算）。
+///
+/// 配置可能被手改、或来自更大工作区的机器；不夹一次会开出够不着的窗。
+pub(crate) fn clamp_panel_size_to_work_area(
+    size: (i32, i32),
+    work_phys: (i32, i32),
+    dpi: u32,
+) -> (i32, i32) {
+    let scale = dpi.max(24) as f32 / 96.0;
+    let max_w = ((work_phys.0 as f32 / scale) as i32).max(crate::ui::panel::WIDTH);
+    let max_h = ((work_phys.1 as f32 / scale) as i32).max(crate::ui::panel::HEIGHT);
+    (
+        size.0.clamp(crate::ui::panel::WIDTH, max_w),
+        size.1.clamp(crate::ui::panel::HEIGHT, max_h),
+    )
+}
+
 impl Runtime {
     /// 面板是否打开着。
     pub fn panel_open(&self) -> bool {
@@ -49,14 +97,45 @@ impl Runtime {
     /// 先于销毁），正好把最后位置采集进配置——下次打开还原到同一处（主窗口状态记忆）。
     pub fn close_panel(&mut self) {
         if let Some(model) = self.panel.take() {
-            // 位置采集（★ 主窗口状态记忆）：最小化中/找不到窗口时返回 None，保留旧记录。
-            // 存物理屏幕像素，与 `Window::position` 同一坐标系（含副屏负坐标）。
-            if let Some((x, y)) =
-                crate::platform::win_util::window_pos_by_title(crate::ui::panel::TITLE)
-            {
-                if self.config.ui.panel_pos != Some((x, y)) {
-                    self.config.ui.panel_pos = Some((x, y));
-                    self.config_version = self.config_version.wrapping_add(1);
+            // ★ 最大化时**不采集**位置与尺寸：最大化客户区≈工作区、位置是 (-8,-8) 这类
+            //   最大化坐标，记下来下次打开会变成"非最大化但≈满屏、外框越界"的普通窗，
+            //   而且每做一次"最大化→关→开"就复现一次（的副作用）。
+            //   跳过采集 = 保住上一次正常关窗记下的那组几何。
+            let maximized =
+                crate::platform::win_util::window_is_maximized_by_title(crate::ui::panel::TITLE)
+                    .unwrap_or(false);
+            if !maximized {
+                if let Some((wx, wy, ww, wh)) =
+                    crate::platform::win_util::window_rect_by_title(crate::ui::panel::TITLE)
+                {
+                    // 位置（★ 主窗口状态记忆）：最小化中/找不到窗口时返回 None，保留旧记录。
+                    // 存物理屏幕像素，与 `Window::position` 同一坐标系（含副屏负坐标）。
+                    if self.config.ui.panel_pos != Some((wx, wy)) {
+                        self.config.ui.panel_pos = Some((wx, wy));
+                        self.config_version = self.config_version.wrapping_add(1);
+                    }
+                    // 尺寸（面板可缩放之后才有的自由变量）：存**客户区逻辑 dp**，
+                    // 因为回灌点 `Window::new(title, w, h)` 收的就是这个单位。
+                    // ★ 换算用**窗口 DPI**（随窗口返回），不是系统 DPI——混合 DPI 多屏下
+                    //   后者会让面板每开一次按比例漂移。
+                    // ★ 再夹进"工作区 − 外框"：既防最大化残值，也防跨屏/手改配置开出够不着的窗。
+                    if let Some((cw, ch, dpi)) =
+                        crate::platform::win_util::window_client_metrics_by_title(
+                            crate::ui::panel::TITLE,
+                        )
+                    {
+                        let work = crate::platform::display::work_area_at(wx, wy);
+                        let size = panel_size_fit_work_area(
+                            (cw, ch),
+                            (work.w, work.h),
+                            ((ww - cw).max(0), (wh - ch).max(0)),
+                            dpi,
+                        );
+                        if self.config.ui.panel_size != Some(size) {
+                            self.config.ui.panel_size = Some(size);
+                            self.config_version = self.config_version.wrapping_add(1);
+                        }
+                    }
                 }
             }
             let applied = model.apply_to(&mut self.config);
@@ -82,7 +161,8 @@ impl Runtime {
     /// 取一次「配置刚被面板改过，请覆盖层补一帧」的请求（边沿触发，取过即无）。
     ///
     /// 与 [`Self::take_panel_close_hint`] 同一套写法：Runtime 不碰窗口，由覆盖层的 250ms
-    /// 定时器（UI 线程）取走并 `request_repaint()`。取走后 `frame()` 会在本帧末尾清掉它
+    /// 定时器（UI 线程）取走并 `ctx.mark_dirty_all()`（不能用 `request_repaint()`——见
+    /// `overlay/eventloop.rs` 的踩坑注）。取走后 `frame()` 会在本帧末尾清掉它
     /// （那一帧已经把新配置画出来了），故不会反复踢帧。
     pub fn take_overlay_repaint_hint(&mut self) -> bool {
         std::mem::take(&mut self.overlay_repaint_hint)
@@ -206,7 +286,7 @@ impl Runtime {
             return;
         };
         let applied = model.apply_to(&mut self.config);
-        // 在线脚本库的"更新源"下拉也落盘（m40）：用户切了来源，下次开面板/重启还在那一条。
+        // 在线脚本库的"更新源"下拉也落盘：用户切了来源，下次开面板/重启还在那一条。
         let source_changed = self.sync_store_source();
         if applied || source_changed {
             self.config_version = self.config_version.wrapping_add(1);
@@ -373,7 +453,7 @@ impl Runtime {
 mod tests {
     use super::*;
     use crate::modules::drawing::controller::DrawMode;
-    use crate::runtime::testkit::*;
+    use crate::runtime::tests_kit::*;
 
     /// 进入标注的边沿必须请求收起面板；退出不是边沿；hint 只报一次。
     #[test]
@@ -434,5 +514,52 @@ mod tests {
                 other => panic!("{why}：应报出截止时刻，实际 {other:?}"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod panel_size_tests {
+    use super::*;
+
+    /// 客户区物理 px 按**窗口 DPI** 逆换算成逻辑 dp（144 dpi = 1.5 倍）。
+    #[test]
+    fn logical_size_uses_window_dpi() {
+        assert_eq!(panel_size_logical((1920, 1080), 144), (1280, 720));
+        assert_eq!(panel_size_logical((800, 600), 96), (800, 600));
+    }
+
+    /// 再小也不许低于出厂下限（否则下次打开是"打不开的窗"）。
+    #[test]
+    fn logical_size_keeps_the_factory_floor() {
+        assert_eq!(
+            panel_size_logical((300, 200), 96),
+            (crate::ui::panel::WIDTH, crate::ui::panel::HEIGHT)
+        );
+    }
+
+    /// 工作区上限要扣掉窗口外框，且按窗口 DPI 换算（96 与 144 两档应得同一个逻辑上限）。
+    #[test]
+    fn fit_work_area_subtracts_frame_and_respects_dpi() {
+        let at_96 = panel_size_fit_work_area((4000, 3000), (1920, 1040), (16, 39), 96);
+        assert_eq!(at_96, (1904, 1001));
+        let at_144 = panel_size_fit_work_area((5000, 4000), (2880, 1560), (24, 58), 144);
+        assert_eq!(at_144, (1904, 1001));
+    }
+
+    /// 开窗安全网只封顶、不动合法尺寸与下限。
+    #[test]
+    fn clamp_to_work_area_caps_only_the_top() {
+        assert_eq!(
+            clamp_panel_size_to_work_area((4000, 3000), (1920, 1040), 96),
+            (1920, 1040)
+        );
+        assert_eq!(
+            clamp_panel_size_to_work_area((640, 480), (1920, 1040), 96),
+            (640, 480)
+        );
+        assert_eq!(
+            clamp_panel_size_to_work_area((100, 100), (1920, 1040), 96),
+            (crate::ui::panel::WIDTH, crate::ui::panel::HEIGHT)
+        );
     }
 }

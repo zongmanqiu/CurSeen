@@ -45,8 +45,24 @@ if not os.path.exists(EXE):
     print("\n".join(lines))
     sys.exit(2)
 
+def kill_curseen():
+    """按映像名清场。★ ：非提权 taskkill 对提权副本**静默失败**（UIPI，
+    AGENTS §四"面板点不动"同族坑）——第一轮 2026-11-25 实测跑完还挂着
+    pid 23108。普通杀不干净时补一发提权 taskkill。"""
+    subprocess.run(["taskkill", "/F", "/IM", "curseen.exe"], capture_output=True)
+    time.sleep(0.6)
+    alive = subprocess.run(["tasklist"], capture_output=True, text=True)
+    if "curseen.exe" in (alive.stdout or ""):
+        subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "Start-Process cmd -ArgumentList '/c taskkill /F /IM curseen.exe' -Verb RunAs -Wait"],
+            capture_output=True,
+        )
+        time.sleep(0.6)
+
+
 # 清场：上次可能还挂着（提权副本不属于本进程的 Job Object，只能按映像名杀）。
-subprocess.run(["taskkill", "/F", "/IM", "curseen.exe"], capture_output=True)
+kill_curseen()
 time.sleep(0.6)
 
 log = today_log()
@@ -74,7 +90,7 @@ alive = subprocess.run(
 ).stdout.decode("utf-8", errors="replace")
 running = "curseen.exe" in alive
 
-subprocess.run(["taskkill", "/F", "/IM", "curseen.exe"], capture_output=True)
+kill_curseen()
 
 fatals = [ln for ln in text.splitlines() if "[FATAL]" in ln]
 started = "CurSeen v" in text

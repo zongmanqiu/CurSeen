@@ -117,8 +117,8 @@ fn modules() -> HashSet<String> {
 fn trim() {
     unsafe {
         let r = windows::Win32::System::ProcessStatus::EmptyWorkingSet(GetCurrentProcess());
-        if r.is_err() {
-            println!("  !! EmptyWorkingSet 失败: {}", r.unwrap_err());
+        if let Err(e) = r {
+            println!("  !! EmptyWorkingSet 失败: {e}");
         }
     }
 }

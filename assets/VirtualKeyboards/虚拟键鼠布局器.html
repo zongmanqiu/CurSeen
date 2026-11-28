@@ -1,0 +1,1267 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>虚拟键鼠布局器 · CurSeen · 拖零件摆位置</title>
+<style>
+:root{--bg:#f7f7f5;--panel:#fff;--line:#d8d8d2;--ink:#23231f;--muted:#77776f;--accent:#185fa5;--accentbg:#e6f1fb;--danger:#a32d2d;--ok:#0f6e56;--mono:ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;overflow:auto;display:flex;flex-direction:column;font:14px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg)}
+.tag{font-size:14px;color:var(--muted)}
+/* 三工具统一：顶部栏固定 48px（与皮肤/地图工具同高），垂直居中；不换行以免撑高。 */
+header{display:flex;align-items:center;gap:8px;height:48px;padding:0 14px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:nowrap;flex:none}
+.sep{width:1px;height:20px;background:var(--line);margin:0 4px}
+#search{width:100%;font:14px system-ui;padding:7px 9px;border:1px solid var(--line);border-radius:6px;margin-bottom:8px}
+#out{margin-top:8px;height:110px;min-height:70px}
+select{font:14px system-ui;padding:6px 7px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink)}
+header h1{font-size:16px;font-weight:500;margin:0}
+header .sp{flex:1}
+button{font:14px system-ui;padding:6px 11px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:6px;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
+button:disabled{opacity:.42;cursor:not-allowed}
+button:disabled:hover{border-color:var(--line);color:var(--ink)}
+button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+button.primary:hover{background:#0c447c;color:#fff}
+button.mini{font:14px system-ui;padding:3px 8px}
+.wrap{display:grid;grid-template-columns:220px minmax(0,1fr) 300px;gap:10px;padding:10px;flex:1 1 0;height:0;min-height:0;width:100%}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:11px;overflow:auto;min-height:0}
+.panel h2{font-size:14px;font-weight:500;margin:0 0 8px}
+.panel h3{font-size:14px;font-weight:500;color:var(--muted);margin:12px 0 5px;text-transform:uppercase;letter-spacing:.04em}
+.row{display:flex;align-items:center;gap:6px;margin:5px 0}
+.row label{width:82px;flex:none;color:var(--muted);font-size:14px}
+input[type=number],input[type=text],select{font:14px var(--mono);padding:5px 7px;border:1px solid var(--line);border-radius:5px;background:#fff;color:var(--ink);width:100%}
+input[type=checkbox]{accent-color:var(--accent)}
+.hint{font-size:13px;color:var(--muted);line-height:1.6}
+.hint b{font-weight:500;color:var(--ink)}
+.parts{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+.part{padding:7px 4px;border:1px solid var(--line);border-radius:6px;background:#fbfbf9;text-align:center;cursor:grab;font-size:14px;user-select:none}
+.part:hover{border-color:var(--accent);color:var(--accent);background:var(--accentbg)}
+.part:active{cursor:grabbing}
+.part canvas{display:block;margin:0 auto 2px}
+.whole{display:block;width:100%;margin-bottom:6px;padding:7px;border:1px dashed var(--accent);border-radius:6px;background:#fff;color:var(--accent);font-size:14px;cursor:pointer}
+.whole:hover{background:var(--accentbg)}
+.group-tag{font-size:14px;color:var(--accent);background:var(--accentbg);border-radius:4px;padding:3px 7px;margin-bottom:5px;display:inline-block}
+.canvas-box{display:flex;flex-direction:column;min-height:0;min-width:0}
+.ops{display:flex;gap:7px;align-items:center;padding:8px 2px 0;flex-wrap:wrap;flex:none}
+.ops button{font:14px system-ui;padding:6px 10px}
+.row-break{flex-basis:100%;height:0}
+.ops .sep{width:1px;height:20px;background:var(--line);margin:0 3px}
+.align-ops{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:9px;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:#fbfbf9;flex:none}
+.align-ops button{font:14px system-ui;padding:5px 9px}
+.align-ops input[type=number]{width:76px;font:14px var(--mono)}
+.align-ops .sep{width:1px;height:20px;background:var(--line);margin:0 2px}
+.canvas-box{position:relative}
+/* 画布容器：鸟瞰图相对它定位，不压到底部的对齐工具栏。 */
+.stage-wrap{position:relative;flex:1 1 0;min-height:140px;display:flex;flex-direction:column}
+#stage{flex:1 1 0;height:0;width:100%;min-height:140px;display:block;border:1px solid var(--line);border-radius:8px;background:#fbfbf9;touch-action:none}
+/* 鸟瞰图：仅在内容超出视口时显示，浮在画布右下角；点/拖跳转视口（看图软件同款）。 */
+#minimap{position:absolute;right:10px;bottom:34px;width:180px;height:70px;border:1px solid var(--accent);border-radius:6px;background:rgba(255,255,255,.92);box-shadow:0 2px 8px rgba(0,0,0,.12);cursor:crosshair;touch-action:none;display:none}
+/* 缩放百分比：浮在画布右下角，纯百分比（三工具统一）。 */
+.zoom-badge{position:absolute;right:10px;bottom:10px;font:12px var(--mono);color:var(--muted);background:rgba(255,255,255,.86);border:1px solid var(--line);border-radius:4px;padding:1px 7px;pointer-events:none;z-index:3}
+.status-row{display:flex;align-items:center;gap:12px;flex:none}
+.status{font-size:14px;color:var(--muted);margin-top:7px;white-space:pre-wrap;min-height:22px;flex:1;min-width:0}
+.view-ctrls{display:flex;align-items:center;gap:9px;flex:none;margin-top:7px}
+.badge{display:inline-block;font:14px var(--mono);padding:2px 7px;border-radius:4px;background:#f1efe8;color:var(--muted)}
+details summary{cursor:pointer;font-size:14px;color:var(--muted);padding:6px 0}
+.panel details{margin:6px 0}
+.panel details summary{font-size:14px;font-weight:500;color:var(--ink);padding:7px 2px;border-bottom:1px solid var(--line)}
+#libKeyboard{margin:0;padding:0}
+#searchResults:not([hidden]){margin-top:2px}
+textarea{font:14px var(--mono);width:100%;min-height:150px;border:1px solid var(--line);border-radius:6px;padding:8px;resize:vertical;background:#fdfdfc;color:var(--ink)}
+.layer-row{display:flex;align-items:center;gap:5px;padding:3px 5px;border-radius:4px;font-size:12px;cursor:pointer}
+.layer-row:hover{background:#f1efe8}
+.layer-row.on{background:var(--accentbg);color:var(--accent)}
+.layer-row.dragover{outline:1px dashed var(--accent);outline-offset:-1px}
+.layer-row .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.err{color:var(--danger)}
+.ok{color:var(--ok)}
+</style>
+</head>
+<body>
+<header>
+  <h1>虚拟键鼠布局器</h1>
+  <span class="sp"></span>
+  <label class="tag" for="preset">方案</label>
+  <select id="preset" style="width:180px"><option value="__custom" disabled>自定义</option></select>
+  <span class="sep"></span>
+  <button id="btnImport">导入 JSON</button>
+  <button id="btnExport" class="primary">另存为…</button>
+</header>
+<div class="wrap">
+  <div class="panel">
+    <input type="text" id="search" placeholder="搜索零件">
+    <div id="libGroups">
+      <details><summary>鼠标 1</summary><button class="whole" data-whole="mouse_1">＋ 整只鼠标（含移动指示）</button><div class="parts" id="libMouse1"></div></details>
+      <details><summary>鼠标 2</summary><button class="whole" data-whole="mouse_2">＋ 整只鼠标（含移动指示）</button><div class="parts" id="libMouse2"></div></details>
+      <details><summary>鼠标 3</summary><button class="whole" data-whole="mouse_3">＋ 整只鼠标（含移动指示）</button><div class="parts" id="libMouse3"></div></details>
+      <div id="libKeyboard">
+        <details><summary>字母键</summary><div class="parts" id="libLetters"></div></details>
+        <details><summary>符号键</summary><div class="parts" id="libSymbols"></div></details>
+        <details><summary>功能键</summary><div class="parts" id="libFunctions"></div></details>
+        <details><summary>编辑与导航</summary><div class="parts" id="libEditing"></div></details>
+        <details><summary>修饰键</summary><div class="parts" id="libModifiers"></div></details>
+        <details><summary>小键盘</summary><div class="parts" id="libNumpad"></div></details>
+      </div>
+    </div>
+    <div class="parts" id="searchResults" hidden></div>
+  </div>
+
+  <div class="canvas-box">
+    <div class="stage-wrap">
+      <canvas id="stage" tabindex="0"></canvas>
+      <canvas id="minimap" title="鸟瞰图：点/拖跳转视口"></canvas>
+      <span class="zoom-badge" id="zoomBadge">85%</span>
+    </div>
+    <div class="ops align-ops" id="alignOps">
+      <button id="btnUndo" title="Ctrl+Z">↩ 撤销</button>
+      <button id="btnRedo" title="Ctrl+Shift+Z">↪ 重做</button>
+      <span class="sep"></span>
+      <button id="btnDelSel" title="Delete / Backspace">✕ 删除所选</button>
+      <button id="btnClearSel" title="Esc">取消多选</button>
+      <span class="sep"></span>
+      <button id="btnCopyParts" title="Ctrl+C">复制零件</button>
+      <button id="btnPasteParts" title="Ctrl+V">粘贴零件</button>
+      <span class="sep"></span>
+      <button id="btnReset" title="清空画布重新摆放">清空</button>
+      <button id="btnViewReset" title="缩放与平移归位">视图归中</button>
+      <span class="row-break"></span>
+      <button data-align="left" title="所选零件左边缘对齐">⇤ 左</button>
+      <button data-align="right" title="所选零件右边缘对齐">右 ⇥</button>
+      <button data-align="top" title="所选零件顶边缘对齐">⇡ 顶</button>
+      <button data-align="bottom" title="所选零件底边缘对齐">底 ⇣</button>
+      <span class="sep"></span>
+      <button data-align="hdist" title="首尾不动，中间按总跨度均分间隔（≥3 件）">↔ 均分</button>
+      <button data-align="vdist" title="首尾不动，中间按总跨度均分间隔（≥3 件）">↕ 均分</button>
+      <span class="sep"></span>
+      <label class="tag" for="gapVal">间隔</label><input type="number" id="gapVal" step="0.1" min="0" value="0.5" title="固定间隔，单位 u">
+      <button data-gap-align="hfixed" title="从最左侧起，按输入值水平排列（≥2 件）">↔ 固定</button>
+      <button data-gap-align="vfixed" title="从最上方起，按输入值垂直排列（≥2 件）">↕ 固定</button>
+    </div>
+    <div class="status-row">
+      <div class="status" id="status">选一套预设开始，或从左侧拖零件自己摆。</div>
+      <div class="view-ctrls">
+        <label class="tag"><input type="checkbox" id="snap" checked> 吸附</label>
+        <label class="tag"><input type="checkbox" id="showGrid" checked> 网格</label>
+        <label class="tag">缩放</label><input type="range" id="zoom" min="30" max="400" value="85" style="width:96px" title="缩放 30–400%（100% = 整张画布适配视口；画布上滚轮也可缩放，Ctrl+滚轮细调）">
+      </div>
+    </div>
+    <div class="hint" style="font-size:12px">请保存到 <code>.\assets\VirtualKeyboards\layouts</code>（相对 exe 目录）</div>
+    <textarea id="out" spellcheck="false" placeholder="导出的 layout.json" hidden></textarea>
+  </div>
+
+  <div class="panel">
+    <h2>布局</h2>
+    <div class="row"><label>名称</label><input type="text" id="docName" value="我的布局"></div>
+    <div class="row"><label>ID</label><input type="text" id="docId" value="my_layout"></div>
+    <div class="row"><label>画布宽</label><input type="number" id="docW" value="18" step="0.5"></div>
+    <div class="row"><label>画布高</label><input type="number" id="docH" value="9" step="0.5"></div>
+    <h3>选中零件</h3>
+    <div id="props"><div class="hint">在画布上选中一个零件。</div></div>
+    <h3>图层</h3>
+    <div id="layers"></div>
+  </div>
+</div>
+<input type="file" id="fileIn" accept=".json,application/json" hidden>
+<script>
+"use strict";
+// ── 零件库：程序化几何（widget.rs 已验证形状），不是手画造型 ──────────────
+function normalize(pts){const xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]);const x0=Math.min(...xs),y0=Math.min(...ys),x1=Math.max(...xs),y1=Math.max(...ys);const w=(x1-x0)||1,h=(y1-y0)||1;return pts.map(p=>[(p[0]-x0)/w,(p[1]-y0)/h]);}
+function catmullClosed(ctrl,seg){const n=ctrl.length,out=[];for(let i=0;i<n;i++){const p0=ctrl[(i-1+n)%n],p1=ctrl[i],p2=ctrl[(i+1)%n],p3=ctrl[(i+2)%n];for(let j=0;j<seg;j++){const t=j/seg,t2=t*t,t3=t2*t;out.push([0.5*((2*p1[0])+(-p0[0]+p2[0])*t+(2*p0[0]-5*p1[0]+4*p2[0]-p3[0])*t2+(-p0[0]+3*p1[0]-3*p2[0]+p3[0])*t3),0.5*((2*p1[1])+(-p0[1]+p2[1])*t+(2*p0[1]-5*p1[1]+4*p2[1]-p3[1])*t2+(-p0[1]+3*p1[1]-3*p2[1]+p3[1])*t3)]);}}return out;}
+function chamfer(pts,cut,seg){const out=[],n=pts.length;for(let i=0;i<n;i++){const pv=pts[(i-1+n)%n],c=pts[i],nx=pts[(i+1)%n];const a=[c[0]+(pv[0]-c[0])*cut,c[1]+(pv[1]-c[1])*cut],b=[c[0]+(nx[0]-c[0])*cut,c[1]+(nx[1]-c[1])*cut];for(let j=0;j<=seg;j++){const t=j/seg,u=1-t;out.push([u*u*a[0]+2*u*t*c[0]+t*t*b[0],u*u*a[1]+2*u*t*c[1]+t*t*b[1]]);}}return out;}
+function shellPoly(taper){const bw=0.30-0.10*taper;const c=[[0.10,0.06],[0.35,-0.01],[0.65,-0.01],[0.90,0.06],[1.00,0.22],[0.99,0.42],[0.92,0.62],[0.5+bw+0.05,0.82],[0.5+bw,0.94],[0.5+bw-0.06,1.00],[0.50,1.02],[0.5-bw+0.06,1.00],[0.5-bw,0.94],[0.5-bw-0.05,0.82],[0.18,0.68],[0.18,0.24],[0.14,0.13]];return normalize(catmullClosed(c,3));}
+function btnPoly(left,round){const r=Math.max(0.05,Math.min(0.45,round)),k=(r-0.22)/0.22;let c=[[0.88,0.04],[0.62,-0.02],[0.34-0.06*k,0.02],[0.14-0.05*k,0.12+0.05*k],[0.02,0.32+0.05*k],[0.00,0.62],[0.06,0.92],[0.20,1.00],[0.86,1.00],[0.94,0.86],[0.96,0.45],[0.90,0.15]];let p=catmullClosed(c,6);if(!left)p=p.slice().reverse().map(v=>[1-v[0],v[1]]);return normalize(p);}
+function wheelHalf(top){const out=[],seg=10;for(let i=0;i<=seg;i++){const a=top?Math.PI-Math.PI*i/seg:-Math.PI*i/seg;out.push([0.5+0.5*Math.cos(a),0.5-0.5*Math.sin(a)]);}return out;}
+function roundedPoly(cut,seg){return normalize(chamfer([[0,0],[1,0],[1,1],[0,1]],cut,seg));}
+// 键盘键 = 纯矩形（每次调用新数组，防 PARTS 原型被共享改动）：圆角由运行时风格
+// 「整体 · 圆角」给，布局只描述矩形；导出时标准矩形省略 poly（与官方 ansi_104 一致）。
+function rectPoly(){return [[0,0],[1,0],[1,1],[0,1]];}
+function circlePoly(n){return Array.from({length:n},(_,i)=>[+(0.5+0.5*Math.cos(i*2*Math.PI/n)).toFixed(5),+(0.5+0.5*Math.sin(i*2*Math.PI/n)).toFixed(5)]);}
+
+// 零件定义：几何 + 默认 code/role
+// __PRESETS_BEGIN__
+const PRESETS={"ansi_104":{"label":"ANSI 104","doc":{"schema":1,"kind":"layout","id":"ansi_104","name":"ANSI 104","rows":[{"keys":[{"code":"Esc","text":"Esc","role":"key.function.escape"},{"code":"F1","text":"F1","pad":1.0,"role":"key.function.fkey"},{"code":"F2","text":"F2","role":"key.function.fkey"},{"code":"F3","text":"F3","role":"key.function.fkey"},{"code":"F4","text":"F4","role":"key.function.fkey"},{"code":"F5","text":"F5","pad":0.5,"role":"key.function.fkey"},{"code":"F6","text":"F6","role":"key.function.fkey"},{"code":"F7","text":"F7","role":"key.function.fkey"},{"code":"F8","text":"F8","role":"key.function.fkey"},{"code":"F9","text":"F9","pad":0.5,"role":"key.function.fkey"},{"code":"F10","text":"F10","role":"key.function.fkey"},{"code":"F11","text":"F11","role":"key.function.fkey"},{"code":"F12","text":"F12","role":"key.function.fkey"},{"code":"PrtSc","text":"Prt","pad":0.5,"role":"key.function.system"},{"code":"ScrollLock","text":"Scr","role":"key.function.system"},{"code":"Pause","text":"Pau","role":"key.function.system"}]},{"keys":[{"code":"`","text":"`","shift_text":"~","role":"key.input.punctuation"},{"code":"1","text":"1","shift_text":"!","role":"key.input.digit"},{"code":"2","text":"2","shift_text":"@","role":"key.input.digit"},{"code":"3","text":"3","shift_text":"#","role":"key.input.digit"},{"code":"4","text":"4","shift_text":"$","role":"key.input.digit"},{"code":"5","text":"5","shift_text":"%","role":"key.input.digit"},{"code":"6","text":"6","shift_text":"^","role":"key.input.digit"},{"code":"7","text":"7","shift_text":"&","role":"key.input.digit"},{"code":"8","text":"8","shift_text":"*","role":"key.input.digit"},{"code":"9","text":"9","shift_text":"(","role":"key.input.digit"},{"code":"0","text":"0","shift_text":")","role":"key.input.digit"},{"code":"-","text":"-","shift_text":"_","role":"key.input.punctuation"},{"code":"=","text":"=","shift_text":"+","role":"key.input.punctuation"},{"code":"Backspace","text":"Backspace","w":2.0,"role":"key.function.whitespace"},{"code":"Insert","text":"Ins","pad":0.5,"role":"key.function.navigation"},{"code":"Home","text":"Home","role":"key.function.navigation"},{"code":"PageUp","text":"PgUp","role":"key.function.navigation"},{"code":"NumLock","text":"Num","pad":0.5,"role":"key.function.modifier"},{"code":"NumDiv","text":"/","role":"key.input.numpad"},{"code":"NumMul","text":"*","role":"key.input.numpad"},{"code":"NumSub","text":"-","role":"key.input.numpad"}]},{"keys":[{"code":"Tab","text":"Tab","w":1.5,"role":"key.function.whitespace"},{"code":"q","text":"q","shift_text":"Q","caps":true,"role":"key.input.alpha"},{"code":"w","text":"w","shift_text":"W","caps":true,"role":"key.input.alpha"},{"code":"e","text":"e","shift_text":"E","caps":true,"role":"key.input.alpha"},{"code":"r","text":"r","shift_text":"R","caps":true,"role":"key.input.alpha"},{"code":"t","text":"t","shift_text":"T","caps":true,"role":"key.input.alpha"},{"code":"y","text":"y","shift_text":"Y","caps":true,"role":"key.input.alpha"},{"code":"u","text":"u","shift_text":"U","caps":true,"role":"key.input.alpha"},{"code":"i","text":"i","shift_text":"I","caps":true,"role":"key.input.alpha"},{"code":"o","text":"o","shift_text":"O","caps":true,"role":"key.input.alpha"},{"code":"p","text":"p","shift_text":"P","caps":true,"role":"key.input.alpha"},{"code":"[","text":"[","shift_text":"{","role":"key.input.punctuation"},{"code":"]","text":"]","shift_text":"}","role":"key.input.punctuation"},{"code":"\\","text":"\\","shift_text":"|","w":1.5,"role":"key.input.punctuation"},{"code":"Delete","text":"Del","pad":0.5,"role":"key.function.navigation"},{"code":"End","text":"End","role":"key.function.navigation"},{"code":"PageDown","text":"PgDn","role":"key.function.navigation"},{"code":"Num7","text":"7","pad":0.5,"role":"key.input.numpad"},{"code":"Num8","text":"8","role":"key.input.numpad"},{"code":"Num9","text":"9","role":"key.input.numpad"},{"code":"NumAdd","text":"+","h":2.0,"role":"key.input.numpad"}]},{"keys":[{"code":"CapsLock","text":"Caps","w":1.75,"role":"key.function.modifier"},{"code":"a","text":"a","shift_text":"A","caps":true,"role":"key.input.alpha"},{"code":"s","text":"s","shift_text":"S","caps":true,"role":"key.input.alpha"},{"code":"d","text":"d","shift_text":"D","caps":true,"role":"key.input.alpha"},{"code":"f","text":"f","shift_text":"F","caps":true,"role":"key.input.alpha"},{"code":"g","text":"g","shift_text":"G","caps":true,"role":"key.input.alpha"},{"code":"h","text":"h","shift_text":"H","caps":true,"role":"key.input.alpha"},{"code":"j","text":"j","shift_text":"J","caps":true,"role":"key.input.alpha"},{"code":"k","text":"k","shift_text":"K","caps":true,"role":"key.input.alpha"},{"code":"l","text":"l","shift_text":"L","caps":true,"role":"key.input.alpha"},{"code":";","text":";","shift_text":":","role":"key.input.punctuation"},{"code":"'","text":"'","shift_text":"\"","role":"key.input.punctuation"},{"code":"Enter","text":"Enter","w":2.25,"role":"key.function.whitespace"},{"code":"Num4","text":"4","pad":4.0,"role":"key.input.numpad"},{"code":"Num5","text":"5","role":"key.input.numpad"},{"code":"Num6","text":"6","role":"key.input.numpad"}]},{"keys":[{"code":"LShift","text":"Shift","w":2.25,"role":"key.function.modifier"},{"code":"z","text":"z","shift_text":"Z","caps":true,"role":"key.input.alpha"},{"code":"x","text":"x","shift_text":"X","caps":true,"role":"key.input.alpha"},{"code":"c","text":"c","shift_text":"C","caps":true,"role":"key.input.alpha"},{"code":"v","text":"v","shift_text":"V","caps":true,"role":"key.input.alpha"},{"code":"b","text":"b","shift_text":"B","caps":true,"role":"key.input.alpha"},{"code":"n","text":"n","shift_text":"N","caps":true,"role":"key.input.alpha"},{"code":"m","text":"m","shift_text":"M","caps":true,"role":"key.input.alpha"},{"code":",","text":",","shift_text":"<","role":"key.input.punctuation"},{"code":".","text":".","shift_text":">","role":"key.input.punctuation"},{"code":"/","text":"/","shift_text":"?","role":"key.input.punctuation"},{"code":"RShift","text":"Shift","w":2.75,"role":"key.function.modifier"},{"code":"Up","text":"↑","pad":1.5,"role":"key.function.navigation"},{"code":"Num1","text":"1","pad":1.5,"role":"key.input.numpad"},{"code":"Num2","text":"2","role":"key.input.numpad"},{"code":"Num3","text":"3","role":"key.input.numpad"},{"code":"NumEnter","text":"Enter","h":2.0,"role":"key.function.whitespace"}]},{"keys":[{"code":"LCtrl","text":"Ctrl","w":1.25,"role":"key.function.modifier"},{"code":"LWin","text":"Win","w":1.25,"role":"key.function.modifier"},{"code":"LAlt","text":"Alt","w":1.25,"role":"key.function.modifier"},{"code":"Space","text":"","w":6.25,"role":"key.function.whitespace"},{"code":"RAlt","text":"Alt","w":1.25,"role":"key.function.modifier"},{"code":"RWin","text":"Win","w":1.25,"role":"key.function.modifier"},{"code":"Menu","text":"Menu","w":1.25,"role":"key.function.modifier"},{"code":"RCtrl","text":"Ctrl","w":1.25,"role":"key.function.modifier"},{"code":"Left","text":"←","pad":0.5,"role":"key.function.navigation"},{"code":"Down","text":"↓","role":"key.function.navigation"},{"code":"Right","text":"→","role":"key.function.navigation"},{"code":"Num0","text":"0","w":2.0,"pad":0.5,"role":"key.input.numpad"},{"code":"NumDot","text":".","role":"key.input.numpad"}]}]}},"ansi_60":{"label":"ANSI 60","doc":{"schema":1,"kind":"layout","id":"ansi_60","name":"ANSI 60","rows":[{"keys":[{"code":"`","text":"`","shift_text":"~","role":"key.input.punctuation"},{"code":"1","text":"1","shift_text":"!","role":"key.input.digit"},{"code":"2","text":"2","shift_text":"@","role":"key.input.digit"},{"code":"3","text":"3","shift_text":"#","role":"key.input.digit"},{"code":"4","text":"4","shift_text":"$","role":"key.input.digit"},{"code":"5","text":"5","shift_text":"%","role":"key.input.digit"},{"code":"6","text":"6","shift_text":"^","role":"key.input.digit"},{"code":"7","text":"7","shift_text":"&","role":"key.input.digit"},{"code":"8","text":"8","shift_text":"*","role":"key.input.digit"},{"code":"9","text":"9","shift_text":"(","role":"key.input.digit"},{"code":"0","text":"0","shift_text":")","role":"key.input.digit"},{"code":"-","text":"-","shift_text":"_","role":"key.input.punctuation"},{"code":"=","text":"=","shift_text":"+","role":"key.input.punctuation"},{"code":"Backspace","text":"Backspace","w":2.0,"role":"key.function.whitespace"}]},{"keys":[{"code":"Tab","text":"Tab","w":1.5,"role":"key.function.whitespace"},{"code":"q","text":"q","shift_text":"Q","caps":true,"role":"key.input.alpha"},{"code":"w","text":"w","shift_text":"W","caps":true,"role":"key.input.alpha"},{"code":"e","text":"e","shift_text":"E","caps":true,"role":"key.input.alpha"},{"code":"r","text":"r","shift_text":"R","caps":true,"role":"key.input.alpha"},{"code":"t","text":"t","shift_text":"T","caps":true,"role":"key.input.alpha"},{"code":"y","text":"y","shift_text":"Y","caps":true,"role":"key.input.alpha"},{"code":"u","text":"u","shift_text":"U","caps":true,"role":"key.input.alpha"},{"code":"i","text":"i","shift_text":"I","caps":true,"role":"key.input.alpha"},{"code":"o","text":"o","shift_text":"O","caps":true,"role":"key.input.alpha"},{"code":"p","text":"p","shift_text":"P","caps":true,"role":"key.input.alpha"},{"code":"[","text":"[","shift_text":"{","role":"key.input.punctuation"},{"code":"]","text":"]","shift_text":"}","role":"key.input.punctuation"},{"code":"\\","text":"\\","shift_text":"|","w":1.5,"role":"key.input.punctuation"}]},{"keys":[{"code":"CapsLock","text":"Caps","w":1.75,"role":"key.function.modifier"},{"code":"a","text":"a","shift_text":"A","caps":true,"role":"key.input.alpha"},{"code":"s","text":"s","shift_text":"S","caps":true,"role":"key.input.alpha"},{"code":"d","text":"d","shift_text":"D","caps":true,"role":"key.input.alpha"},{"code":"f","text":"f","shift_text":"F","caps":true,"role":"key.input.alpha"},{"code":"g","text":"g","shift_text":"G","caps":true,"role":"key.input.alpha"},{"code":"h","text":"h","shift_text":"H","caps":true,"role":"key.input.alpha"},{"code":"j","text":"j","shift_text":"J","caps":true,"role":"key.input.alpha"},{"code":"k","text":"k","shift_text":"K","caps":true,"role":"key.input.alpha"},{"code":"l","text":"l","shift_text":"L","caps":true,"role":"key.input.alpha"},{"code":";","text":";","shift_text":":","role":"key.input.punctuation"},{"code":"'","text":"'","shift_text":"\"","role":"key.input.punctuation"},{"code":"Enter","text":"Enter","w":2.25,"role":"key.function.whitespace"}]},{"keys":[{"code":"LShift","text":"Shift","w":2.25,"role":"key.function.modifier"},{"code":"z","text":"z","shift_text":"Z","caps":true,"role":"key.input.alpha"},{"code":"x","text":"x","shift_text":"X","caps":true,"role":"key.input.alpha"},{"code":"c","text":"c","shift_text":"C","caps":true,"role":"key.input.alpha"},{"code":"v","text":"v","shift_text":"V","caps":true,"role":"key.input.alpha"},{"code":"b","text":"b","shift_text":"B","caps":true,"role":"key.input.alpha"},{"code":"n","text":"n","shift_text":"N","caps":true,"role":"key.input.alpha"},{"code":"m","text":"m","shift_text":"M","caps":true,"role":"key.input.alpha"},{"code":",","text":",","shift_text":"<","role":"key.input.punctuation"},{"code":".","text":".","shift_text":">","role":"key.input.punctuation"},{"code":"/","text":"/","shift_text":"?","role":"key.input.punctuation"},{"code":"RShift","text":"Shift","w":2.75,"role":"key.function.modifier"}]},{"keys":[{"code":"LCtrl","text":"Ctrl","w":1.25,"role":"key.function.modifier"},{"code":"LWin","text":"Win","w":1.25,"role":"key.function.modifier"},{"code":"LAlt","text":"Alt","w":1.25,"role":"key.function.modifier"},{"code":"Space","text":"","w":6.25,"role":"key.function.whitespace"},{"code":"RAlt","text":"Alt","w":1.25,"role":"key.function.modifier"},{"code":"RWin","text":"Win","w":1.25,"role":"key.function.modifier"},{"code":"Menu","text":"Menu","w":1.25,"role":"key.function.modifier"},{"code":"RCtrl","text":"Ctrl","w":1.25,"role":"key.function.modifier"}]}]}},"game":{"label":"游戏","doc":{"schema":1,"kind":"layout","id":"game","name":"游戏","rows":[{"keys":[{"code":"MouseLeft","role":"mouse.button.left","at":[6.5,0],"w":1.0089,"h":1.0493,"pad":0,"path":{"start":[1,0],"segments":[["L",1,0.70458],["L",0.96624,0.71126],["Q",0.95546,0.71431,0.95024,0.71601],["Q",0.93989,0.71953,0.9349,0.72147],["Q",0.92502,0.72544,0.92026,0.72759],["Q",0.91089,0.732,0.9064,0.73436],["Q",0.89755,0.73918,0.89334,0.74173],["Q",0.88507,0.74694,0.88115,0.74968],["Q",0.87348,0.75525,0.86988,0.75816],["Q",0.86285,0.76407,0.85958,0.76715],["Q",0.85321,0.77339,0.8503,0.77662],["Q",0.84464,0.78315,0.84208,0.78653],["Q",0.83716,0.79334,0.83499,0.79684],["Q",0.83085,0.80391,0.82908,0.80754],["Q",0.82574,0.81484,0.82439,0.81857],["Q",0.82189,0.82609,0.82097,0.82992],["Q",0.81935,0.83763,0.81888,0.84154],["Q",0.81818,0.84942,0.81818,0.85341],["L",0.81818,1],["L",0,1],["Q",0.00163,0.93545,0.00482,0.90379],["Q",0.01275,0.84088,0.01898,0.81015],["Q",0.03292,0.74917,0.04204,0.7195],["Q",0.0617,0.66073,0.07357,0.63226],["Q",0.09864,0.57597,0.11312,0.54884],["Q",0.14332,0.4953,0.16025,0.46966],["Q",0.1953,0.41916,0.21453,0.39513],["Q",0.25412,0.34794,0.27552,0.32567],["Q",0.31936,0.28206,0.34278,0.2617],["Q",0.39058,0.22195,0.41586,0.20362],["Q",0.46733,0.16801,0.49434,0.15186],["Q",0.54918,0.12067,0.57776,0.10682],["Q",0.63568,0.08032,0.6657,0.06893],["Q",0.7264,0.04741,0.7577,0.0386],["Q",0.82091,0.02232,0.85334,0.01625],["Q",0.91875,0.00549,0.95217,0.00228],["L",1,0],["Z"]],"steps":12}},{"code":"MouseRight","role":"mouse.button.right","at":[7.6314,0],"w":1.0113,"h":1.0493,"pad":0,"path":{"start":[0,0],"segments":[["L",0.04783,0.00228],["Q",0.11423,0.01017,0.14666,0.01625],["Q",0.211,0.0298,0.2423,0.0386],["Q",0.30429,0.05754,0.3343,0.06893],["Q",0.39365,0.09298,0.42224,0.10682],["Q",0.47865,0.1357,0.50566,0.15186],["Q",0.55885,0.18529,0.58413,0.20362],["Q",0.6338,0.24133,0.65722,0.2617],["Q",0.70308,0.30341,0.72448,0.32567],["Q",0.76623,0.37111,0.78546,0.39513],["Q",0.82282,0.44402,0.83975,0.46966],["Q",0.87241,0.52172,0.88688,0.54884],["Q",0.91456,0.60379,0.92643,0.63226],["Q",0.94884,0.68983,0.95796,0.7195],["Q",0.97479,0.77941,0.98102,0.81015],["Q",0.992,0.87212,0.99518,0.90379],["Q",1,0.96755,1,1],["L",0.18182,1],["L",0.18182,0.85341],["Q",0.18158,0.84546,0.18111,0.84154],["Q",0.17994,0.83375,0.17903,0.82992],["Q",0.17696,0.82231,0.17561,0.81857],["Q",0.17269,0.81116,0.17092,0.80754],["Q",0.16717,0.80035,0.165,0.79684],["Q",0.16047,0.7899,0.15791,0.78653],["Q",0.15262,0.77985,0.1497,0.77662],["Q",0.14368,0.77023,0.14042,0.76715],["Q",0.13371,0.76108,0.13011,0.75816],["Q",0.12275,0.75242,0.11884,0.74968],["Q",0.11086,0.74429,0.10665,0.74173],["Q",0.09809,0.73672,0.0936,0.73436],["Q",0.08448,0.72974,0.07973,0.72759],["Q",0.0701,0.7234,0.0651,0.72147],["Q",0.05498,0.71771,0.04976,0.71601],["Q",0.03919,0.71272,0.03375,0.71126],["L",0,0.70458],["L",0,0],["Z"]],"steps":12}}]},{"keys":[{"code":"Tab","text":"Tab","role":"key.function.whitespace","at":[0,0],"w":1.5,"h":1,"pad":0},{"code":"q","text":"q","role":"key.input.alpha","at":[1.5,0],"w":1,"h":1,"pad":0,"shift_text":"Q","caps":true},{"code":"w","text":"w","role":"key.input.alpha","at":[2.5,0],"w":1,"h":1,"pad":0,"shift_text":"W","caps":true},{"code":"e","text":"e","role":"key.input.alpha","at":[3.5,0],"w":1,"h":1,"pad":0,"shift_text":"E","caps":true},{"code":"r","text":"r","role":"key.input.alpha","at":[4.5,0],"w":1,"h":1,"pad":0,"shift_text":"R","caps":true},{"code":"WheelUp","role":"mouse.wheel.up","at":[7.4475,0.8528],"w":0.2452,"h":0.3005,"pad":0,"path":{"start":[0.5,0],"segments":[["Q",0.53431,0.00067,0.55112,0.00199],["Q",0.5845,0.00525,0.60077,0.00782],["Q",0.63303,0.01355,0.64869,0.01729],["Q",0.67967,0.02536,0.69463,0.03023],["Q",0.72417,0.04051,0.73833,0.04643],["Q",0.76626,0.05878,0.77956,0.06569],["Q",0.8057,0.08,0.81805,0.08784],["Q",0.84225,0.10396,0.85356,0.11266],["Q",0.87564,0.13048,0.88583,0.13998],["Q",0.90563,0.15936,0.91461,0.16959],["Q",0.93196,0.1904,0.93966,0.2013],["Q",0.95438,0.22342,0.96071,0.23492],["Q",0.97265,0.25821,0.97752,0.27025],["Q",0.98651,0.29459,0.98984,0.30711],["Q",0.99571,0.33237,0.99742,0.3453],["Q",1,0.37134,1,0.38462],["L",1,1],["L",0,1],["L",0,0.38462],["Q",0.00087,0.35822,0.00258,0.3453],["Q",0.00683,0.31963,0.01016,0.30711],["Q",0.01761,0.2823,0.02248,0.27025],["Q",0.03297,0.24642,0.03929,0.23492],["Q",0.05265,0.2122,0.06034,0.2013],["Q",0.0764,0.17982,0.08539,0.16959],["Q",0.10398,0.14948,0.11417,0.13998],["Q",0.13513,0.12136,0.14644,0.11266],["Q",0.1696,0.09568,0.18195,0.08784],["Q",0.20714,0.07261,0.22044,0.06569],["Q",0.2475,0.05235,0.26167,0.04643],["Q",0.29042,0.0351,0.30537,0.03023],["Q",0.33565,0.02104,0.35131,0.01729],["Q",0.38295,0.01038,0.39923,0.00782],["Q",0.43207,0.0033,0.44888,0.00199],["Q",0.48274,0,0.5,0],["Z"]],"steps":12,"normalize":false}}]},{"keys":[{"code":"a","text":"a","role":"key.input.alpha","at":[1.5,1],"w":1,"h":1,"pad":0,"shift_text":"A","caps":true},{"code":"s","text":"s","role":"key.input.alpha","at":[2.5,1],"w":1,"h":1,"pad":0,"shift_text":"S","caps":true},{"code":"d","text":"d","role":"key.input.alpha","at":[3.5,1],"w":1,"h":1,"pad":0,"shift_text":"D","caps":true},{"code":"f","text":"f","role":"key.input.alpha","at":[4.5,1],"w":1,"h":1,"pad":0,"shift_text":"F","caps":true},{"code":"WheelDown","role":"mouse.wheel.down","at":[7.4475,1.1533],"w":0.2452,"h":0.3005,"pad":0,"path":{"start":[0,0],"segments":[["L",1,0],["L",1,0.61538],["Q",0.99913,0.64178,0.99742,0.6547],["Q",0.99317,0.68037,0.98984,0.69289],["Q",0.98239,0.7177,0.97752,0.72975],["Q",0.96703,0.75358,0.96071,0.76508],["Q",0.94735,0.7878,0.93966,0.7987],["Q",0.9236,0.82018,0.91461,0.83041],["Q",0.89602,0.85052,0.88583,0.86002],["Q",0.86487,0.87864,0.85356,0.88734],["Q",0.8304,0.90432,0.81805,0.91216],["Q",0.79286,0.92739,0.77956,0.93431],["Q",0.7525,0.94765,0.73833,0.95357],["Q",0.70958,0.9649,0.69463,0.96977],["Q",0.66435,0.97896,0.64869,0.98271],["Q",0.61705,0.98962,0.60077,0.99218],["Q",0.56793,0.9967,0.55112,0.99801],["Q",0.51726,1,0.5,1],["Q",0.46569,0.99933,0.44888,0.99801],["Q",0.4155,0.99475,0.39923,0.99218],["Q",0.36697,0.98645,0.35131,0.98271],["Q",0.32033,0.97464,0.30537,0.96977],["Q",0.27583,0.95949,0.26167,0.95357],["Q",0.23374,0.94122,0.22044,0.93431],["Q",0.1943,0.92,0.18195,0.91216],["Q",0.15775,0.89604,0.14644,0.88734],["Q",0.12436,0.86952,0.11417,0.86002],["Q",0.09437,0.84064,0.08539,0.83041],["Q",0.06804,0.8096,0.06034,0.7987],["Q",0.04562,0.77658,0.03929,0.76508],["Q",0.02735,0.74179,0.02248,0.72975],["Q",0.01349,0.70541,0.01016,0.69289],["Q",0.00429,0.66763,0.00258,0.6547],["Q",0,0.62866,0,0.61538],["Z"]],"steps":12,"normalize":false}},{"code":"MouseX2","role":"mouse.button.forward","at":[6.6508,1.4098],"w":0.2145,"h":0.2981,"pad":0,"path":{"start":[0,0.27806],"segments":[["Q",0.00069,0.25898,0.00204,0.24963],["Q",0.00538,0.23107,0.00801,0.22202],["Q",0.01388,0.20408,0.01772,0.19538],["Q",0.02599,0.17815,0.03098,0.16983],["Q",0.04151,0.1534,0.04758,0.14552],["Q",0.06024,0.12999,0.06732,0.1226],["Q",0.08198,0.10806,0.09001,0.10119],["Q",0.10654,0.08773,0.11545,0.08144],["Q",0.13371,0.06916,0.14345,0.0635],["Q",0.16331,0.05249,0.17379,0.04749],["Q",0.19512,0.03784,0.20629,0.03356],["Q",0.22896,0.02537,0.24075,0.02185],["Q",0.26462,0.01521,0.27696,0.0125],["Q",0.30191,0.0075,0.31474,0.00565],["Q",0.34062,0.00238,0.35387,0.00144],["Q",0.38057,0,0.39418,0],["L",0.60582,0],["Q",0.63287,0.00049,0.64613,0.00144],["Q",0.67243,0.0038,0.68526,0.00565],["Q",0.7107,0.00979,0.72304,0.0125],["Q",0.74746,0.01833,0.75925,0.02185],["Q",0.78254,0.02928,0.79371,0.03356],["Q",0.81572,0.04249,0.82621,0.04749],["Q",0.84682,0.05783,0.85655,0.0635],["Q",0.87563,0.07515,0.88455,0.08144],["Q",0.90195,0.09432,0.90999,0.10119],["Q",0.9256,0.1152,0.93268,0.1226],["Q",0.94636,0.13764,0.95242,0.14552],["Q",0.96404,0.16151,0.96902,0.16983],["Q",0.97844,0.18667,0.98228,0.19538],["Q",0.98937,0.21297,0.99199,0.22202],["Q",0.99662,0.24028,0.99796,0.24963],["Q",1,0.26846,1,0.27806],["L",1,0.72194],["Q",0.99931,0.74102,0.99796,0.75037],["Q",0.99462,0.76893,0.99199,0.77798],["Q",0.98612,0.79592,0.98228,0.80462],["Q",0.97401,0.82185,0.96902,0.83017],["Q",0.95849,0.8466,0.95242,0.85448],["Q",0.93976,0.87001,0.93268,0.8774],["Q",0.91802,0.89194,0.90999,0.89881],["Q",0.89346,0.91227,0.88455,0.91856],["Q",0.86629,0.93084,0.85655,0.9365],["Q",0.83669,0.94751,0.82621,0.95251],["Q",0.80488,0.96216,0.79371,0.96644],["Q",0.77104,0.97463,0.75925,0.97815],["Q",0.73538,0.98479,0.72304,0.9875],["Q",0.69809,0.9925,0.68526,0.99435],["Q",0.65938,0.99762,0.64613,0.99856],["Q",0.61943,1,0.60582,1],["L",0.39418,1],["Q",0.36713,0.99951,0.35387,0.99856],["Q",0.32757,0.9962,0.31474,0.99435],["Q",0.2893,0.99021,0.27696,0.9875],["Q",0.25254,0.98167,0.24075,0.97815],["Q",0.21746,0.97072,0.20629,0.96644],["Q",0.18428,0.95751,0.17379,0.95251],["Q",0.15318,0.94217,0.14345,0.9365],["Q",0.12437,0.92485,0.11545,0.91856],["Q",0.09805,0.90568,0.09001,0.89881],["Q",0.0744,0.8848,0.06732,0.8774],["Q",0.05364,0.86236,0.04758,0.85448],["Q",0.03596,0.83849,0.03098,0.83017],["Q",0.02156,0.81333,0.01772,0.80462],["Q",0.01063,0.78703,0.00801,0.77798],["Q",0.00338,0.75972,0.00204,0.75037],["Q",0,0.73154,0,0.72194],["Z"]],"steps":12}}]},{"keys":[{"code":"LShift","text":"Shift","role":"key.function.modifier","at":[0,1],"w":1.5,"h":1,"pad":0},{"code":"MouseX1","role":"mouse.button.back","at":[6.6508,1.8581],"w":0.2145,"h":0.3005,"pad":0,"path":{"start":[0,0.27592],"segments":[["Q",0.00069,0.25699,0.00204,0.24771],["Q",0.00538,0.2293,0.00801,0.22032],["Q",0.01388,0.20251,0.01772,0.19387],["Q",0.02599,0.17678,0.03098,0.16852],["Q",0.04151,0.15222,0.04758,0.1444],["Q",0.06024,0.12899,0.06732,0.12165],["Q",0.08198,0.10723,0.09001,0.10041],["Q",0.10654,0.08706,0.11545,0.08082],["Q",0.13371,0.06863,0.14345,0.06301],["Q",0.16331,0.05208,0.17379,0.04712],["Q",0.19512,0.03755,0.20629,0.0333],["Q",0.22896,0.02517,0.24075,0.02168],["Q",0.26462,0.01509,0.27696,0.01241],["Q",0.30191,0.00744,0.31474,0.00561],["Q",0.34062,0.00237,0.35387,0.00142],["Q",0.38057,0,0.39418,0],["L",0.60582,0],["Q",0.63287,0.00048,0.64613,0.00142],["Q",0.67243,0.00377,0.68526,0.00561],["Q",0.7107,0.00972,0.72304,0.01241],["Q",0.74746,0.01819,0.75925,0.02168],["Q",0.78254,0.02906,0.79371,0.0333],["Q",0.81572,0.04217,0.82621,0.04712],["Q",0.84682,0.05739,0.85655,0.06301],["Q",0.87563,0.07458,0.88455,0.08082],["Q",0.90195,0.0936,0.90999,0.10041],["Q",0.9256,0.11431,0.93268,0.12165],["Q",0.94636,0.13658,0.95242,0.1444],["Q",0.96404,0.16027,0.96902,0.16852],["Q",0.97844,0.18523,0.98228,0.19387],["Q",0.98937,0.21134,0.99199,0.22032],["Q",0.99662,0.23844,0.99796,0.24771],["Q",1,0.2664,1,0.27592],["L",1,0.72408],["Q",0.99931,0.74301,0.99796,0.75229],["Q",0.99462,0.7707,0.99199,0.77968],["Q",0.98612,0.79749,0.98228,0.80613],["Q",0.97401,0.82322,0.96902,0.83148],["Q",0.95849,0.84778,0.95242,0.8556],["Q",0.93976,0.87101,0.93268,0.87835],["Q",0.91802,0.89277,0.90999,0.89959],["Q",0.89346,0.91294,0.88455,0.91918],["Q",0.86629,0.93137,0.85655,0.93699],["Q",0.83669,0.94792,0.82621,0.95288],["Q",0.80488,0.96245,0.79371,0.9667],["Q",0.77104,0.97483,0.75925,0.97832],["Q",0.73538,0.98491,0.72304,0.98759],["Q",0.69809,0.99256,0.68526,0.99439],["Q",0.65938,0.99763,0.64613,0.99858],["Q",0.61943,1,0.60582,1],["L",0.39418,1],["Q",0.36713,0.99952,0.35387,0.99858],["Q",0.32757,0.99623,0.31474,0.99439],["Q",0.2893,0.99028,0.27696,0.98759],["Q",0.25254,0.98181,0.24075,0.97832],["Q",0.21746,0.97094,0.20629,0.9667],["Q",0.18428,0.95783,0.17379,0.95288],["Q",0.15318,0.94261,0.14345,0.93699],["Q",0.12437,0.92542,0.11545,0.91918],["Q",0.09805,0.9064,0.09001,0.89959],["Q",0.0744,0.88569,0.06732,0.87835],["Q",0.05364,0.86342,0.04758,0.8556],["Q",0.03596,0.83973,0.03098,0.83148],["Q",0.02156,0.81477,0.01772,0.80613],["Q",0.01063,0.78866,0.00801,0.77968],["Q",0.00338,0.76156,0.00204,0.75229],["Q",0,0.7336,0,0.72408],["Z"]],"steps":12}},{"code":"Space","text":"","role":"key.function.whitespace","at":[1.5,2],"w":4,"h":1,"pad":0}]},{"keys":[{"code":"LCtrl","text":"Ctrl","role":"key.function.modifier","at":[0,2],"w":1.5,"h":1,"pad":0}]}],"backdrop":{"x":6.5,"y":1.2596,"w":2.1429,"h":1.7404,"radius":0,"role":"mouse.body","path":{"start":[0,0],"segments":[["L",0.38571,0],["L",0.38571,0.08819],["Q",0.38591,0.09457,0.3863,0.09769],["Q",0.38727,0.10388,0.38803,0.1069],["Q",0.38973,0.11289,0.39085,0.1158],["Q",0.39324,0.12156,0.39469,0.12433],["Q",0.39774,0.12982,0.3995,0.13245],["Q",0.40317,0.13763,0.40523,0.1401],["Q",0.40948,0.14496,0.41181,0.14725],["Q",0.4166,0.15174,0.41918,0.15384],["Q",0.42448,0.15794,0.4273,0.15984],["Q",0.43306,0.16351,0.4361,0.16518],["Q",0.44228,0.1684,0.44552,0.16983],["Q",0.45209,0.17257,0.45551,0.17374],["Q",0.46243,0.17596,0.46601,0.17686],["Q",0.47325,0.17853,0.47697,0.17915],["Q",0.48447,0.18024,0.48831,0.18056],["Q",0.49605,0.18104,0.5,0.18104],["Q",0.50784,0.18087,0.51168,0.18056],["Q",0.51931,0.17977,0.52303,0.17915],["Q",0.53041,0.17777,0.53398,0.17686],["Q",0.54107,0.17491,0.54448,0.17374],["Q",0.55124,0.17126,0.55447,0.16983],["Q",0.56086,0.16685,0.5639,0.16518],["Q",0.56987,0.16173,0.5727,0.15984],["Q",0.57823,0.15594,0.58081,0.15384],["Q",0.58586,0.14954,0.58819,0.14725],["Q",0.59272,0.14257,0.59477,0.1401],["Q",0.59874,0.13508,0.60049,0.13245],["Q",0.60386,0.12711,0.60531,0.12433],["Q",0.60804,0.11871,0.60915,0.1158],["Q",0.61121,0.10993,0.61197,0.1069],["Q",0.61331,0.10081,0.6137,0.09769],["Q",0.61429,0.0914,0.61429,0.08819],["L",0.61429,0],["L",1,0],["L",1,0.60558],["Q",0.99943,0.63265,0.99831,0.64591],["Q",0.99554,0.67223,0.99336,0.68507],["Q",0.98849,0.71052,0.98531,0.72287],["Q",0.97845,0.74731,0.97432,0.75911],["Q",0.96559,0.78241,0.96056,0.79358],["Q",0.95006,0.81561,0.94419,0.8261],["Q",0.93203,0.84673,0.92537,0.85647],["Q",0.91167,0.87556,0.90428,0.88448],["Q",0.88914,0.9019,0.88107,0.90993],["Q",0.86461,0.92555,0.85591,0.93264],["Q",0.83823,0.94632,0.82897,0.9524],["Q",0.81018,0.96401,0.8004,0.969],["Q",0.78061,0.97843,0.77037,0.98227],["Q",0.74969,0.98936,0.73905,0.99199],["Q",0.71759,0.99662,0.70661,0.99796],["Q",0.68447,1,0.67319,1],["L",0.32681,1],["Q",0.30438,0.99931,0.29339,0.99796],["Q",0.27158,0.99461,0.26095,0.99199],["Q",0.23986,0.98611,0.22963,0.98227],["Q",0.20937,0.97399,0.1996,0.969],["Q",0.18029,0.95847,0.17103,0.9524],["Q",0.15278,0.93973,0.14409,0.93264],["Q",0.127,0.91797,0.11893,0.90993],["Q",0.10311,0.8934,0.09572,0.88448],["Q",0.08129,0.86621,0.07463,0.85647],["Q",0.06169,0.8366,0.05581,0.8261],["Q",0.04447,0.80476,0.03944,0.79358],["Q",0.02982,0.7709,0.02568,0.75911],["Q",0.01788,0.73522,0.01469,0.72287],["Q",0.00882,0.69791,0.00664,0.68507],["Q",0.0028,0.65916,0.00169,0.64591],["Q",0,0.61919,0,0.60558],["L",0,0],["Z"]],"steps":12}},"indicator":{"at":[7.57,2.28],"size":1.3,"style":"dot","role":"mouse.body"}}},"mouse_1":{"label":"鼠标·1","doc":{"schema":1,"kind":"layout","id":"mouse_1","name":"鼠标·1","rows":[{"keys":[{"code":"MouseLeft","role":"mouse.button.left","at":[0.0825,0.0227],"w":2.6337,"h":3.3016,"pad":0,"path":{"start":[1.0,0.0],"segments":[["L",1.0,0.15624],["L",0.92977,0.18119],["Q",0.92395,0.18433,0.92115,0.18596],["Q",0.91562,0.18924,0.91296,0.19094],["Q",0.90773,0.19436,0.90523,0.19612],["Q",0.90031,0.19968,0.89797,0.20151],["Q",0.89337,0.20519,0.89119,0.20707],["Q",0.88692,0.21088,0.88492,0.21282],["Q",0.881,0.21674,0.87917,0.21874],["Q",0.8756,0.22277,0.87395,0.22482],["Q",0.87075,0.22896,0.86929,0.23106],["Q",0.86646,0.23529,0.86519,0.23744],["Q",0.86275,0.24176,0.86168,0.24395],["Q",0.85964,0.24836,0.85877,0.25059],["Q",0.85714,0.25508,0.85648,0.25735],["Q",0.85527,0.26191,0.85483,0.26422],["Q",0.85405,0.26885,0.85382,0.27119],["Q",0.85348,0.27588,0.85348,0.27825],["L",0.85348,0.4979],["L",0.85348,0.71752],["Q",0.8536,0.72225,0.85382,0.72459],["Q",0.85438,0.72926,0.85483,0.73156],["Q",0.85583,0.73616,0.85648,0.73844],["Q",0.85791,0.74296,0.85877,0.7452],["Q",0.86061,0.74965,0.86168,0.75184],["Q",0.86392,0.7562,0.86519,0.75835],["Q",0.86783,0.76263,0.86929,0.76473],["Q",0.8723,0.76891,0.87395,0.77097],["Q",0.87734,0.77505,0.87917,0.77705],["Q",0.88291,0.78102,0.88492,0.78297],["Q",0.88901,0.78683,0.89119,0.78872],["Q",0.89563,0.79246,0.89797,0.79429],["Q",0.90273,0.79791,0.90523,0.79967],["Q",0.91031,0.80316,0.91296,0.80485],["Q",0.91835,0.80821,0.92115,0.80983],["Q",0.92683,0.81305,0.92977,0.8146],["L",1.0,0.83955],["L",1.0,1.0],["L",0.0,1.0],["L",0.02559,0.88862],["Q",0.04223,0.8323,0.05182,0.80481],["Q",0.07181,0.7503,0.08301,0.72378],["Q",0.10622,0.67124,0.11897,0.64576],["Q",0.14525,0.59534,0.15949,0.57098],["Q",0.1887,0.52283,0.20436,0.49967],["Q",0.23637,0.45395,0.25338,0.43206],["Q",0.28805,0.38892,0.30634,0.36838],["Q",0.34353,0.32798,0.36303,0.30886],["Q",0.40261,0.27136,0.42325,0.25374],["Q",0.46508,0.21928,0.48679,0.20324],["Q",0.53073,0.17197,0.55345,0.15759],["Q",0.59936,0.12968,0.62302,0.11703],["Q",0.67077,0.09262,0.69529,0.08178],["Q",0.74475,0.06102,0.77007,0.05207],["Q",0.82109,0.03513,0.84713,0.02814],["Q",0.89958,0.01516,0.92629,0.01021],["L",1.0,0.0],["Z"]],"steps":12}},{"code":"MouseRight","role":"mouse.button.right","at":[3.3168,0.0227],"w":2.6337,"h":3.3016,"pad":0,"path":{"start":[0.0,0.0],"segments":[["L",0.07371,0.01021],["Q",0.12682,0.02115,0.15287,0.02814],["Q",0.20462,0.04312,0.22993,0.05207],["Q",0.28019,0.07094,0.30471,0.08178],["Q",0.35333,0.10438,0.37698,0.11703],["Q",0.42384,0.14321,0.44655,0.15759],["Q",0.4915,0.1872,0.51321,0.20324],["Q",0.55612,0.23613,0.57675,0.25374],["Q",0.61748,0.28975,0.63697,0.30886],["Q",0.67538,0.34784,0.69366,0.36838],["Q",0.72961,0.41016,0.74662,0.43206],["Q",0.77998,0.4765,0.79564,0.49967],["Q",0.82626,0.54661,0.84051,0.57098],["Q",0.86827,0.62028,0.88103,0.64576],["Q",0.90578,0.69726,0.91699,0.72378],["Q",0.9386,0.77732,0.94818,0.80481],["Q",0.96652,0.86025,0.97441,0.88862],["L",1.0,1.0],["L",0.0,1.0],["L",0.0,0.83955],["L",0.07023,0.8146],["Q",0.07605,0.81146,0.07885,0.80983],["Q",0.08438,0.80655,0.08704,0.80485],["Q",0.09227,0.80143,0.09477,0.79967],["Q",0.09969,0.79611,0.10203,0.79429],["Q",0.10663,0.7906,0.10881,0.78872],["Q",0.11308,0.78491,0.11508,0.78297],["Q",0.119,0.77905,0.12083,0.77705],["Q",0.1244,0.77302,0.12605,0.77097],["Q",0.12925,0.76684,0.13071,0.76473],["Q",0.13354,0.7605,0.13481,0.75835],["Q",0.13725,0.75403,0.13832,0.75184],["Q",0.14036,0.74743,0.14123,0.7452],["Q",0.14286,0.74071,0.14352,0.73844],["Q",0.14473,0.73387,0.14517,0.73156],["Q",0.14595,0.72693,0.14618,0.72459],["Q",0.14652,0.71989,0.14652,0.71752],["L",0.14652,0.4979],["L",0.14652,0.27825],["Q",0.1464,0.27353,0.14618,0.27119],["Q",0.14562,0.26653,0.14517,0.26422],["Q",0.14417,0.25962,0.14352,0.25735],["Q",0.14209,0.25282,0.14123,0.25059],["Q",0.13939,0.24614,0.13832,0.24395],["Q",0.13608,0.23959,0.13481,0.23744],["Q",0.13217,0.23316,0.13071,0.23106],["Q",0.1277,0.22688,0.12605,0.22482],["Q",0.12266,0.22074,0.12083,0.21874],["Q",0.11709,0.21477,0.11508,0.21283],["Q",0.11099,0.20896,0.10881,0.20708],["Q",0.10437,0.20333,0.10203,0.20151],["Q",0.09727,0.19789,0.09477,0.19612],["Q",0.08969,0.19263,0.08704,0.19094],["Q",0.08165,0.18758,0.07885,0.18596],["Q",0.07317,0.18274,0.07023,0.18119],["L",0.0,0.15624],["L",0.0,0.0],["Z"]],"steps":12}},{"code":"WheelUp","role":"mouse.wheel.up","at":[2.67,0.8335],"w":0.6865,"h":0.8432,"pad":0,"path":{"start":[0.5,0.0],"segments":[["Q",0.53431,0.00067,0.55112,0.00199],["Q",0.5845,0.00525,0.60077,0.00782],["Q",0.63303,0.01355,0.64869,0.01729],["Q",0.67967,0.02536,0.69463,0.03023],["Q",0.72417,0.04051,0.73833,0.04643],["Q",0.76626,0.05878,0.77956,0.06569],["Q",0.8057,0.08,0.81805,0.08784],["Q",0.84225,0.10396,0.85356,0.11266],["Q",0.87564,0.13048,0.88583,0.13998],["Q",0.90563,0.15936,0.91461,0.16959],["Q",0.93196,0.1904,0.93966,0.2013],["Q",0.95438,0.22342,0.96071,0.23492],["Q",0.97265,0.25821,0.97752,0.27025],["Q",0.98651,0.29459,0.98984,0.30711],["Q",0.99571,0.33237,0.99742,0.3453],["Q",1.0,0.37134,1.0,0.38462],["L",1.0,1.0],["L",0.0,1.0],["L",0.0,0.38462],["Q",0.00087,0.35822,0.00258,0.3453],["Q",0.00683,0.31963,0.01016,0.30711],["Q",0.01761,0.2823,0.02248,0.27025],["Q",0.03297,0.24642,0.03929,0.23492],["Q",0.05265,0.2122,0.06034,0.2013],["Q",0.0764,0.17982,0.08539,0.16959],["Q",0.10398,0.14948,0.11417,0.13998],["Q",0.13513,0.12136,0.14644,0.11266],["Q",0.1696,0.09568,0.18195,0.08784],["Q",0.20714,0.07261,0.22044,0.06569],["Q",0.2475,0.05235,0.26167,0.04643],["Q",0.29042,0.0351,0.30537,0.03023],["Q",0.33565,0.02104,0.35131,0.01729],["Q",0.38295,0.01038,0.39923,0.00782],["Q",0.43207,0.0033,0.44888,0.00199],["Q",0.48274,0.0,0.5,0.0],["Z"]],"steps":12,"normalize":false}},{"code":"WheelDown","role":"mouse.wheel.down","at":[2.67,1.6768],"w":0.6865,"h":0.8432,"pad":0,"path":{"start":[0.0,0.0],"segments":[["L",1.0,0.0],["L",1.0,0.61538],["Q",0.99913,0.64178,0.99742,0.6547],["Q",0.99317,0.68037,0.98984,0.69289],["Q",0.98239,0.7177,0.97752,0.72975],["Q",0.96703,0.75358,0.96071,0.76508],["Q",0.94735,0.7878,0.93966,0.7987],["Q",0.9236,0.82018,0.91461,0.83041],["Q",0.89602,0.85052,0.88583,0.86002],["Q",0.86487,0.87864,0.85356,0.88734],["Q",0.8304,0.90432,0.81805,0.91216],["Q",0.79286,0.92739,0.77956,0.93431],["Q",0.7525,0.94765,0.73833,0.95357],["Q",0.70958,0.9649,0.69463,0.96977],["Q",0.66435,0.97896,0.64869,0.98271],["Q",0.61705,0.98962,0.60077,0.99218],["Q",0.56793,0.9967,0.55112,0.99801],["Q",0.51726,1.0,0.5,1.0],["Q",0.46569,0.99933,0.44888,0.99801],["Q",0.4155,0.99475,0.39923,0.99218],["Q",0.36697,0.98645,0.35131,0.98271],["Q",0.32033,0.97464,0.30537,0.96977],["Q",0.27583,0.95949,0.26167,0.95357],["Q",0.23374,0.94122,0.22044,0.93431],["Q",0.1943,0.92,0.18195,0.91216],["Q",0.15775,0.89604,0.14644,0.88734],["Q",0.12436,0.86952,0.11417,0.86002],["Q",0.09437,0.84064,0.08539,0.83041],["Q",0.06804,0.8096,0.06034,0.7987],["Q",0.04562,0.77658,0.03929,0.76508],["Q",0.02735,0.74179,0.02248,0.72975],["Q",0.01349,0.70541,0.01016,0.69289],["Q",0.00429,0.66763,0.00258,0.6547],["Q",0.0,0.62866,0.0,0.61538],["Z"]],"steps":12,"normalize":false}},{"code":"MouseX2","role":"mouse.button.forward","at":[0.4851,4.3362],"w":0.8581,"h":0.8432,"pad":0,"path":{"start":[0.0,0.5],"segments":[["Q",0.00087,0.46569,0.00258,0.44888],["Q",0.00683,0.4155,0.01016,0.39923],["Q",0.01761,0.36697,0.02248,0.35131],["Q",0.03297,0.32033,0.03929,0.30537],["Q",0.05265,0.27583,0.06034,0.26167],["Q",0.0764,0.23374,0.08539,0.22044],["Q",0.10398,0.1943,0.11417,0.18195],["Q",0.13513,0.15775,0.14644,0.14644],["Q",0.1696,0.12436,0.18195,0.11417],["Q",0.20714,0.09437,0.22044,0.08539],["Q",0.2475,0.06804,0.26167,0.06034],["Q",0.29042,0.04562,0.30537,0.03929],["Q",0.33565,0.02735,0.35131,0.02248],["Q",0.38295,0.01349,0.39923,0.01016],["Q",0.43207,0.00429,0.44888,0.00258],["Q",0.48274,0.0,0.5,0.0],["L",0.5,0.0],["Q",0.53431,0.00087,0.55112,0.00258],["Q",0.5845,0.00683,0.60077,0.01016],["Q",0.63303,0.01761,0.64869,0.02248],["Q",0.67967,0.03297,0.69463,0.03929],["Q",0.72417,0.05265,0.73833,0.06034],["Q",0.76626,0.0764,0.77956,0.08539],["Q",0.8057,0.10398,0.81805,0.11417],["Q",0.84225,0.13513,0.85356,0.14644],["Q",0.87564,0.1696,0.88583,0.18195],["Q",0.90563,0.20714,0.91461,0.22044],["Q",0.93196,0.2475,0.93966,0.26167],["Q",0.95438,0.29042,0.96071,0.30537],["Q",0.97265,0.33565,0.97752,0.35131],["Q",0.98651,0.38295,0.98984,0.39923],["Q",0.99571,0.43207,0.99742,0.44888],["Q",1.0,0.48274,1.0,0.5],["L",1.0,0.5],["Q",0.99913,0.53431,0.99742,0.55112],["Q",0.99317,0.5845,0.98984,0.60077],["Q",0.98239,0.63303,0.97752,0.64869],["Q",0.96703,0.67967,0.96071,0.69463],["Q",0.94735,0.72417,0.93966,0.73833],["Q",0.9236,0.76626,0.91461,0.77956],["Q",0.89602,0.8057,0.88583,0.81805],["Q",0.86487,0.84225,0.85356,0.85356],["Q",0.8304,0.87564,0.81805,0.88583],["Q",0.79286,0.90563,0.77956,0.91461],["Q",0.7525,0.93196,0.73833,0.93966],["Q",0.70958,0.95438,0.69463,0.96071],["Q",0.66435,0.97265,0.64869,0.97752],["Q",0.61705,0.98651,0.60077,0.98984],["Q",0.56793,0.99571,0.55112,0.99742],["Q",0.51726,1.0,0.5,1.0],["L",0.5,1.0],["Q",0.46569,0.99913,0.44888,0.99742],["Q",0.4155,0.99317,0.39923,0.98984],["Q",0.36697,0.98239,0.35131,0.97752],["Q",0.32033,0.96703,0.30537,0.96071],["Q",0.27583,0.94735,0.26167,0.93966],["Q",0.23374,0.9236,0.22044,0.91461],["Q",0.1943,0.89602,0.18195,0.88583],["Q",0.15775,0.86487,0.14644,0.85356],["Q",0.12436,0.8304,0.11417,0.81805],["Q",0.09437,0.79286,0.08539,0.77956],["Q",0.06804,0.7525,0.06034,0.73833],["Q",0.04562,0.70958,0.03929,0.69463],["Q",0.02735,0.66435,0.02248,0.64869],["Q",0.01349,0.61705,0.01016,0.60077],["Q",0.00429,0.56793,0.00258,0.55112],["Q",0.0,0.51726,0.0,0.5],["Z"]],"steps":12}},{"code":"MouseX1","role":"mouse.button.back","at":[0.7492,5.6011],"w":0.8581,"h":0.8432,"pad":0,"path":{"start":[0.0,0.5],"segments":[["Q",0.00087,0.46569,0.00258,0.44888],["Q",0.00683,0.4155,0.01016,0.39923],["Q",0.01761,0.36697,0.02248,0.35131],["Q",0.03297,0.32033,0.03929,0.30537],["Q",0.05265,0.27583,0.06034,0.26167],["Q",0.0764,0.23374,0.08539,0.22044],["Q",0.10398,0.1943,0.11417,0.18195],["Q",0.13513,0.15775,0.14644,0.14644],["Q",0.1696,0.12436,0.18195,0.11417],["Q",0.20714,0.09437,0.22044,0.08539],["Q",0.2475,0.06804,0.26167,0.06034],["Q",0.29042,0.04562,0.30537,0.03929],["Q",0.33565,0.02735,0.35131,0.02248],["Q",0.38295,0.01349,0.39923,0.01016],["Q",0.43207,0.00429,0.44888,0.00258],["Q",0.48274,0.0,0.5,0.0],["L",0.5,0.0],["Q",0.53431,0.00087,0.55112,0.00258],["Q",0.5845,0.00683,0.60077,0.01016],["Q",0.63303,0.01761,0.64869,0.02248],["Q",0.67967,0.03297,0.69463,0.03929],["Q",0.72417,0.05265,0.73833,0.06034],["Q",0.76626,0.0764,0.77956,0.08539],["Q",0.8057,0.10398,0.81805,0.11417],["Q",0.84225,0.13513,0.85356,0.14644],["Q",0.87564,0.1696,0.88583,0.18195],["Q",0.90563,0.20714,0.91461,0.22044],["Q",0.93196,0.2475,0.93966,0.26167],["Q",0.95438,0.29042,0.96071,0.30537],["Q",0.97265,0.33565,0.97752,0.35131],["Q",0.98651,0.38295,0.98984,0.39923],["Q",0.99571,0.43207,0.99742,0.44888],["Q",1.0,0.48274,1.0,0.5],["L",1.0,0.5],["Q",0.99913,0.53431,0.99742,0.55112],["Q",0.99317,0.5845,0.98984,0.60077],["Q",0.98239,0.63303,0.97752,0.64869],["Q",0.96703,0.67967,0.96071,0.69463],["Q",0.94735,0.72417,0.93966,0.73833],["Q",0.9236,0.76626,0.91461,0.77956],["Q",0.89602,0.8057,0.88583,0.81805],["Q",0.86487,0.84225,0.85356,0.85356],["Q",0.8304,0.87564,0.81805,0.88583],["Q",0.79286,0.90563,0.77956,0.91461],["Q",0.7525,0.93196,0.73833,0.93966],["Q",0.70958,0.95438,0.69463,0.96071],["Q",0.66435,0.97265,0.64869,0.97752],["Q",0.61705,0.98651,0.60077,0.98984],["Q",0.56793,0.99571,0.55112,0.99742],["Q",0.51726,1.0,0.5,1.0],["L",0.5,1.0],["Q",0.46569,0.99913,0.44888,0.99742],["Q",0.4155,0.99317,0.39923,0.98984],["Q",0.36697,0.98239,0.35131,0.97752],["Q",0.32033,0.96703,0.30537,0.96071],["Q",0.27583,0.94735,0.26167,0.93966],["Q",0.23374,0.9236,0.22044,0.91461],["Q",0.1943,0.89602,0.18195,0.88583],["Q",0.15775,0.86487,0.14644,0.85356],["Q",0.12436,0.8304,0.11417,0.81805],["Q",0.09437,0.79286,0.08539,0.77956],["Q",0.06804,0.7525,0.06034,0.73833],["Q",0.04562,0.70958,0.03929,0.69463],["Q",0.02735,0.66435,0.02248,0.64869],["Q",0.01349,0.61705,0.01016,0.60077],["Q",0.00429,0.56793,0.00258,0.55112],["Q",0.0,0.51726,0.0,0.5],["Z"]],"steps":12}}]}],"indicator":{"at":[3.0165,6.1686],"size":2.5188,"style":"dot","role":"mouse.body"},"backdrop":{"x":0.0165,"y":3.9146,"w":6.0,"h":4.5081,"radius":0,"role":"mouse.body","path":{"start":[0.00177,0.0],"segments":[["L",0.99823,0.0],["L",1.0,0.06542],["Q",0.99913,0.12956,0.99742,0.16098],["Q",0.99317,0.22335,0.98984,0.25377],["Q",0.98239,0.31407,0.97752,0.34334],["Q",0.96703,0.40125,0.96071,0.4292],["Q",0.94735,0.48441,0.93965,0.5109],["Q",0.92359,0.56309,0.91461,0.58795],["Q",0.89601,0.63682,0.88582,0.6599],["Q",0.86486,0.70513,0.85355,0.72627],["Q",0.83039,0.76754,0.81804,0.78659],["Q",0.79285,0.82359,0.77955,0.84039],["Q",0.7525,0.87281,0.73833,0.8872],["Q",0.70958,0.91473,0.69462,0.92656],["Q",0.66434,0.94888,0.64868,0.95798],["Q",0.61704,0.97479,0.60077,0.98101],["Q",0.56793,0.99198,0.55112,0.99517],["Q",0.51726,1.0,0.5,1.0],["Q",0.46569,0.99837,0.44888,0.99517],["Q",0.41551,0.98724,0.39923,0.98101],["Q",0.36697,0.96708,0.35132,0.95798],["Q",0.32033,0.93838,0.30538,0.92656],["Q",0.27584,0.90159,0.26167,0.8872],["Q",0.23375,0.85718,0.22045,0.84039],["Q",0.1943,0.80563,0.18196,0.78659],["Q",0.15776,0.74741,0.14645,0.72627],["Q",0.12437,0.68298,0.11418,0.6599],["Q",0.09438,0.61281,0.08539,0.58795],["Q",0.06805,0.53738,0.06035,0.5109],["Q",0.04562,0.45715,0.03929,0.4292],["Q",0.02735,0.3726,0.02248,0.34334],["Q",0.01349,0.28419,0.01016,0.25377],["Q",0.00429,0.1924,0.00258,0.16098],["Q",0.0,0.09768,0.0,0.06542],["L",0.00177,0.0],["Z"]],"steps":12}}}},"mouse_2":{"label":"鼠标·2","doc":{"schema":1,"kind":"layout","id":"mouse_2","name":"鼠标·2","rows":[{"keys":[{"code":"MouseLeft","role":"mouse.button.left","at":[0.0165,0.0227],"w":2.8251,"h":2.9381,"pad":0,"path":{"start":[1.0,0.0],"segments":[["L",1.0,0.70458],["L",0.96624,0.71126],["Q",0.95546,0.71431,0.95024,0.71601],["Q",0.93989,0.71953,0.9349,0.72147],["Q",0.92502,0.72544,0.92026,0.72759],["Q",0.91089,0.732,0.9064,0.73436],["Q",0.89755,0.73918,0.89334,0.74173],["Q",0.88507,0.74694,0.88115,0.74968],["Q",0.87348,0.75525,0.86988,0.75816],["Q",0.86285,0.76407,0.85958,0.76715],["Q",0.85321,0.77339,0.8503,0.77662],["Q",0.84464,0.78315,0.84208,0.78653],["Q",0.83716,0.79334,0.83499,0.79684],["Q",0.83085,0.80391,0.82908,0.80754],["Q",0.82574,0.81484,0.82439,0.81857],["Q",0.82189,0.82609,0.82097,0.82992],["Q",0.81935,0.83763,0.81888,0.84154],["Q",0.81818,0.84942,0.81818,0.85341],["L",0.81818,1.0],["L",0.0,1.0],["Q",0.00163,0.93545,0.00482,0.90379],["Q",0.01275,0.84088,0.01898,0.81015],["Q",0.03292,0.74917,0.04204,0.7195],["Q",0.0617,0.66073,0.07357,0.63226],["Q",0.09864,0.57597,0.11312,0.54884],["Q",0.14332,0.4953,0.16025,0.46966],["Q",0.1953,0.41916,0.21453,0.39513],["Q",0.25412,0.34794,0.27552,0.32567],["Q",0.31936,0.28206,0.34278,0.2617],["Q",0.39058,0.22195,0.41586,0.20362],["Q",0.46733,0.16801,0.49434,0.15186],["Q",0.54918,0.12067,0.57776,0.10682],["Q",0.63568,0.08032,0.6657,0.06893],["Q",0.7264,0.04741,0.7577,0.0386],["Q",0.82091,0.02232,0.85334,0.01625],["Q",0.91875,0.00549,0.95217,0.00228],["L",1.0,0.0],["Z"]],"steps":12}},{"code":"MouseRight","role":"mouse.button.right","at":[3.1848,0.0227],"w":2.8317,"h":2.9381,"pad":0,"path":{"start":[0.0,0.0],"segments":[["L",0.04783,0.00228],["Q",0.11423,0.01017,0.14666,0.01625],["Q",0.211,0.0298,0.2423,0.0386],["Q",0.30429,0.05754,0.3343,0.06893],["Q",0.39365,0.09298,0.42224,0.10682],["Q",0.47865,0.1357,0.50566,0.15186],["Q",0.55885,0.18529,0.58413,0.20362],["Q",0.6338,0.24133,0.65722,0.2617],["Q",0.70308,0.30341,0.72448,0.32567],["Q",0.76623,0.37111,0.78546,0.39513],["Q",0.82282,0.44402,0.83975,0.46966],["Q",0.87241,0.52172,0.88688,0.54884],["Q",0.91456,0.60379,0.92643,0.63226],["Q",0.94884,0.68983,0.95796,0.7195],["Q",0.97479,0.77941,0.98102,0.81015],["Q",0.992,0.87212,0.99518,0.90379],["Q",1.0,0.96755,1.0,1.0],["L",0.18182,1.0],["L",0.18182,0.85341],["Q",0.18158,0.84546,0.18111,0.84154],["Q",0.17994,0.83375,0.17903,0.82992],["Q",0.17696,0.82231,0.17561,0.81857],["Q",0.17269,0.81116,0.17092,0.80754],["Q",0.16717,0.80035,0.165,0.79684],["Q",0.16047,0.7899,0.15791,0.78653],["Q",0.15262,0.77985,0.1497,0.77662],["Q",0.14368,0.77023,0.14042,0.76715],["Q",0.13371,0.76108,0.13011,0.75816],["Q",0.12275,0.75242,0.11884,0.74968],["Q",0.11086,0.74429,0.10665,0.74173],["Q",0.09809,0.73672,0.0936,0.73436],["Q",0.08448,0.72974,0.07973,0.72759],["Q",0.0701,0.7234,0.0651,0.72147],["Q",0.05498,0.71771,0.04976,0.71601],["Q",0.03919,0.71272,0.03375,0.71126],["L",0.0,0.70458],["L",0.0,0.0],["Z"]],"steps":12}},{"code":"WheelUp","role":"mouse.wheel.up","at":[2.67,2.4106],"w":0.6865,"h":0.8413,"pad":0,"path":{"start":[0.5,0.0],"segments":[["Q",0.53431,0.00067,0.55112,0.00199],["Q",0.5845,0.00525,0.60077,0.00782],["Q",0.63303,0.01355,0.64869,0.01729],["Q",0.67967,0.02536,0.69463,0.03023],["Q",0.72417,0.04051,0.73833,0.04643],["Q",0.76626,0.05878,0.77956,0.06569],["Q",0.8057,0.08,0.81805,0.08784],["Q",0.84225,0.10396,0.85356,0.11266],["Q",0.87564,0.13048,0.88583,0.13998],["Q",0.90563,0.15936,0.91461,0.16959],["Q",0.93196,0.1904,0.93966,0.2013],["Q",0.95438,0.22342,0.96071,0.23492],["Q",0.97265,0.25821,0.97752,0.27025],["Q",0.98651,0.29459,0.98984,0.30711],["Q",0.99571,0.33237,0.99742,0.3453],["Q",1.0,0.37134,1.0,0.38462],["L",1.0,1.0],["L",0.0,1.0],["L",0.0,0.38462],["Q",0.00087,0.35822,0.00258,0.3453],["Q",0.00683,0.31963,0.01016,0.30711],["Q",0.01761,0.2823,0.02248,0.27025],["Q",0.03297,0.24642,0.03929,0.23492],["Q",0.05265,0.2122,0.06034,0.2013],["Q",0.0764,0.17982,0.08539,0.16959],["Q",0.10398,0.14948,0.11417,0.13998],["Q",0.13513,0.12136,0.14644,0.11266],["Q",0.1696,0.09568,0.18195,0.08784],["Q",0.20714,0.07261,0.22044,0.06569],["Q",0.2475,0.05235,0.26167,0.04643],["Q",0.29042,0.0351,0.30537,0.03023],["Q",0.33565,0.02104,0.35131,0.01729],["Q",0.38295,0.01038,0.39923,0.00782],["Q",0.43207,0.0033,0.44888,0.00199],["Q",0.48274,0.0,0.5,0.0],["Z"]],"steps":12,"normalize":false}},{"code":"WheelDown","role":"mouse.wheel.down","at":[2.67,3.2519],"w":0.6865,"h":0.8413,"pad":0,"path":{"start":[0.0,0.0],"segments":[["L",1.0,0.0],["L",1.0,0.61538],["Q",0.99913,0.64178,0.99742,0.6547],["Q",0.99317,0.68037,0.98984,0.69289],["Q",0.98239,0.7177,0.97752,0.72975],["Q",0.96703,0.75358,0.96071,0.76508],["Q",0.94735,0.7878,0.93966,0.7987],["Q",0.9236,0.82018,0.91461,0.83041],["Q",0.89602,0.85052,0.88583,0.86002],["Q",0.86487,0.87864,0.85356,0.88734],["Q",0.8304,0.90432,0.81805,0.91216],["Q",0.79286,0.92739,0.77956,0.93431],["Q",0.7525,0.94765,0.73833,0.95357],["Q",0.70958,0.9649,0.69463,0.96977],["Q",0.66435,0.97896,0.64869,0.98271],["Q",0.61705,0.98962,0.60077,0.99218],["Q",0.56793,0.9967,0.55112,0.99801],["Q",0.51726,1.0,0.5,1.0],["Q",0.46569,0.99933,0.44888,0.99801],["Q",0.4155,0.99475,0.39923,0.99218],["Q",0.36697,0.98645,0.35131,0.98271],["Q",0.32033,0.97464,0.30537,0.96977],["Q",0.27583,0.95949,0.26167,0.95357],["Q",0.23374,0.94122,0.22044,0.93431],["Q",0.1943,0.92,0.18195,0.91216],["Q",0.15775,0.89604,0.14644,0.88734],["Q",0.12436,0.86952,0.11417,0.86002],["Q",0.09437,0.84064,0.08539,0.83041],["Q",0.06804,0.8096,0.06034,0.7987],["Q",0.04562,0.77658,0.03929,0.76508],["Q",0.02735,0.74179,0.02248,0.72975],["Q",0.01349,0.70541,0.01016,0.69289],["Q",0.00429,0.66763,0.00258,0.6547],["Q",0.0,0.62866,0.0,0.61538],["Z"]],"steps":12,"normalize":false}},{"code":"MouseX2","role":"mouse.button.forward","at":[0.4389,3.9703],"w":0.6007,"h":0.8348,"pad":0,"path":{"start":[0.0,0.27806],"segments":[["Q",0.00069,0.25898,0.00204,0.24963],["Q",0.00538,0.23107,0.00801,0.22202],["Q",0.01388,0.20408,0.01772,0.19538],["Q",0.02599,0.17815,0.03098,0.16983],["Q",0.04151,0.1534,0.04758,0.14552],["Q",0.06024,0.12999,0.06732,0.1226],["Q",0.08198,0.10806,0.09001,0.10119],["Q",0.10654,0.08773,0.11545,0.08144],["Q",0.13371,0.06916,0.14345,0.0635],["Q",0.16331,0.05249,0.17379,0.04749],["Q",0.19512,0.03784,0.20629,0.03356],["Q",0.22896,0.02537,0.24075,0.02185],["Q",0.26462,0.01521,0.27696,0.0125],["Q",0.30191,0.0075,0.31474,0.00565],["Q",0.34062,0.00238,0.35387,0.00144],["Q",0.38057,0.0,0.39418,0.0],["L",0.60582,0.0],["Q",0.63287,0.00049,0.64613,0.00144],["Q",0.67243,0.0038,0.68526,0.00565],["Q",0.7107,0.00979,0.72304,0.0125],["Q",0.74746,0.01833,0.75925,0.02185],["Q",0.78254,0.02928,0.79371,0.03356],["Q",0.81572,0.04249,0.82621,0.04749],["Q",0.84682,0.05783,0.85655,0.0635],["Q",0.87563,0.07515,0.88455,0.08144],["Q",0.90195,0.09432,0.90999,0.10119],["Q",0.9256,0.1152,0.93268,0.1226],["Q",0.94636,0.13764,0.95242,0.14552],["Q",0.96404,0.16151,0.96902,0.16983],["Q",0.97844,0.18667,0.98228,0.19538],["Q",0.98937,0.21297,0.99199,0.22202],["Q",0.99662,0.24028,0.99796,0.24963],["Q",1.0,0.26846,1.0,0.27806],["L",1.0,0.72194],["Q",0.99931,0.74102,0.99796,0.75037],["Q",0.99462,0.76893,0.99199,0.77798],["Q",0.98612,0.79592,0.98228,0.80462],["Q",0.97401,0.82185,0.96902,0.83017],["Q",0.95849,0.8466,0.95242,0.85448],["Q",0.93976,0.87001,0.93268,0.8774],["Q",0.91802,0.89194,0.90999,0.89881],["Q",0.89346,0.91227,0.88455,0.91856],["Q",0.86629,0.93084,0.85655,0.9365],["Q",0.83669,0.94751,0.82621,0.95251],["Q",0.80488,0.96216,0.79371,0.96644],["Q",0.77104,0.97463,0.75925,0.97815],["Q",0.73538,0.98479,0.72304,0.9875],["Q",0.69809,0.9925,0.68526,0.99435],["Q",0.65938,0.99762,0.64613,0.99856],["Q",0.61943,1.0,0.60582,1.0],["L",0.39418,1.0],["Q",0.36713,0.99951,0.35387,0.99856],["Q",0.32757,0.9962,0.31474,0.99435],["Q",0.2893,0.99021,0.27696,0.9875],["Q",0.25254,0.98167,0.24075,0.97815],["Q",0.21746,0.97072,0.20629,0.96644],["Q",0.18428,0.95751,0.17379,0.95251],["Q",0.15318,0.94217,0.14345,0.9365],["Q",0.12437,0.92485,0.11545,0.91856],["Q",0.09805,0.90568,0.09001,0.89881],["Q",0.0744,0.8848,0.06732,0.8774],["Q",0.05364,0.86236,0.04758,0.85448],["Q",0.03596,0.83849,0.03098,0.83017],["Q",0.02156,0.81333,0.01772,0.80462],["Q",0.01063,0.78703,0.00801,0.77798],["Q",0.00338,0.75972,0.00204,0.75037],["Q",0.0,0.73154,0.0,0.72194],["Z"]],"steps":12}},{"code":"MouseX1","role":"mouse.button.back","at":[0.4389,5.2257],"w":0.6007,"h":0.8413,"pad":0,"path":{"start":[0.0,0.27592],"segments":[["Q",0.00069,0.25699,0.00204,0.24771],["Q",0.00538,0.2293,0.00801,0.22032],["Q",0.01388,0.20251,0.01772,0.19387],["Q",0.02599,0.17678,0.03098,0.16852],["Q",0.04151,0.15222,0.04758,0.1444],["Q",0.06024,0.12899,0.06732,0.12165],["Q",0.08198,0.10723,0.09001,0.10041],["Q",0.10654,0.08706,0.11545,0.08082],["Q",0.13371,0.06863,0.14345,0.06301],["Q",0.16331,0.05208,0.17379,0.04712],["Q",0.19512,0.03755,0.20629,0.0333],["Q",0.22896,0.02517,0.24075,0.02168],["Q",0.26462,0.01509,0.27696,0.01241],["Q",0.30191,0.00744,0.31474,0.00561],["Q",0.34062,0.00237,0.35387,0.00142],["Q",0.38057,0.0,0.39418,0.0],["L",0.60582,0.0],["Q",0.63287,0.00048,0.64613,0.00142],["Q",0.67243,0.00377,0.68526,0.00561],["Q",0.7107,0.00972,0.72304,0.01241],["Q",0.74746,0.01819,0.75925,0.02168],["Q",0.78254,0.02906,0.79371,0.0333],["Q",0.81572,0.04217,0.82621,0.04712],["Q",0.84682,0.05739,0.85655,0.06301],["Q",0.87563,0.07458,0.88455,0.08082],["Q",0.90195,0.0936,0.90999,0.10041],["Q",0.9256,0.11431,0.93268,0.12165],["Q",0.94636,0.13658,0.95242,0.1444],["Q",0.96404,0.16027,0.96902,0.16852],["Q",0.97844,0.18523,0.98228,0.19387],["Q",0.98937,0.21134,0.99199,0.22032],["Q",0.99662,0.23844,0.99796,0.24771],["Q",1.0,0.2664,1.0,0.27592],["L",1.0,0.72408],["Q",0.99931,0.74301,0.99796,0.75229],["Q",0.99462,0.7707,0.99199,0.77968],["Q",0.98612,0.79749,0.98228,0.80613],["Q",0.97401,0.82322,0.96902,0.83148],["Q",0.95849,0.84778,0.95242,0.8556],["Q",0.93976,0.87101,0.93268,0.87835],["Q",0.91802,0.89277,0.90999,0.89959],["Q",0.89346,0.91294,0.88455,0.91918],["Q",0.86629,0.93137,0.85655,0.93699],["Q",0.83669,0.94792,0.82621,0.95288],["Q",0.80488,0.96245,0.79371,0.9667],["Q",0.77104,0.97483,0.75925,0.97832],["Q",0.73538,0.98491,0.72304,0.98759],["Q",0.69809,0.99256,0.68526,0.99439],["Q",0.65938,0.99763,0.64613,0.99858],["Q",0.61943,1.0,0.60582,1.0],["L",0.39418,1.0],["Q",0.36713,0.99952,0.35387,0.99858],["Q",0.32757,0.99623,0.31474,0.99439],["Q",0.2893,0.99028,0.27696,0.98759],["Q",0.25254,0.98181,0.24075,0.97832],["Q",0.21746,0.97094,0.20629,0.9667],["Q",0.18428,0.95783,0.17379,0.95288],["Q",0.15318,0.94261,0.14345,0.93699],["Q",0.12437,0.92542,0.11545,0.91918],["Q",0.09805,0.9064,0.09001,0.89959],["Q",0.0744,0.88569,0.06732,0.87835],["Q",0.05364,0.86342,0.04758,0.8556],["Q",0.03596,0.83973,0.03098,0.83148],["Q",0.02156,0.81477,0.01772,0.80613],["Q",0.01063,0.78866,0.00801,0.77968],["Q",0.00338,0.76156,0.00204,0.75229],["Q",0.0,0.7336,0.0,0.72408],["Z"]],"steps":12}}]}],"indicator":{"at":[3.0165,5.986],"size":2.5188,"style":"dot","role":"mouse.body"},"backdrop":{"x":0.0165,"y":3.5496,"w":6.0,"h":4.873,"radius":0,"role":"mouse.body","path":{"start":[0.0,0.0],"segments":[["L",0.38571,0.0],["L",0.38571,0.08819],["Q",0.38591,0.09457,0.3863,0.09769],["Q",0.38727,0.10388,0.38803,0.1069],["Q",0.38973,0.11289,0.39085,0.1158],["Q",0.39324,0.12156,0.39469,0.12433],["Q",0.39774,0.12982,0.3995,0.13245],["Q",0.40317,0.13763,0.40523,0.1401],["Q",0.40948,0.14496,0.41181,0.14725],["Q",0.4166,0.15174,0.41918,0.15384],["Q",0.42448,0.15794,0.4273,0.15984],["Q",0.43306,0.16351,0.4361,0.16518],["Q",0.44228,0.1684,0.44552,0.16983],["Q",0.45209,0.17257,0.45551,0.17374],["Q",0.46243,0.17596,0.46601,0.17686],["Q",0.47325,0.17853,0.47697,0.17915],["Q",0.48447,0.18024,0.48831,0.18056],["Q",0.49605,0.18104,0.5,0.18104],["Q",0.50784,0.18087,0.51168,0.18056],["Q",0.51931,0.17977,0.52303,0.17915],["Q",0.53041,0.17777,0.53398,0.17686],["Q",0.54107,0.17491,0.54448,0.17374],["Q",0.55124,0.17126,0.55447,0.16983],["Q",0.56086,0.16685,0.5639,0.16518],["Q",0.56987,0.16173,0.5727,0.15984],["Q",0.57823,0.15594,0.58081,0.15384],["Q",0.58586,0.14954,0.58819,0.14725],["Q",0.59272,0.14257,0.59477,0.1401],["Q",0.59874,0.13508,0.60049,0.13245],["Q",0.60386,0.12711,0.60531,0.12433],["Q",0.60804,0.11871,0.60915,0.1158],["Q",0.61121,0.10993,0.61197,0.1069],["Q",0.61331,0.10081,0.6137,0.09769],["Q",0.61429,0.0914,0.61429,0.08819],["L",0.61429,0.0],["L",1.0,0.0],["L",1.0,0.60558],["Q",0.99943,0.63265,0.99831,0.64591],["Q",0.99554,0.67223,0.99336,0.68507],["Q",0.98849,0.71052,0.98531,0.72287],["Q",0.97845,0.74731,0.97432,0.75911],["Q",0.96559,0.78241,0.96056,0.79358],["Q",0.95006,0.81561,0.94419,0.8261],["Q",0.93203,0.84673,0.92537,0.85647],["Q",0.91167,0.87556,0.90428,0.88448],["Q",0.88914,0.9019,0.88107,0.90993],["Q",0.86461,0.92555,0.85591,0.93264],["Q",0.83823,0.94632,0.82897,0.9524],["Q",0.81018,0.96401,0.8004,0.969],["Q",0.78061,0.97843,0.77037,0.98227],["Q",0.74969,0.98936,0.73905,0.99199],["Q",0.71759,0.99662,0.70661,0.99796],["Q",0.68447,1.0,0.67319,1.0],["L",0.32681,1.0],["Q",0.30438,0.99931,0.29339,0.99796],["Q",0.27158,0.99461,0.26095,0.99199],["Q",0.23986,0.98611,0.22963,0.98227],["Q",0.20937,0.97399,0.1996,0.969],["Q",0.18029,0.95847,0.17103,0.9524],["Q",0.15278,0.93973,0.14409,0.93264],["Q",0.127,0.91797,0.11893,0.90993],["Q",0.10311,0.8934,0.09572,0.88448],["Q",0.08129,0.86621,0.07463,0.85647],["Q",0.06169,0.8366,0.05581,0.8261],["Q",0.04447,0.80476,0.03944,0.79358],["Q",0.02982,0.7709,0.02568,0.75911],["Q",0.01788,0.73522,0.01469,0.72287],["Q",0.00882,0.69791,0.00664,0.68507],["Q",0.0028,0.65916,0.00169,0.64591],["Q",0.0,0.61919,0.0,0.60558],["L",0.0,0.0],["Z"]],"steps":12}}}},"mouse_3":{"label":"鼠标·3","doc":{"schema":1,"kind":"layout","id":"mouse_3","name":"鼠标·3","rows":[{"keys":[{"code":"MouseLeft","role":"mouse.button.left","at":[0.0165,0.0162],"w":2.8286,"h":2.9293,"pad":0,"path":{"start":[0.0,0.0],"segments":[["L",1.0,0.0],["L",1.0,0.69918],["L",0.81818,0.69918],["L",0.81818,1.0],["L",0.0,1.0],["L",0.0,0.0],["Z"]],"steps":12}},{"code":"MouseRight","role":"mouse.button.right","at":[3.1879,0.0162],"w":2.8286,"h":2.9293,"pad":0,"path":{"start":[0.0,0.0],"segments":[["L",1.0,0.0],["L",1.0,1.0],["L",0.18182,1.0],["L",0.18182,0.69918],["L",0.0,0.69918],["L",0.0,0.0],["Z"]],"steps":12}},{"code":"WheelUp","role":"mouse.wheel.up","at":[2.6736,2.4023],"w":0.6857,"h":0.8406,"pad":0,"path":{"start":[0.0,0.0],"segments":[["L",1.0,0.0],["L",1.0,1.0],["L",0.0,1.0],["Z"]],"steps":12,"normalize":false}},{"code":"WheelDown","role":"mouse.wheel.down","at":[2.6736,3.243],"w":0.6857,"h":0.8406,"pad":0,"path":{"start":[0.0,0.0],"segments":[["L",1.0,0.0],["L",1.0,1.0],["L",0.0,1.0],["Z"]],"steps":12,"normalize":false}},{"code":"MouseX2","role":"mouse.button.forward","at":[0.4451,3.9543],"w":0.6,"h":0.8406,"pad":0,"path":{"start":[0.0,0.0],"segments":[["L",1.0,0.0],["L",1.0,1.0],["L",0.0,1.0],["Z"]],"steps":12}},{"code":"MouseX1","role":"mouse.button.back","at":[0.4451,5.2152],"w":0.6,"h":0.8406,"pad":0,"path":{"start":[0.0,0.0],"segments":[["L",1.0,0.0],["L",1.0,1.0],["L",0.0,1.0],["Z"]],"steps":12}}]}],"indicator":{"at":[3.0165,5.9749],"size":2.5188,"style":"dot","role":"mouse.body"},"backdrop":{"x":0.0165,"y":3.5339,"w":6.0,"h":4.8822,"radius":0,"role":"mouse.body","path":{"start":[0.0,0.0],"segments":[["L",0.38571,0.0],["L",0.38571,0.18072],["L",0.61429,0.18072],["L",0.61429,0.0],["L",1.0,0.0],["L",1.0,1.0],["L",0.0,1.0],["L",0.0,0.0],["Z"]],"steps":12}}}}};
+// __PRESETS_END__
+const PARTS={
+  body:   {name:'机身',   code:null,       role:'mouse.body',          poly:shellPoly(0.55),       w:6.0,h:4.78},
+  left:   {name:'左键',   code:'MouseLeft', role:'mouse.button.left',  poly:btnPoly(true,0.28),    w:2.5,h:3.44,text:' '},
+  right:  {name:'右键',   code:'MouseRight',role:'mouse.button.right', poly:btnPoly(false,0.28),   w:2.5,h:3.44,text:' '},
+  wheelUp:{name:'滚轮上', code:'WheelUp',   role:'mouse.wheel.up',     poly:wheelHalf(true),       w:0.87,h:1.85,noNorm:true,text:' '},
+  wheelDn:{name:'滚轮下', code:'WheelDown', role:'mouse.wheel.down',   poly:wheelHalf(false),      w:0.87,h:1.85,noNorm:true,text:' '},
+  middle: {name:'中键',   code:'MouseMiddle',role:'mouse.button.middle',poly:roundedPoly(0.22,3),  w:1.0,h:0.46,text:' '},
+  sideF:  {name:'侧键前', code:'MouseX2',   role:'mouse.button.forward',poly:roundedPoly(0.5,8),  w:0.63,h:1.43,text:' '},
+  sideB:  {name:'侧键后', code:'MouseX1',   role:'mouse.button.back',   poly:roundedPoly(0.5,8),  w:0.63,h:1.43,text:' '},
+  moveInd:{name:'移动指示',code:null,        role:'mouse.body',          poly:circlePoly(32),        w:4,h:4,kind:'indicator'},
+};
+// ── 标准键盘零件库：1u = 单个字母/数字键（与 asset.rs 的 w/h 缺省 1.0 一致）──
+// 宽高按 ANSI 104 的真实约定：Tab 1.5 / Caps 1.75 / Backspace 2 / Enter 2.25 /
+// LShift 2.25 / RShift 2.75 / Ctrl·Alt·Win 1.25 / Space 6.25 / 小键盘 Enter·+ 高 2 / Num0 宽 2。
+// 其余全部 1×1u。role 派生照抄 style.rs::default_role，保证导出即合法。
+function defaultRole(code){
+  if(/^[a-z]$/.test(code))return 'key.input.alpha';
+  if(/^[0-9]$/.test(code))return 'key.input.digit';
+  if(/^F[0-9]+$/.test(code))return 'key.function.fkey';
+  if(code==='Esc')return 'key.function.escape';
+  if(['Tab','Backspace','Enter','Space','NumEnter'].includes(code))return 'key.function.whitespace';
+  if(['CapsLock','LShift','RShift','LCtrl','RCtrl','LAlt','RAlt','LWin','RWin','Menu','NumLock'].includes(code))return 'key.function.modifier';
+  if(['PrtSc','ScrollLock','Pause'].includes(code))return 'key.function.system';
+  if(['Insert','Delete','Home','End','PageUp','PageDown','Up','Down','Left','Right'].includes(code))return 'key.function.navigation';
+  if(/^Num/.test(code))return 'key.input.numpad';
+  return 'key.input.punctuation'; // 单字符标点
+}
+// [code, 显示名, 宽u, 高u]；宽高缺省 1×1
+const KEY_SPECS=[
+  // 功能行
+  ['Esc','Esc'],['F1','F1'],['F2','F2'],['F3','F3'],['F4','F4'],['F5','F5'],['F6','F6'],
+  ['F7','F7'],['F8','F8'],['F9','F9'],['F10','F10'],['F11','F11'],['F12','F12'],
+  ['PrtSc','PrtSc'],['ScrollLock','ScrLk'],['Pause','Pause'],
+  // 数字行
+  ['`','`'],['1','1'],['2','2'],['3','3'],['4','4'],['5','5'],['6','6'],['7','7'],['8','8'],['9','9'],['0','0'],
+  ['-','-'],['=','='],['Backspace','Backspace',2,1],
+  // 上排
+  ['Tab','Tab',1.5,1],['q','Q'],['w','W'],['e','E'],['r','R'],['t','T'],['y','Y'],['u','U'],['i','I'],['o','O'],['p','P'],
+  ['[','['],[']',']'],['\\','\\',1.5,1],
+  // 中排
+  ['CapsLock','Caps',1.75,1],['a','A'],['s','S'],['d','D'],['f','F'],['g','G'],['h','H'],['j','J'],['k','K'],['l','L'],
+  [';',';'],["'", "'"],['Enter','Enter',2.25,1],
+  // 下排
+  ['LShift','左Shift',2.25,1],['z','Z'],['x','X'],['c','C'],['v','V'],['b','B'],['n','N'],['m','M'],
+  [',',','],['.','.'],['/','/'],['RShift','右Shift',2.75,1],
+  // 底排
+  ['LCtrl','左Ctrl',1.25,1],['LWin','左Win',1.25,1],['LAlt','左Alt',1.25,1],['Space','Space',6.25,1],
+  ['RAlt','右Alt',1.25,1],['RWin','右Win',1.25,1],['Menu','Menu',1.25,1],['RCtrl','右Ctrl',1.25,1],
+  // 导航
+  ['Insert','Ins'],['Delete','Del'],['Home','Home'],['End','End'],['PageUp','PgUp'],['PageDown','PgDn'],
+  ['Up','↑'],['Down','↓'],['Left','←'],['Right','→'],
+  // 小键盘
+  ['NumLock','Num'],['NumDiv','/'],['NumMul','*'],['NumSub','-'],
+  ['Num7','7'],['Num8','8'],['Num9','9'],['NumAdd','+',1,2],
+  ['Num4','4'],['Num5','5'],['Num6','6'],
+  ['Num1','1'],['Num2','2'],['Num3','3'],['NumEnter','小键盘Enter',1,2],
+  ['Num0','0',2,1],['NumDot','.'],
+];
+// ★ 官方预设是键帽文本与元数据的唯一真源：零件库 q 的 text 是 "q" + shift_text "Q" + caps，
+//   而不是面板显示名 "Q"；否则从库里拖出的键导出后丢 Shift 层。
+const OFFICIAL_KEYS=new Map((PRESETS.ansi_104.doc.rows||[]).flatMap(r=>r.keys).map(k=>[k.code,k]));
+const PASSTHROUGH=['shift_text','caps','pad','radius','italic'];
+const pickExtra=(src)=>{const o={},nested=(src&&src.extra)||{};
+  for(const f of PASSTHROUGH){const v=src&&src[f]!==undefined?src[f]:nested[f];if(v!==undefined)o[f]=v;}
+  return o;};
+KEY_SPECS.forEach(([code,label,w,h])=>{
+  const o=OFFICIAL_KEYS.get(code)||{};
+  PARTS['key_'+code]={name:label,code,role:o.role||defaultRole(code),poly:rectPoly(),w:w||o.w||1,h:h||o.h||1,
+    text:o.text!==undefined?o.text:label,extra:pickExtra(o)};
+});
+
+// ── 鼠标 1/2/3 零件库：从官方预设派生，几何用各自的真实 path，位置用 at，
+//    role / code 照抄。导出时 srcPath 原样写回，与出厂布局逐点一致。─────────────
+const MOUSE_LIBS={};
+(function(){
+  const NAME={body:'机身',left:'左键',right:'右键',wheelUp:'滚轮上',wheelDn:'滚轮下',sideF:'侧键前',sideB:'侧键后'};
+  for(const prefix of ['mouse_1','mouse_2','mouse_3']){
+    const doc=PRESETS[prefix]&&PRESETS[prefix].doc;if(!doc)continue;
+    const ids=[];
+    const push=(pid,def)=>{const key=prefix+'_'+pid;PARTS[key]=def;ids.push(key);};
+    if(doc.backdrop){const b=doc.backdrop;
+      push('body',{name:'机身',code:null,role:b.role||'mouse.body',
+        poly:b.path?samplePath(b.path):clone(b.poly||shellPoly(0.55)),
+        srcPath:b.path?clone(b.path):null,noNorm:!!(b.path&&b.path.normalize===false),
+        x:b.x,y:b.y,w:b.w,h:b.h});}
+    for(const row of (doc.rows||[]))for(const k of row.keys){
+      const pid=k.code==='MouseLeft'?'left':k.code==='MouseRight'?'right':
+                k.code==='WheelUp'?'wheelUp':k.code==='WheelDown'?'wheelDn':
+                k.code==='MouseX2'?'sideF':k.code==='MouseX1'?'sideB':null;
+      if(!pid)continue;
+      push(pid,{name:NAME[pid],code:k.code,role:k.role,text:k.text!==undefined?k.text:' ',extra:pickExtra(k),
+        poly:k.path?samplePath(k.path):clone(k.poly||roundedPoly(0.22,3)),
+        srcPath:k.path?clone(k.path):null,noNorm:!!(k.path&&k.path.normalize===false),
+        x:k.at?k.at[0]:0,y:k.at?k.at[1]:0,w:k.w,h:k.h});}
+    // 移动指示：程序标准圆，官方三套同款，不来自 SVG
+    const ind=doc.indicator,sz=ind?ind.size:4;
+    push('moveInd',{name:'移动指示',code:null,role:'mouse.body',poly:clone(PARTS.moveInd.poly),
+      w:sz,h:sz,kind:'indicator',x:ind?ind.at[0]-sz/2:1,y:ind?ind.at[1]-sz/2:5});
+    MOUSE_LIBS[prefix]=ids;
+  }
+})();
+
+const COLORS={'mouse.body':'#3a3a36','mouse.button.left':'#5a5a54','mouse.button.right':'#5a5a54','mouse.button.middle':'#8a8a82','mouse.button.forward':'#4a4a44','mouse.button.back':'#4a4a44','mouse.wheel.up':'#8a8a82','mouse.wheel.down':'#707068'};
+function colorOf(role){if(COLORS[role])return COLORS[role];if(role.startsWith('key.function'))return '#4a5560';if(role.startsWith('key.input'))return '#6a6a64';return '#666';}
+
+// groups 只是编辑器元数据（组名），导出时忽略，官方 JSON 不含组概念。
+const S={items:[],groups:{},sel:-1,multi:[],doc:{name:'我的布局',id:'my_layout',w:18,h:9},custom:false,zoom:85,snap:true,grid:true,undo:[],redo:[]};
+// 多选：S.multi 存选中的索引列表（≥2 生效）；S.sel 仍是「属性面板锚点」。
+// 单选行为完全走 S.sel，多选时对齐/等间隔/整体拖动作用于 S.multi。
+const selList=()=>S.multi.length>1?S.multi.slice():(S.sel>=0?[S.sel]:[]);
+const pickedSet=()=>new Set(S.multi.length>1?S.multi:(S.sel>=0?[S.sel]:[]));
+const cv=document.getElementById('stage'),ctx=cv.getContext('2d');
+const $=id=>document.getElementById(id);
+const r4=n=>Math.round(n*10000)/10000;
+
+function clone(o){return JSON.parse(JSON.stringify(o));}
+// 与 asset.rs::sample_path 同款：M/L/Q/Z → 归一化 0..1 顶点；Q 按 steps 采样。
+// 布局器读带 path 的官方资产（官方鼠标造型走这条）时用它换成可拖动的 poly。
+function samplePath(path){
+  const steps=Math.max(1,Math.min(64,path.steps||12));
+  let cur=path.start.slice(),out=[cur.slice()];
+  for(const seg of (path.segments||[])){
+    if(seg[0]==='L'){cur=seg.slice(1);out.push(cur.slice());}
+    else if(seg[0]==='Q'){
+      const c=[seg[1],seg[2]],to=[seg[3],seg[4]];
+      for(let i=1;i<steps;i++){const t=i/steps,u=1-t;
+        out.push([u*u*cur[0]+2*u*t*c[0]+t*t*to[0],u*u*cur[1]+2*u*t*c[1]+t*t*to[1]]);}
+      cur=to;out.push(cur.slice());
+    }
+    // Z：闭合由绘制层补首点，这里不动
+  }
+  if(path.normalize===false)return out;
+  let a=Infinity,b=Infinity,c=-Infinity,d=-Infinity;
+  for(const p of out){a=Math.min(a,p[0]);b=Math.min(b,p[1]);c=Math.max(c,p[0]);d=Math.max(d,p[1]);}
+  const sx=c>a?c-a:1,sy=d>b?d-b:1;
+  return out.map(p=>[(p[0]-a)/sx,(p[1]-b)/sy]);
+}
+// 任何实质改动都把「方案」从预设切成自定义；ID 同步加 _custom
+function markCustom(){
+  if(S.custom)return;
+  S.custom=true;
+  const ps=$('preset');if(ps)ps.value='__custom';
+  S.doc.id=(S.doc.id||'layout').replace(/_custom$/,'')+'_custom';
+  $('docId').value=S.doc.id;
+}
+const stateNow=()=>clone({items:S.items,groups:S.groups,doc:S.doc,custom:S.custom});
+const HISTORY_LIMIT=60; // 撤销/重做栈上限（snapshot 与拖拽压栈共用）
+function syncDocInputs(){
+  $('docName').value=S.doc.name;$('docId').value=S.doc.id;
+  $('docW').value=S.doc.w;$('docH').value=S.doc.h;
+  $('preset').value=S.custom?'__custom':(S.doc.id||'__custom');
+}
+function clearSelection(){S.sel=-1;S.multi=[];}
+// 鼠标机身删光后不要把整张布局留在「线稿」模式（加鼠标时 addFullMouse 会置 true）
+function refreshOutline(){S.doc.outline=S.items.some(it=>it.code===null&&it.kind!=='indicator');}
+function applyState(s){
+  S.items=s.items;S.groups=s.groups||{};S.doc=s.doc;S.custom=!!s.custom;
+  clearSelection();syncDocInputs();
+}
+function snapshot(){
+  const before=stateNow();   // 先取「修改前」快照，再改 id——否则撤销回不到原预设
+  markCustom();
+  S.undo.push(before);if(S.undo.length>HISTORY_LIMIT)S.undo.shift();S.redo.length=0;
+}
+function undo(){if(!S.undo.length)return;S.redo.push(stateNow());applyState(S.undo.pop());renderAll();status('已撤销');}
+function redo(){if(!S.redo.length)return;S.undo.push(stateNow());applyState(S.redo.pop());renderAll();status('已重做');}
+function syncAlignButtons(){
+  const row=$('alignOps');if(!row)return;
+  const n=S.multi.length>1?S.multi.length:0;
+  row.querySelectorAll('button[data-align],button[data-gap-align]').forEach(b=>{
+    const m=b.dataset.align||b.dataset.gapAlign;
+    b.disabled=!n||(['hdist','vdist'].includes(m)&&n<3);
+  });
+}
+function syncHistoryButtons(){
+  const u=$('btnUndo'),r=$('btnRedo');
+  if(u){u.disabled=!S.undo.length;u.title=S.undo.length?`Ctrl+Z（可撤销 ${S.undo.length} 步）`:'没有可撤销的操作';}
+  if(r){r.disabled=!S.redo.length;r.title=S.redo.length?`Ctrl+Shift+Z（可重做 ${S.redo.length} 步）`:'没有可重做的操作';}
+}
+
+// 官方派生的鼠标零件带 srcPath / at：放回去时保留真实 path 与预设原始位置。
+function makeItem(pid,x,y,grp){
+  const def=PARTS[pid],it={pid,name:def.name,code:def.code,role:def.role,poly:clone(def.poly),
+    noNorm:!!def.noNorm,kind:def.kind,srcPath:def.srcPath?clone(def.srcPath):null,
+    // 按键文本：官方预设派生（库里显示名 ≠ 键帽 text），鼠标键固定空格；extra 存 shift_text/caps/pad 等契约字段
+    text:def.text!==undefined?def.text:(def.code&&/^(Mouse|Wheel)/.test(def.code)?' ':def.name),
+    extra:pickExtra(def),row:null,
+    x:r4(x??def.x??(S.doc.w-def.w)/2),y:r4(y??def.y??(S.doc.h-def.h)/2),w:def.w,h:def.h};
+  if(grp)it.grp=grp;
+  return it;
+}
+function nextFreeSpot(def){
+  const last=S.items[S.items.length-1];
+  if(last&&last.code!==null){ // 连续点键帽时接在最后一件右侧，直接码出一行
+    const nx=r4(last.x+last.w+0.25);
+    if(nx+def.w<=S.doc.w&&last.y+def.h<=S.doc.h)return [nx,last.y];
+  }
+  const mx=Math.max(0,S.doc.w-def.w),my=Math.max(0,S.doc.h-def.h);
+  for(let y=0;y<=my;y+=0.5)for(let x=0;x<=mx;x+=0.5){
+    if(S.items.every(o=>x+def.w<=o.x||o.x+o.w<=x||y+def.h<=o.y||o.y+o.h<=y))return [r4(x),r4(y)];
+  }
+  return [r4(mx/2),r4(my/2)];
+}
+function addPart(pid,x,y){
+  const def=PARTS[pid];if(!def)return;
+  // 移动指示是鼠标的附属零件，单独成局导出的布局过不了生产校验
+  if(def.kind==='indicator'&&!S.items.length){status('移动指示要配合鼠标或按键使用，请先放一个零件');return;}
+  snapshot();clearSelection();
+  const spot=(x==null||y==null)?nextFreeSpot(def):[x,y];
+  const it=makeItem(pid,spot[0],spot[1]);
+  S.items.push(it);S.sel=S.items.length-1;
+  // 线稿口径只按内容判：单独拖进来的「机身」也要走同一条规则（载入/整只鼠标/删除都调）。
+  refreshOutline();renderAll();status('已添加 '+it.name);
+}
+
+// ── 整只鼠标：编辑器内部成组，导出仍是官方扁平 JSON ──────────────────────
+let groupSeq=0;
+const newGroupId=()=>'g'+(++groupSeq).toString(36)+Date.now().toString(36).slice(-4);
+function boundsOf(list){
+  let x=Infinity,y=Infinity,x2=-Infinity,y2=-Infinity;
+  for(const s of list){x=Math.min(x,s.x);y=Math.min(y,s.y);x2=Math.max(x2,s.x+s.w);y2=Math.max(y2,s.y+s.h);}
+  return {x,y,w:x2-x,h:y2-y};
+}
+function groupItems(grp){const out=[];for(let i=0;i<S.items.length;i++)if(S.items[i].grp===grp)out.push({it:S.items[i],i});return out;}
+function groupBounds(grp){const list=groupItems(grp);return list.length?boundsOf(list.map(o=>o.it)):null;}
+function selGroup(){const it=S.items[S.sel];return it&&it.grp?it.grp:null;}
+function groupStates(grp){return groupItems(grp).map(({it,i})=>({i,x:it.x,y:it.y,w:it.w,h:it.h}));}
+// 基于保存的初始状态做绝对变换，避免连续拖动累积误差。
+function scaleFromBase(base,factor){
+  const b=boundsOf(base),cx=b.x+b.w/2,cy=b.y+b.h/2;
+  for(const s of base){const it=S.items[s.i];if(!it)continue;
+    it.x=r4(cx+(s.x-cx)*factor);it.y=r4(cy+(s.y-cy)*factor);
+    it.w=r4(s.w*factor);it.h=r4(s.h*factor);}
+}
+function scaleGroupBy(grp,factor){
+  if(!(factor>0)||factor===1)return false;
+  const base=groupStates(grp);if(!base.length)return false;
+  scaleFromBase(base,factor);return true;
+}
+// 组的尺寸只认一个真源：外接框的宽/高（单位 u，与画布同单位）。倍率不另存一份——
+// 它是「相对成组那一刻」的数，中途改过成员几何就成了假读数。
+// 目标宽 / 目标高任给一个，另一个按比例算回；返回缩放后的外接框给输入框回填。
+function setGroupSize(grp,w,h){
+  const b=groupBounds(grp);if(!b)return null;
+  const f=w>0?w/b.w:(h>0?h/b.h:0);
+  if(!(f>0))return null;
+  scaleGroupBy(grp,f);return groupBounds(grp);
+}
+function moveGroupBy(grp,dx,dy){for(const {it} of groupItems(grp)){it.x=r4(it.x+dx);it.y=r4(it.y+dy);}}
+function addFullMouse(prefix,x,y){
+  const ids=MOUSE_LIBS[prefix]||[];if(!ids.length)return;
+  snapshot();
+  const grp=newGroupId();
+  S.groups[grp]={name:'鼠标 '+prefix.slice(-1)};
+  const defs=ids.map(pid=>({pid,def:PARTS[pid]}));
+  const b=boundsOf(defs.map(({def})=>({x:def.x??0,y:def.y??0,w:def.w,h:def.h})));
+  const ox=(x==null?(S.doc.w-b.w)/2:x)-b.x,oy=(y==null?(S.doc.h-b.h)/2:y)-b.y;
+  for(const {pid,def} of defs)S.items.push(makeItem(pid,(def.x??0)+ox,(def.y??0)+oy,grp));
+  refreshOutline(); // 线稿鼠标与官方鼠标预设一致（与载入/导入同一条按内容判的规则）
+  S.sel=S.items.length-1;
+  renderAll();status('已加入整只鼠标（'+defs.length+' 件，含移动指示）：右侧「宽 / 高」输数字即整组等比缩放，拖右下角手柄同样');
+}
+function ungroup(grp){
+  if(!grp||!S.groups[grp])return;
+  snapshot();
+  for(const {it} of groupItems(grp))delete it.grp;
+  delete S.groups[grp];renderAll();status('已解散组，零件可单独编辑');
+}
+function resize(){
+  // 画布尺寸由 CSS 弹性布局决定（flex:1 1 0），这里只把位图尺寸对齐 CSS 尺寸。
+  // 旧写法 clientHeight-315 是魔法数：浏览器缩放令头部/按钮换行后就会把底部元素挤出可视区。
+  const dpr=window.devicePixelRatio||1;
+  const w=Math.max(120,Math.round(cv.clientWidth)),h=Math.max(100,Math.round(cv.clientHeight));
+  if(cv.width!==Math.round(w*dpr)||cv.height!==Math.round(h*dpr)){
+    cv.width=Math.round(w*dpr);cv.height=Math.round(h*dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+  }
+  draw();
+}
+let view={s:1,ox:0,oy:0};
+let viewPan={x:0,y:0}; // 滚轮以光标为中心缩放时累积的平移量
+function updateView(){
+  // 用 CSS 像素（clientWidth/Height）算布局：ctx 已 setTransform(dpr)，用物理像素会双重缩放
+  const cw=cv.clientWidth||cv.width,ch=cv.clientHeight||cv.height;
+  const s=S.zoom/100*Math.min(cw/(S.doc.w+2),ch/(S.doc.h+2));
+  view={s,ox:(cw-S.doc.w*s)/2+viewPan.x,oy:(ch-S.doc.h*s)/2+viewPan.y};
+  const zb=$('zoomBadge'),zt=Math.round(S.zoom)+'%';
+  if(zb&&zb.textContent!==zt)zb.textContent=zt;   // 右下角浮标：只显示百分比
+}
+const sx=u=>view.ox+u*view.s, sy=u=>view.oy+u*view.s;
+const ux=px=>(px-view.ox)/view.s, uy=py=>(py-view.oy)/view.s;
+
+function worldVerts(it){return it.poly.map(([x,y])=>[it.x+x*it.w,it.y+y*it.h]);}
+function draw(){
+  updateView();ctx.clearRect(0,0,cv.width,cv.height);
+  // 画布边界
+  ctx.strokeStyle='#bbb';ctx.lineWidth=1;ctx.strokeRect(sx(0),sy(0),S.doc.w*view.s,S.doc.h*view.s);
+  if(S.grid){ctx.strokeStyle='#e8e8e2';ctx.lineWidth=1;const step=1;
+    for(let x=0;x<=S.doc.w;x+=step){ctx.beginPath();ctx.moveTo(sx(x),sy(0));ctx.lineTo(sx(x),sy(S.doc.h));ctx.stroke();}
+    for(let y=0;y<=S.doc.h;y+=step){ctx.beginPath();ctx.moveTo(sx(0),sy(y));ctx.lineTo(sx(S.doc.w),sy(y));ctx.stroke();}}
+  // 零件：组内成员一起高亮，组包围框在循环后统一画
+  const sg=selGroup(),picked=pickedSet();
+  S.items.forEach((it,i)=>{
+    const isPicked=picked.has(i)||(!!sg&&it.grp===sg);
+    if(it.kind==='indicator'){
+      // 移动指示是零件库里的一件，不再全局常驻
+      const cx=sx(it.x+it.w/2),cy=sy(it.y+it.h/2),r=it.w/2*view.s;
+      ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.strokeStyle=isPicked?'#185fa5':'#999';ctx.setLineDash([3,3]);ctx.lineWidth=isPicked?2:1;ctx.stroke();ctx.setLineDash([]);
+      ctx.beginPath();ctx.arc(cx,cy,Math.max(3,r*0.13),0,Math.PI*2);ctx.fillStyle=isPicked?'#185fa5':'#666';ctx.fill();
+    }else{
+      const vs=worldVerts(it);ctx.beginPath();ctx.moveTo(sx(vs[0][0]),sy(vs[0][1]));
+      for(let k=1;k<vs.length;k++)ctx.lineTo(sx(vs[k][0]),sy(vs[k][1]));ctx.closePath();
+      const line=S.doc.outline;
+      if(!line)ctx.fillStyle=colorOf(it.role),ctx.fill();
+      if(isPicked){ctx.fillStyle='rgba(24,95,165,0.28)';ctx.fill();} // 选中明显高亮，密集键位一眼可见
+      ctx.strokeStyle=isPicked?'#185fa5':(line?'#333':'#fff');ctx.lineWidth=isPicked?2.5:(line?1.6:1.2);ctx.stroke();
+      // 按键文本：画在零件正中，字号随零件尺寸与缩放走；太小时不画避免糊成一团
+      // ★ 预览即导出：装饰件（code===null：机身 / 移动指示）运行时没有文字字段，画布上也不许出现文字
+      const label=it.code===null?'':(it.text!=null?String(it.text):(it.name||'')).trim();
+      if(label&&view.s>=12){
+        const maxW=Math.max(4,it.w*view.s-5);
+        let fs=Math.max(7,Math.min(it.h*view.s*0.42,14));
+        ctx.font=Math.round(fs)+'px system-ui,sans-serif';
+        const tw=ctx.measureText(label).width;
+        if(tw>maxW&&tw>0){fs=Math.max(6,fs*maxW/tw);ctx.font=Math.round(fs)+'px system-ui,sans-serif';}
+        ctx.textAlign='center';ctx.textBaseline='middle';
+        ctx.fillStyle=line?'#222':'rgba(255,255,255,0.92)';
+        ctx.save();ctx.beginPath();ctx.rect(sx(it.x)+1,sy(it.y)+1,it.w*view.s-2,it.h*view.s-2);ctx.clip();
+        ctx.fillText(label,sx(it.x+it.w/2),sy(it.y+it.h/2),maxW);ctx.restore();
+      }
+    }
+    if(sg&&it.grp===sg)return;
+    if(i===S.sel){ // 单件选中框 + 尺寸手柄提示
+      ctx.strokeStyle='#185fa5';ctx.setLineDash([4,3]);ctx.lineWidth=1;
+      ctx.strokeRect(sx(it.x),sy(it.y),it.w*view.s,it.h*view.s);ctx.setLineDash([]);
+      ctx.fillStyle='#185fa5';ctx.fillRect(sx(it.x+it.w)-4,sy(it.y+it.h)-4,8,8);
+    }
+  });
+  if(sg){const b=groupBounds(sg);if(b){
+    ctx.strokeStyle='#185fa5';ctx.setLineDash([6,3]);ctx.lineWidth=2;
+    ctx.strokeRect(sx(b.x),sy(b.y),b.w*view.s,b.h*view.s);ctx.setLineDash([]);
+    ctx.fillStyle='#185fa5';ctx.fillRect(sx(b.x+b.w)-6,sy(b.y+b.h)-6,12,12);
+  }}
+  // 多选包围框：把所选零件圈在一起，配合工具栏对齐 / 等间隔
+  if(S.multi.length>1){const its=S.multi.map(i=>S.items[i]).filter(Boolean);
+    if(its.length>1){const b=boundsOf(its);
+      ctx.strokeStyle='#185fa5';ctx.setLineDash([6,3]);ctx.lineWidth=1.5;
+      ctx.strokeRect(sx(b.x),sy(b.y),b.w*view.s,b.h*view.s);ctx.setLineDash([]);
+      ctx.fillStyle='rgba(24,95,165,0.08)';ctx.fillRect(sx(b.x),sy(b.y),b.w*view.s,b.h*view.s);
+      ctx.font='11px system-ui';ctx.textAlign='left';ctx.textBaseline='bottom';
+      ctx.fillStyle='#185fa5';ctx.fillText('已选 '+its.length+' 件',sx(b.x),sy(b.y)-3);
+    }}
+  // 橡皮筋框选矩形
+  if(drag&&drag.mode==='band'&&drag.moved){
+    const x=Math.min(drag.x0,drag.x1),y=Math.min(drag.y0,drag.y1);
+    const w=Math.abs(drag.x1-drag.x0),h=Math.abs(drag.y1-drag.y0);
+    ctx.fillStyle='rgba(24,95,165,0.10)';ctx.fillRect(x,y,w,h);
+    ctx.strokeStyle='#185fa5';ctx.setLineDash([4,3]);ctx.lineWidth=1;ctx.strokeRect(x,y,w,h);ctx.setLineDash([]);
+  }
+  drawMinimap();
+}
+/* 鸟瞰图（minimap）：只在文档超出视口时显示，点/拖跳转视口。
+   与 viewPan 同一套平移量：小画布坐标 → 世界坐标 → 视口中心 → viewPan。 */
+const mm=document.getElementById('minimap'),mctx=mm.getContext('2d');
+let mmDrag=false;
+function minimapLayout(){
+  const mw=mm.clientWidth,mh=mm.clientHeight;
+  const k=Math.min((mw-8)/S.doc.w,(mh-8)/S.doc.h);
+  return {k,ox:(mw-S.doc.w*k)/2,oy:(mh-S.doc.h*k)/2,mw,mh};
+}
+function drawMinimap(){
+  const cw=cv.clientWidth||cv.width,ch=cv.clientHeight||cv.height;
+  // 文档在任一轴超出视口才显示（看图软件同款：装得下就不碍事）。
+  const over=view.s*S.doc.w>cw+1||view.s*S.doc.h>ch+1;
+  mm.style.display=over?'block':'none';
+  if(!over)return;
+  const dpr=window.devicePixelRatio||1;
+  const L=minimapLayout();
+  if(mm.width!==Math.round(L.mw*dpr)||mm.height!==Math.round(L.mh*dpr)){
+    mm.width=Math.round(L.mw*dpr);mm.height=Math.round(L.mh*dpr);
+  }
+  mctx.setTransform(dpr,0,0,dpr,0,0);
+  mctx.clearRect(0,0,L.mw,L.mh);
+  mctx.fillStyle='#fff';mctx.fillRect(0,0,L.mw,L.mh);
+  mctx.strokeStyle='#bbb';mctx.lineWidth=1;
+  mctx.strokeRect(L.ox,L.oy,S.doc.w*L.k,S.doc.h*L.k);
+  S.items.forEach(it=>{
+    mctx.fillStyle=colorOf(it.role);
+    mctx.fillRect(L.ox+it.x*L.k,L.oy+it.y*L.k,Math.max(1,it.w*L.k),Math.max(1,it.h*L.k));
+  });
+  // 当前视口矩形（世界坐标反算）：超出画布的部分夹到文档范围内。
+  const vx=Math.max(0,Math.min(S.doc.w,ux(0))),vy=Math.max(0,Math.min(S.doc.h,uy(0)));
+  const vx2=Math.max(0,Math.min(S.doc.w,ux(cw))),vy2=Math.max(0,Math.min(S.doc.h,uy(ch)));
+  mctx.strokeStyle='#185fa5';mctx.lineWidth=2;
+  mctx.strokeRect(L.ox+vx*L.k,L.oy+vy*L.k,(vx2-vx)*L.k,(vy2-vy)*L.k);
+  mctx.fillStyle='rgba(24,95,165,.10)';
+  mctx.fillRect(L.ox+vx*L.k,L.oy+vy*L.k,(vx2-vx)*L.k,(vy2-vy)*L.k);
+}
+function minimapJump(e){
+  const r=mm.getBoundingClientRect(),L=minimapLayout();
+  const wx=((e.clientX-r.left)-L.ox)/L.k,wy=((e.clientY-r.top)-L.oy)/L.k;
+  const cw=cv.clientWidth||cv.width,ch=cv.clientHeight||cv.height;
+  /* 让点中的位置成为视口中心。两处易错点：
+     ① 符号：ox 变大 = 图往右走 = 视口世界中心变小，所以平移量是「当前中心 - 目标」；
+     ② 括号：视口中心 = (ux(0)+ux(cw))/2，写成 ux(0)+ux(cw)/2 只除了一半，落点会偏。 */
+  viewPan.x+=(((ux(0)+ux(cw))/2)-wx)*view.s;
+  viewPan.y+=(((uy(0)+uy(ch))/2)-wy)*view.s;
+  draw();
+}
+mm.addEventListener('pointerdown',e=>{mmDrag=true;mm.setPointerCapture(e.pointerId);minimapJump(e);});
+mm.addEventListener('pointermove',e=>{if(mmDrag)minimapJump(e);});
+mm.addEventListener('pointerup',()=>mmDrag=false);
+mm.addEventListener('pointercancel',()=>mmDrag=false);
+function groupHandleHit(px,py){
+  const grp=selGroup();if(!grp)return false;const b=groupBounds(grp);if(!b)return false;
+  const hx=sx(b.x+b.w)-6,hy=sy(b.y+b.h)-6;
+  return px>=hx-4&&px<=hx+16&&py>=hy-4&&py<=hy+16;
+}
+function status(s){$('status').textContent=s;}
+// 拖动帧只更新坐标 / 尺寸输入框的值，不重建整个属性面板（避免掉帧与焦点丢失）
+function syncPosInputs(){
+  if(S.multi.length>1||S.sel<0)return;const it=S.items[S.sel];if(!it)return;
+  // 组手势中：右侧 X/Y/宽/高 必须跟着手势走，否则松手前读的还是按下前的数
+  const g=it.grp&&S.groups[it.grp]?it.grp:null;
+  if(g){const b=groupBounds(g);if(!b)return;
+    const set=(id,v)=>{const el=$(id);if(el&&document.activeElement!==el)el.value=r4(v);};
+    set('gX',b.x);set('gY',b.y);set('gW',b.w);set('gH',b.h);return;}
+  const x=$('pX'),y=$('pY');
+  if(x&&document.activeElement!==x)x.value=it.x;
+  if(y&&document.activeElement!==y)y.value=it.y;
+}
+
+function hit(px,py){
+  const dpr=window.devicePixelRatio||1,PAD=3;
+  // 第一遍：包围盒只做粗筛，命中与否由精确多边形决定
+  for(let i=S.items.length-1;i>=0;i--){const it=S.items[i];
+    if(px<sx(it.x)-PAD||px>sx(it.x+it.w)+PAD||py<sy(it.y)-PAD||py>sy(it.y+it.h)+PAD)continue;
+    const vs=worldVerts(it);
+    ctx.beginPath();ctx.moveTo(sx(vs[0][0]),sy(vs[0][1]));
+    for(let k=1;k<vs.length;k++)ctx.lineTo(sx(vs[k][0]),sy(vs[k][1]));ctx.closePath();
+    // isPointInPath 收的是未受 CTM 影响的物理坐标，指针坐标要先乘 dpr
+    if(ctx.isPointInPath(px*dpr,py*dpr))return i;
+  }
+  // 第二遍：3px 容差只给矩形键（异形机身/鼠标键不参与），密集键位也好点
+  for(let i=S.items.length-1;i>=0;i--){const it=S.items[i];if(it.poly.length!==4)continue;
+    if(px>=sx(it.x)-PAD&&px<=sx(it.x+it.w)+PAD&&py>=sy(it.y)-PAD&&py<=sy(it.y+it.h)+PAD)return i;
+  }
+  return -1;
+}
+// 吸附按轴分离：Y 轴参照画布高与他人 y，不再误用宽/x；取最近目标而非首个命中。
+function snapVal(v,self,axis='x',exclude){
+  if(!S.snap)return r4(v);
+  const span=axis==='x'?S.doc.w:S.doc.h;
+  const targets=[0,span/2,span,0.5,1,1.5,2];
+  for(const o of S.items){
+    if(o===self||(exclude&&exclude.has(o)))continue;
+    const a=o[axis],len=axis==='x'?o.w:o.h;
+    targets.push(a,a+len,a+len/2);
+  }
+  let best=null,dist=8/view.s;
+  for(const t of targets){const d=Math.abs(v-t);if(d<=dist){dist=d;best=t;}}
+  return best===null?r4(v):r4(best);
+}
+// 组移动时只吸附外部零件，不吸附自己的成员，避免整体跳动。
+function snapGroupVal(v,grp,axis='x'){
+  return snapVal(v,null,axis,new Set(S.items.filter(o=>o.grp===grp)));
+}
+
+let drag=null;
+function pushDragUndo(){ // 首次真正移动时，把按下前的状态压回 undo 栈
+  markCustom();S.undo.push(drag.beforeState);if(S.undo.length>HISTORY_LIMIT)S.undo.shift();S.redo.length=0;drag.moved=true;
+}
+cv.addEventListener('pointerdown',e=>{
+  const r=cv.getBoundingClientRect(),px=e.clientX-r.left,py=e.clientY-r.top;
+  // 选中组的右下角手柄优先：拖动即整组等比缩放（仅单选组时）
+  if(groupHandleHit(px,py)){
+    const grp=selGroup(),b=groupBounds(grp);
+    drag={mode:'scale',grp,base:groupStates(grp),b,px,py,moved:false,beforeState:stateNow()};
+    cv.setPointerCapture(e.pointerId);status('整组缩放中：等比拖动，右下角输入框实时读当前宽 / 高');return;
+  }
+  const i=hit(px,py);
+  // Ctrl / Shift+点击：把零件（或整组）加入/移出多选——两种修饰键都支持，与主流软件一致
+  const addSel=e.ctrlKey||e.metaKey||e.shiftKey;
+  if(addSel&&i>=0){
+    const it=S.items[i];
+    const ids=it.grp&&S.groups[it.grp]?groupItems(it.grp).map(o=>o.i):[i];
+    const set=new Set(S.multi);
+    const allIn=ids.every(id=>set.has(id));
+    for(const id of ids){if(allIn)set.delete(id);else set.add(id);}
+    S.multi=[...set].sort((a,b)=>a-b);
+    S.sel=S.multi.length?S.multi[S.multi.length-1]:-1;
+    drag=null;renderProps();renderLayers();draw();
+    status('已选 '+S.multi.length+' 件：Ctrl/Shift+点选追加/取消，空白处拖动框选；工具栏与右侧面板可对齐/等间隔');
+    return;
+  }
+  // 空白处按下：启动橡皮筋框选（Ctrl/Shift 空白 = 在现有基础上追加框选）
+  if(i<0){
+    if(!addSel){S.multi=[];S.sel=-1;}
+    drag={mode:'band',x0:px,y0:py,x1:px,y1:py,moved:false,append:addSel};
+    cv.setPointerCapture(e.pointerId);draw();status('拖动框选零件…');return;
+  }
+  const it=S.items[i],grp=it.grp||null;
+  // 点在多选成员上：整体移动所有选中零件
+  if(S.multi.length>1&&S.multi.includes(i)){
+    const base=selList().map(idx=>{const o=S.items[idx];return {i:idx,x:o.x,y:o.y};});
+    drag={mode:'moveMulti',px,py,base,moved:false,beforeState:stateNow()};
+    cv.setPointerCapture(e.pointerId);
+    status('已选 '+base.length+' 件：拖动整体移动（可配合对齐/等间隔）');return;
+  }
+  S.multi=[];S.sel=i;renderProps();renderLayers();draw();
+  if(i>=0){const it2=S.items[i],grp2=it2.grp||null;
+    drag={mode:'move',i,grp:grp2,px,py,dx:px-sx(it2.x),dy:py-sy(it2.y),
+          startX:it2.x,startY:it2.y,base:grp2?groupStates(grp2):null,
+          moved:false,beforeState:stateNow()};
+    cv.setPointerCapture(e.pointerId);
+    status(grp2?'已选中整只鼠标：拖动整体移动，右下角手柄等比缩放':'已选中 '+it2.name+'（拖动可移动，Shift+点击可追加多选）');
+  }else status('未选中零件');
+});
+cv.addEventListener('pointermove',e=>{
+  if(!drag)return;const r=cv.getBoundingClientRect(),px=e.clientX-r.left,py=e.clientY-r.top;
+  // 3px 死区：点击时的轻微抖动不触发吸附，避免零件跳位
+  if(!drag.moved&&Math.abs(px-drag.px)<3&&Math.abs(py-drag.py)<3)return;
+  // 橡皮筋：只更新矩形重画，不动零件
+  if(drag.mode==='band'){drag.x1=px;drag.y1=py;drag.moved=true;draw();return;}
+  if(!drag.moved)pushDragUndo();
+  if(drag.mode==='scale'){
+    // 以组中心为锚，手柄方向为缩放因子；等比，鼠标造型不变形
+    const b=drag.b,cx=b.x+b.w/2,cy=b.y+b.h/2;
+    const denom=(b.x+b.w-cx)||1;
+    const f=Math.max(0.15,Math.min(8,(ux(px)-cx)/denom));
+    scaleFromBase(drag.base,f);
+  }else if(drag.mode==='moveMulti'){
+    // 多选整体移动：以第一件为吸附参考，所有选中件同位移
+    const f0=S.items[drag.base[0].i];
+    let dx=ux(px)-ux(drag.px),dy=uy(py)-uy(drag.py);
+    const moving=new Set(drag.base.map(b=>S.items[b.i])); // 一起动的成员不能当吸附目标
+    dx=snapVal(drag.base[0].x+dx,f0,'x',moving)-drag.base[0].x;
+    dy=snapVal(drag.base[0].y+dy,f0,'y',moving)-drag.base[0].y;
+    for(const b of drag.base){const o=S.items[b.i];o.x=r4(b.x+dx);o.y=r4(b.y+dy);}
+  }else{
+    const it=S.items[drag.i];
+    const tx=drag.grp?snapGroupVal(ux(px-drag.dx),drag.grp,'x'):snapVal(ux(px-drag.dx),it,'x');
+    const ty=drag.grp?snapGroupVal(uy(py-drag.dy),drag.grp,'y'):snapVal(uy(py-drag.dy),it,'y');
+    if(drag.grp){
+      for(const s of drag.base){const member=S.items[s.i];
+        member.x=r4(s.x+(tx-drag.startX));member.y=r4(s.y+(ty-drag.startY));}
+    }else{it.x=tx;it.y=ty;}
+  }
+  draw();syncPosInputs();
+});
+cv.addEventListener('pointerup',()=>{
+  if(drag&&drag.mode==='band'){
+    if(drag.moved){
+      const x0=ux(Math.min(drag.x0,drag.x1)),x1=ux(Math.max(drag.x0,drag.x1));
+      const y0=uy(Math.min(drag.y0,drag.y1)),y1=uy(Math.max(drag.y0,drag.y1));
+      const set=new Set(drag.append?S.multi:[]);
+      for(let i=0;i<S.items.length;i++){const it=S.items[i];
+        if(it.grp&&S.groups[it.grp]){ // 成组零件整组选入，保持鼠标造型刚性
+          if(groupItems(it.grp).some(({it:member})=>member.x+member.w>=x0&&member.x<=x1&&member.y+member.h>=y0&&member.y<=y1))
+            for(const o of groupItems(it.grp))set.add(o.i);
+          continue;
+        }
+        if(it.x+it.w>=x0&&it.x<=x1&&it.y+it.h>=y0&&it.y<=y1)set.add(i);}
+      S.multi=[...set].sort((a,b)=>a-b);
+      S.sel=S.multi.length?S.multi[S.multi.length-1]:-1;
+      status(S.multi.length?('框选了 '+S.multi.length+' 件：工具栏 ⇤左/右⇥/顶/底 与 ↔↕ 等间隔可用'):'框选范围内没有零件');
+    }
+    drag=null;renderProps();renderLayers();draw();return;
+  }
+  const moved=!!(drag&&drag.moved);
+  drag=null;
+  if(moved)renderAll(); // 手势结束才重建属性面板 / 存草稿
+});
+cv.addEventListener('keydown',e=>{
+  const ids=selList();if(!ids.length)return;
+  const step=e.shiftKey?0.5:0.1;
+  let dx=0,dy=0;if(e.key==='ArrowLeft')dx=-step;else if(e.key==='ArrowRight')dx=step;else if(e.key==='ArrowUp')dy=-step;else if(e.key==='ArrowDown')dy=step;
+  if(dx||dy){e.preventDefault();snapshot();
+    const multi=S.multi.length>1;
+    for(const i of ids){const it=S.items[i];
+      // 单选成组件仍整组移动；多选时逐件同位移（多选成员整组一起选入，相对关系不变）
+      if(!multi&&it.grp&&S.groups[it.grp])moveGroupBy(it.grp,dx,dy);
+      else{it.x=r4(it.x+dx);it.y=r4(it.y+dy);}}
+    renderAll();}
+  if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();delSel();}
+});
+document.addEventListener('keydown',e=>{
+  // 所有画布快捷键都先让位给输入框的原生编辑行为
+  const tag=(e.target&&e.target.tagName)||'';
+  if(/^(INPUT|TEXTAREA|SELECT)$/.test(tag)||e.target.isContentEditable)return;
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?redo():undo();}
+  if(e.key==='Escape'&&(S.multi.length||S.sel>=0)){clearSelection();renderAll();status('已取消选择');}
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='c'){e.preventDefault();copyParts();}
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='v'){e.preventDefault();pasteParts();}
+});
+
+function delSel(){
+  const ids=S.multi.length>1?S.multi.slice():(S.sel>=0?[S.sel]:[]);
+  if(!ids.length)return;snapshot();
+  const kill=new Set(ids),groups=new Set();
+  for(const i of ids){const it=S.items[i];if(it&&it.grp&&S.groups[it.grp])groups.add(it.grp);}
+  // 成组零件删除时整组带走（含多选只勾了组内部分成员的情况）
+  if(groups.size)for(let i=0;i<S.items.length;i++){const it=S.items[i];
+    if(it.grp&&groups.has(it.grp))kill.add(i);}
+  const n=kill.size;
+  S.items=S.items.filter((_,i)=>!kill.has(i));
+  for(const g of groups)delete S.groups[g];
+  clearSelection();refreshOutline();renderAll();
+  status('已删除 '+n+' 个零件'+(groups.size?('（含 '+groups.size+' 个整组）'):''));
+}
+
+// 零件剪贴板（只存编辑态零件，与「复制 JSON」的浏览器剪贴板互不干扰）
+let partClipboard=null;
+function copyParts(){
+  const ids=selList();if(!ids.length){status('先选中要复制的零件');return;}
+  const set=new Set(ids);
+  for(const i of ids){const g=S.items[i]&&S.items[i].grp;
+    if(g)for(const o of groupItems(g))set.add(o.i);} // 组内零件整组复制
+  partClipboard={items:[...set].sort((a,b)=>a-b).map(i=>clone(S.items[i])),
+    groups:[...set].map(i=>S.items[i].grp).filter(g=>g&&S.groups[g])
+      .filter((g,i,a)=>a.indexOf(g)===i).map(g=>clone(S.groups[g])),
+    grpIds:[...set].map(i=>S.items[i].grp).filter(g=>g&&S.groups[g]).filter((g,i,a)=>a.indexOf(g)===i)};
+  status('已复制 '+partClipboard.items.length+' 件（Ctrl+V 粘贴）');
+}
+function pasteParts(){
+  if(!partClipboard||!partClipboard.items.length){status('剪贴板里没有零件，请先 Ctrl+C');return;}
+  snapshot();
+  // 每个组生成新 id：粘贴出来的鼠标是独立组，不与原件联动
+  const remap={};
+  partClipboard.grpIds.forEach((old,i)=>remap[old]=newGroupId());
+  const fresh=partClipboard.items.map(it=>{const o=clone(it);o.x=r4(o.x+0.5);o.y=r4(o.y+0.5);
+    if(o.grp&&remap[o.grp])o.grp=remap[o.grp];return o;});
+  const base=S.items.length;
+  S.items.push(...fresh);
+  partClipboard.grpIds.forEach((old,i)=>{S.groups[remap[old]]=clone(partClipboard.groups[i]);});
+  S.multi=fresh.length>1?fresh.map((_,i)=>base+i):[];S.sel=base;
+  // 与 addPart/addFullMouse 同一条：粘贴也可能凭空带进机身，线稿判定要跟着内容走。
+  refreshOutline();renderAll();status('已粘贴 '+fresh.length+' 件（偏移 +0.5u）');
+}
+
+// 多选对齐与等间隔：作用于所选包围盒
+// left/right/top/bottom = 边缘对齐到包围盒对应边；
+// hdist/vdist = 排序后首尾不动，中间件按包围盒总长减去自身宽高后均分间隔。
+function alignSel(mode,gap){
+  let ids=S.multi.length>1?S.multi.slice():[];
+  if(ids.length<2){status('先框选或 Ctrl/Shift+点选至少 2 个零件');return;}
+  const names={left:'左对齐',right:'右对齐',top:'顶对齐',bottom:'底对齐',hdist:'水平等间隔',vdist:'垂直等间隔',hfixed:'水平固定间隔',vfixed:'垂直固定间隔'};
+  const fixed=mode==='hfixed'||mode==='vfixed';
+  if(fixed&&(!isFinite(gap)||gap<0)){status('请输入 ≥0 的固定间隔（单位 u）');return;}
+  if((mode==='hdist'||mode==='vdist')&&ids.length<3){status('等间隔至少需要 3 个零件（成组的鼠标算 1 件）');return;}
+  // 选中组内任一成员 = 整组参与；对齐时把组视作刚性单元，鼠标造型不被拆散
+  const all=new Set(ids);
+  for(const i of ids){const g=S.items[i]&&S.items[i].grp;
+    if(g&&S.groups[g])for(const o of groupItems(g))all.add(o.i);}
+  ids=[...all].sort((a,b)=>a-b);
+  const units=[],seen=new Set();
+  for(const i of ids){if(seen.has(i))continue;const it=S.items[i];
+    if(it.grp&&S.groups[it.grp]){
+      const members=groupItems(it.grp);members.forEach(o=>seen.add(o.i));
+      units.push({items:members.map(o=>o.it),b:boundsOf(members.map(o=>o.it))});
+    }else{seen.add(i);units.push({items:[it],b:{x:it.x,y:it.y,w:it.w,h:it.h}});}}
+  if(units.length<2){status('至少需要 2 个独立单元才能对齐');return;}
+  // 等间隔的失败校验必须在 snapshot 之前：空操作不能留历史、也不能误标为自定义
+  let gapAuto=0;
+  if(mode==='hdist'||mode==='vdist'){
+    const horiz=mode==='hdist',sorted=[...units].sort((a,b)=>horiz?a.b.x-b.b.x:a.b.y-b.b.y);
+    const first=sorted[0].b,last=sorted[sorted.length-1].b;
+    const span=horiz?(last.x+last.w-first.x):(last.y+last.h-first.y);
+    const sum=sorted.reduce((s,u)=>s+(horiz?u.b.w:u.b.h),0);
+    if(span<=sum){status('所选单元已重叠，无法等间隔');return;}
+    gapAuto=(span-sum)/(sorted.length-1);
+  }
+  snapshot();
+  const move=(u,dx,dy)=>{for(const o of u.items){if(dx)o.x=r4(o.x+dx);if(dy)o.y=r4(o.y+dy);}};
+  if(mode==='left'){const m=Math.min(...units.map(u=>u.b.x));for(const u of units)move(u,m-u.b.x,0);}
+  else if(mode==='right'){const m=Math.max(...units.map(u=>u.b.x+u.b.w));for(const u of units)move(u,m-(u.b.x+u.b.w),0);}
+  else if(mode==='top'){const m=Math.min(...units.map(u=>u.b.y));for(const u of units)move(u,0,m-u.b.y);}
+  else if(mode==='bottom'){const m=Math.max(...units.map(u=>u.b.y+u.b.h));for(const u of units)move(u,0,m-(u.b.y+u.b.h));}
+  else if(mode==='hdist'||mode==='vdist'){
+    const horiz=mode==='hdist';
+    units.sort((a,b)=>horiz?a.b.x-b.b.x:a.b.y-b.b.y);
+    const first=units[0].b,last=units[units.length-1].b;
+    let cur=horiz?first.x:first.y;
+    for(const u of units){if(horiz){move(u,cur-u.b.x,0);cur+=u.b.w+gapAuto;}
+      else{move(u,0,cur-u.b.y);cur+=u.b.h+gapAuto;}}
+  }else if(fixed){
+    // 固定间隔：从所选零件的最左/最上边缘起，按「宽/高 + 输入间隔」依次累加；
+    // 与「等间隔」不同，首尾不锁定——间距由用户输入值决定。
+    const horiz=mode==='hfixed';
+    units.sort((a,b)=>horiz?a.b.x-b.b.x:a.b.y-b.b.y);
+    let cur=Math.min(...units.map(u=>horiz?u.b.x:u.b.y));
+    for(const u of units){
+      if(horiz){move(u,cur-u.b.x,0);cur+=u.b.w+gap;}
+      else{move(u,0,cur-u.b.y);cur+=u.b.h+gap;}
+    }
+  }
+  renderAll();status('已对 '+ids.length+' 件（'+units.length+' 个单元）执行「'+names[mode]+'」'+(fixed?'，间隔 '+gap+'u':''));
+}
+
+function renderProps(){
+  const box=$('props');
+  syncAlignButtons();
+  if(S.sel<0){box.innerHTML='<div class="hint">先在画布上选中一个零件。框选 / Ctrl+Shift+点选可多选，多选后用画布下方的按钮对齐与排布。</div>';return;}
+  const it=S.items[S.sel],grp=it.grp;
+  if(S.multi.length>1){
+    // 多选属性：对齐 / 等间隔 / 批量删除
+    box.innerHTML=`
+      <div class="group-tag">多选 · ${S.multi.length} 件</div>
+      <div class="hint">拖动整体移动；方向键整体微调；Delete 全部删除。对齐 / 等间隔 / 固定间隔请用画布下方按钮。</div>
+      <div style="display:flex;gap:5px;margin-top:6px"><button class="mini" id="mDel">删除所选</button></div>`;
+    $('mDel').onclick=delSel;
+    return;
+  }
+  if(grp&&S.groups[grp]){
+    // 组属性：位置与宽/高都作用于整组，组内相对关系保持不变
+    const meta=S.groups[grp],b=groupBounds(grp);
+    box.innerHTML=`
+      <div class="group-tag">组 · ${esc(meta.name)}</div>
+      <div class="row"><label>组名</label><input type="text" id="gName" value="${esc(meta.name)}"></div>
+      <div class="row"><label>X / Y</label><input type="number" id="gX" step="0.1" value="${r4(b?b.x:0)}"><input type="number" id="gY" step="0.1" value="${r4(b?b.y:0)}"></div>
+      <div class="row"><label>宽 / 高</label><input type="number" id="gW" step="0.1" min="0.1" value="${r4(b?b.w:0)}"><input type="number" id="gH" step="0.1" min="0.1" value="${r4(b?b.h:0)}"></div>
+      <div class="hint">组内 ${groupItems(grp).length} 件是一个刚体：一起移动，改宽或改高都整组等比缩放（比例锁死、不变形）。要单独动某件先「解散组」。</div>
+      <div style="display:flex;gap:5px;margin-top:6px"><button class="mini" id="gUngroup">解散组</button><button class="mini" id="gDel">删除整组</button></div>`;
+    $('gName').onchange=e=>{snapshot();meta.name=e.target.value;renderLayers();};
+    const moveByInputs=()=>{const nb=groupBounds(grp);if(!nb)return;
+      const dx=(parseFloat($('gX').value)||0)-nb.x,dy=(parseFloat($('gY').value)||0)-nb.y;
+      snapshot();moveGroupBy(grp,dx,dy);renderAll();};
+    $('gX').onchange=moveByInputs;$('gY').onchange=moveByInputs;
+    const sizeBy=axis=>e=>{const v=parseFloat(e.target.value);
+      if(!(v>0)){renderAll();return;}          // 空值/非法值：回读当前尺寸，不动几何
+      snapshot();const nb=setGroupSize(grp,axis==='w'?v:0,axis==='w'?0:v);
+      status(nb?('整组 → '+r4(nb.w)+' × '+r4(nb.h)+'（组内等比缩放）'):'整组缩放失败：当前组没有零件');
+      renderAll();};
+    $('gW').onchange=sizeBy('w');$('gH').onchange=sizeBy('h');
+    $('gUngroup').onclick=()=>ungroup(grp);
+    $('gDel').onclick=()=>{snapshot();S.items=S.items.filter(x=>x.grp!==grp);delete S.groups[grp];clearSelection();refreshOutline();renderAll();status('已删除整组「'+meta.name+'」');};
+    return;
+  }
+  box.innerHTML=`
+    <div class="row"><label>名称</label><input type="text" id="pName" value="${esc(it.name)}"></div>
+    <div class="row"><label>按键文本</label><input type="text" id="pText" value="${esc(it.text??'')}" placeholder="画布与运行时显示的文本" ${it.code===null?'disabled':''}></div>
+    <div class="row"><label>X / Y</label><input type="number" id="pX" step="0.1" value="${it.x}"><input type="number" id="pY" step="0.1" value="${it.y}"></div>
+    <div class="row"><label>宽 / 高</label><input type="number" id="pW" step="0.1" value="${it.w}"><input type="number" id="pH" step="0.1" value="${it.h}"></div>
+    <div class="row"><label>键位 code</label><input type="text" id="pCode" value="${esc(it.code||'')}" ${it.code===null?'disabled':''}></div>
+    <div class="row"><label>配色 role</label><input type="text" id="pRole" value="${esc(it.role)}"></div>
+    <div style="display:flex;gap:5px;margin-top:6px"><button class="mini" id="pDel">删除</button></div>`;
+  const bind=(id,key,num)=>{const el=$(id);if(!el)return;el.onchange=()=>{snapshot();it[key]=num?parseFloat(el.value)||0:el.value;renderAll();};};
+  bind('pName','name');bind('pText','text');bind('pX','x',true);bind('pY','y',true);bind('pW','w',true);bind('pH','h',true);bind('pCode','code');bind('pRole','role');
+  $('pDel').onclick=delSel;
+}
+// 图层列表倒序显示：数组末尾=最上层。拖拽目标行的数组索引即插入位置。
+function reorderLayer(from,to){
+  if(from===to||from<0||to<0||from>=S.items.length||to>=S.items.length)return;
+  snapshot();
+  const picked=S.multi.map(i=>S.items[i]).filter(Boolean); // 先记住对象再重排，选区按对象重算
+  const [it]=S.items.splice(from,1);
+  S.items.splice(to,0,it);
+  S.multi=picked.map(o=>S.items.indexOf(o)).filter(i=>i>=0).sort((a,b)=>a-b);
+  S.sel=to;renderAll();status('已调整「'+it.name+'」的叠放顺序');
+}
+function renderLayers(){
+  const box=$('layers');box.innerHTML='';
+  S.items.slice().reverse().forEach((it,ri)=>{const idx=S.items.length-1-ri;
+    const d=document.createElement('div');d.className='layer-row'+(idx===S.sel||S.multi.includes(idx)?' on':'');
+    d.draggable=true;
+    const prefix=it.grp&&S.groups[it.grp]?S.groups[it.grp].name+' · ':'';
+    d.innerHTML=`<span class="nm">${esc(prefix+it.name)}</span><button class="mini" data-act="del" title="删除">×</button>`;
+    d.ondragstart=e=>{e.dataTransfer.setData('text/plain',String(idx));e.dataTransfer.effectAllowed='move';};
+    d.ondragover=e=>{e.preventDefault();e.dataTransfer.dropEffect='move';d.classList.add('dragover');};
+    d.ondragleave=()=>d.classList.remove('dragover');
+    d.ondrop=e=>{e.preventDefault();d.classList.remove('dragover');
+      const from=+e.dataTransfer.getData('text/plain');
+      if(Number.isInteger(from))reorderLayer(from,idx);};
+    d.onclick=e=>{if(e.target.dataset?.act==='del'){S.sel=idx;delSel();return;}
+      S.sel=idx;renderProps();renderLayers();draw();};
+    box.appendChild(d);});
+}
+function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+let saveTimer=0;
+function saveDraft(){
+  clearTimeout(saveTimer);
+  saveTimer=setTimeout(()=>{
+    try{if(typeof localStorage!=='undefined')localStorage.setItem('curseen.vk.draft.v1',JSON.stringify({doc:buildDoc(),t:Date.now()}));}
+    catch(_){/* 隐私模式/配额满时静默降级，仍可导出 JSON */}
+  },500);
+}
+function restoreDraft(){
+  try{
+    if(typeof localStorage==='undefined')return false;
+    const raw=localStorage.getItem('curseen.vk.draft.v1');if(!raw)return false;
+    const d=JSON.parse(raw).doc;if(!d||!Array.isArray(d.rows))return false;
+    loadDoc(d);S.undo.length=0;S.redo.length=0;
+    status('已恢复上次草稿 · 方案下拉可切回官方预设');return true;
+  }catch(_){return false;}
+}
+function renderAll(){renderProps();renderLayers();syncHistoryButtons();draw();exportJSON();saveDraft();}
+
+function buildDoc(){
+  // 键盘键 = 纯矩形：标准矩形不写 poly（省体积，与官方 ansi_104 一致）；异形零件才写。
+  // ★ 预览即导出：画布上键盘键就是矩形，运行时再由风格给圆角，三处所见一致。
+  const stdRect=[[0,0],[1,0],[1,1],[0,1]];
+  const isStd=(v)=>v.length===4&&v.every((p,i)=>Math.abs(p[0]-stdRect[i][0])<1e-3&&Math.abs(p[1]-stdRect[i][1])<1e-3);
+  const polyOf=(it)=>isStd(it.poly)?undefined:it.poly.map(p=>[r4(p[0]),r4(p[1])]);
+  const keyOf=(it)=>{
+    const o={code:it.code,text:it.text!=null?it.text:' ',role:it.role,
+      at:[it.x,it.y],w:r4(it.w),h:r4(it.h),
+      pad:(it.extra&&it.extra.pad!==undefined)?it.extra.pad:0};
+    // 官方口径（第 35 轮）：鼠标件**不写** text——渲染层对鼠标角色本来就不回退默认字样。
+    // 键盘件的空白图例却必须显式写 ""（ansi_104 的 Space 就是这么存的），删了会被回退成键名，
+    // 所以这条只按 role 收鼠标件。
+    if(String(it.role||'').startsWith('mouse.')&&!String(o.text||'').trim())delete o.text;
+    // 官方字段原样回写：Shift 层图例与 Caps 标记不能丢
+    for(const f of PASSTHROUGH)if(f!=='pad'&&it.extra&&it.extra[f]!==undefined)o[f]=clone(it.extra[f]);
+    if(it.srcPath)o.path=clone(it.srcPath);else{const pv=polyOf(it);if(pv)o.poly=pv;}
+    return o;};
+  // 按原行号分组导出，保持官方 rows 结构（不再把所有键压成一行）
+  const byRow=new Map();
+  for(const it of S.items){if(it.code===null)continue;
+    const r=it.row!=null?it.row:Math.round(it.y);
+    if(!byRow.has(r))byRow.set(r,[]);byRow.get(r).push(keyOf(it));}
+  const rows=[...byRow.entries()].sort((a,b)=>a[0]-b[0]).map(([,keys])=>({keys}));
+  const body=S.items.find(it=>it.code===null&&it.kind!=='indicator');
+  const ind=S.items.find(it=>it.kind==='indicator');
+  const doc={schema:1,kind:'layout',id:S.doc.id,name:S.doc.name,rows};
+  // 线稿模式不再写进导出：`outline` 是运行时已废弃并忽略的字段，而"有没有机身"这件事
+  // 画布上的零件本身就说清了（refreshOutline 按内容判）——写进文件等于同一事实两处存。
+  if(body)doc.backdrop={x:r4(body.x),y:r4(body.y),w:r4(body.w),h:r4(body.h),radius:0,role:body.role,
+    ...(body.srcPath?{path:clone(body.srcPath)}:{poly:body.poly.map(p=>[r4(p[0]),r4(p[1])])})};
+  if(ind)doc.indicator={at:[r4(ind.x+ind.w/2),r4(ind.y+ind.h/2)],size:r4(ind.w),style:'dot',role:'mouse.body'};
+  return doc;
+}
+// 导出前校验：重复 / 缺失 code 会让 CurSeen 加载失败，直接阻断；
+// 未知 code 与空布局只警告（可能是新版运行时支持的键位）。
+function validateDoc(d){
+  const errs=[],warns=[],keys=(d.rows||[]).flatMap(r=>r.keys||[]),seen=new Map();
+  const known=new Set(Object.values(PARTS).map(p=>p.code).filter(c=>!!c));
+  if(!/^[a-z0-9_]+$/.test(d.id||''))errs.push('id 只允许小写字母/数字/下划线：'+d.id);
+  keys.forEach((k,i)=>{
+    if(!k.code||!String(k.code).trim()){errs.push('第 '+(i+1)+' 个键缺少 code');return;}
+    seen.set(k.code,(seen.get(k.code)||0)+1);
+    if(!known.has(k.code))warns.push('未知 code：'+k.code);
+    if(!(k.w>0)||!(k.h>0))errs.push('键 '+k.code+' 的宽高必须 > 0');
+    if(k.at&&(!Array.isArray(k.at)||k.at.some(n=>!Number.isFinite(n))))errs.push('键 '+k.code+' 的 at 非法');
+    else if(k.at&&(k.at[0]+k.w>S.doc.w+0.01||k.at[1]+k.h>S.doc.h+0.01))warns.push('键 '+k.code+' 超出画布');
+  });
+  for(const [code,n] of seen)if(n>1)errs.push('code「'+code+'」重复 '+n+' 次');
+  const bodies=S.items.filter(it=>it.code===null&&it.kind!=='indicator');
+  if(bodies.length>1)errs.push('有 '+bodies.length+' 个机身，backdrop 只能保留首个——请拆成多个布局');
+  const inds=S.items.filter(it=>it.kind==='indicator');
+  if(inds.length>1)warns.push('有 '+inds.length+' 个移动指示，导出仅保留首个');
+  if(inds.length&&!bodies.length)warns.push('移动指示没有配套机身，导出后可能不显示');
+  if(!keys.length&&!d.backdrop&&!(d.widgets||[]).length)warns.push('布局是空的');
+  return {errs,warns};
+}
+function exportJSON(){
+  const d=buildDoc();
+  // 官方鼠标预设的 path 顶点极多，资产本身用紧凑格式（13KB vs 缩进 53KB）。
+  // 导出照此，否则会误报「超过 30KB 预算」。键盘布局仍保留缩进便于阅读。
+  const hasPath=!!(d.backdrop&&d.backdrop.path)||!!(d.rows||[]).some(r=>r.keys.some(k=>k.path));
+  const t=JSON.stringify(d,null,hasPath?0:2);$('out').value=t;
+  const kb=new Blob([t]).size;
+  if(kb>30*1024)status(`⚠ 导出 ${(kb/1024).toFixed(1)}KB，超过 30KB 预算：键太多，建议拆成键盘布局与鼠标布局两套`);
+  else if(d.indicator&&!(d.rows&&d.rows.length)&&!d.backdrop)status('⚠ 移动指示不能单独导出，请加鼠标或按键');
+  return t;}
+
+// 鼠标件在**任何**一条加入路径里都必须是同一个刚体：过去只有左侧「＋ 整只鼠标」成组，
+// 方案下拉选「鼠标·1」与导入 JSON 摊出来的是一堆散件，整只鼠标就没法一起缩放。
+const MOUSE_CODES=new Set(['MouseLeft','MouseRight','MouseMiddle','WheelUp','WheelDown','MouseX1','MouseX2']);
+function groupMouseParts(idx,docId){
+  const ids=[...new Set(idx)].filter(i=>S.items[i]).sort((a,b)=>a-b);
+  if(ids.length<2)return null;
+  const grp=newGroupId(),tag=String(docId||'').match(/(\d+)\s*$/);
+  S.groups[grp]={name:'鼠标'+(tag?' '+tag[1]:'')};
+  for(const i of ids)S.items[i].grp=grp;
+  S.sel=ids[ids.length-1]; // 载入即选中这组：右侧直接是组属性，宽/高伸手就能改
+  return grp;
+}
+function loadDoc(doc){
+  snapshot();S.items=[];S.groups={};S.doc={name:doc.name||'导入',id:doc.id||'imported',w:18,h:9,outline:false};
+  clearSelection();
+  const mouseIdx=[];
+  if(doc.backdrop){const b=doc.backdrop;const poly=b.path?samplePath(b.path):clone(b.poly||shellPoly(0.55));
+    S.items.push({pid:'body',name:'机身',code:null,role:b.role||'mouse.body',poly,srcPath:b.path?clone(b.path):null,
+      noNorm:b.path&&b.path.normalize===false,x:b.x,y:b.y,w:b.w,h:b.h});mouseIdx.push(S.items.length-1);}
+  (doc.rows||[]).forEach((row,ri)=>{
+    let fx=0; // 流式 x：x += pad + w（layout.rs::metrics 同款）
+    for(const k of (row.keys||[])){
+      const def=Object.values(PARTS).find(p=>p.code===k.code);
+      const poly=k.path?samplePath(k.path):clone(k.poly||(def?def.poly:rectPoly()));
+      const w=k.w??(def?def.w:1),h=k.h??(def?def.h:1);
+      const x=k.at?k.at[0]:fx+(k.pad||0),y=k.at?k.at[1]:ri; // 行号从 0 开始
+      S.items.push({pid:def?'key_'+k.code:'custom',name:def?def.name:k.code,code:k.code,
+        text:k.text!=null?k.text:(def?def.text:''),role:k.role||defaultRole(k.code),
+        extra:pickExtra(k),row:ri,
+        poly,srcPath:k.path?clone(k.path):null,noNorm:!!(k.path&&k.path.normalize===false),x:r4(x),y:r4(y),w,h});
+      if(!k.at)fx+= (k.pad||0)+w;
+      if(MOUSE_CODES.has(k.code))mouseIdx.push(S.items.length-1);
+    }
+  });
+  // widget（如键鼠组合里的鼠标）：按 widget.rs 的比例展开成 5 个零件
+  for(const w of (doc.widgets||[])){
+    if(w.kind!=='mouse')continue;
+    const ox=w.at?.[0]||0,oy=w.at?.[1]||0,W=w.w||6,H=w.h||8.4,widgetFrom=S.items.length;
+    const mk=(pid,x,y,ww,hh)=>{const d=PARTS[pid];S.items.push({pid,name:d.name,code:d.code,role:d.role,
+      poly:clone(d.poly),noNorm:!!d.noNorm,x:r4(x),y:r4(y),w:r4(ww),h:r4(hh)});};
+    mk('body',ox,oy+H*0.43,W,H*0.57);
+    mk('left',ox+0.01,oy,W*0.418,H*0.41);
+    mk('right',ox+W*0.418+W*0.164,oy,W*0.418,H*0.41);
+    const ww=W*(w.wheel_w??0.145),wy=oy+H*0.10,wh=H*(w.wheel_h??0.22);
+    mk('wheelUp',ox+(W-ww)/2,wy,ww,wh);mk('wheelDn',ox+(W-ww)/2,wy,ww,wh);
+    for(let i=widgetFrom;i<S.items.length;i++)mouseIdx.push(i);
+  }
+  // 移动指示还原成独立零件（可拖动/删除，不再全局常驻）
+  if(doc.indicator){const d=PARTS.moveInd,sz=doc.indicator.size||4,at=doc.indicator.at||[S.doc.w/2,S.doc.h*0.7];
+    S.items.push({pid:'moveInd',name:d.name,code:null,role:d.role,poly:clone(d.poly),noNorm:false,kind:'indicator',
+      x:r4(at[0]-sz/2),y:r4(at[1]-sz/2),w:r4(sz),h:r4(sz)});mouseIdx.push(S.items.length-1);}
+  // 画布尺寸按导入内容包围盒自动撑开
+  if(S.items.length){const mx=Math.max(...S.items.map(i=>i.x+i.w)),my=Math.max(...S.items.map(i=>i.y+i.h));
+    S.doc.w=Math.max(18,Math.ceil(mx+2));S.doc.h=Math.max(9,Math.ceil(my+2));}
+  const mg=groupMouseParts(mouseIdx,doc.id);
+  refreshOutline(); // 线稿模式由内容决定（有机身就描线），不再认文件里那个已废弃的 outline 字段
+  $('docName').value=S.doc.name;$('docId').value=S.doc.id;
+  $('docW').value=S.doc.w;$('docH').value=S.doc.h;
+  renderAll();status('已载入「'+S.doc.name+'」· '+S.items.length+' 个零件'
+    +(mg?('，其中 '+groupItems(mg).length+' 件鼠标已编为一组'):'')+'（改动后导出即为你的自定义布局）');
+}
+function loadPreset(id){const p=PRESETS[id];if(!p)return;loadDoc(clone(p.doc));S.custom=false;S.doc.id=id;S.doc.name=p.label;exportJSON();
+  S.undo.length=0;S.redo.length=0;syncDocInputs();status('已载入 '+p.label+' · 改动后自动转为自定义');}
+
+// 缩略图按真实宽高比绘制：1u 是正方形，宽键/高键一眼可辨
+function mkPart(pid){
+  const d=PARTS[pid],MAX=32,scale=MAX/Math.max(d.w,d.h);
+  const cw=Math.max(12,Math.round(d.w*scale+6)),ch=Math.max(12,Math.round(d.h*scale+6));
+  const c=document.createElement('canvas');c.width=cw;c.height=ch;const x=c.getContext('2d');
+  const bw=cw-6,bh=ch-6;
+  x.fillStyle=colorOf(d.role);x.beginPath();const vs=d.poly;x.moveTo(3+vs[0][0]*bw,3+vs[0][1]*bh);
+  for(let k=1;k<vs.length;k++)x.lineTo(3+vs[k][0]*bw,3+vs[k][1]*bh);x.closePath();x.fill();
+  const b=document.createElement('div');b.className='part';b.appendChild(c);
+  b.appendChild(document.createTextNode(d.name));
+  b.dataset.pid=pid;
+  b.title=`${d.code||d.name} · ${d.w}×${d.h}u · ${d.role}`;
+  b.onclick=()=>addPart(pid);b.draggable=true;
+  b.ondragstart=e=>{e.dataTransfer.setData('text/plain',pid);};
+  return b;
+}
+function mk(el,ids){el.innerHTML='';for(const pid of ids)el.appendChild(mkPart(pid));}
+
+// 键盘按用户认得的类别拆开，每类独立折叠；零件仍全部来自同一张 KEY_SPECS 表。
+const KEY_GROUPS=[
+  ['libLetters','字母键',['a','b','c','d','e','f','g','h','i','j','k','l','m','n','o','p','q','r','s','t','u','v','w','x','y','z']],
+  ['libSymbols','符号键',['`','1','2','3','4','5','6','7','8','9','0','-','=','[',']','\\',';',"'",',','.','/']],
+  ['libFunctions','功能键',['Esc','F1','F2','F3','F4','F5','F6','F7','F8','F9','F10','F11','F12','PrtSc','ScrollLock','Pause']],
+  ['libEditing','编辑与导航',['Insert','Delete','Home','End','PageUp','PageDown','Up','Down','Left','Right']],
+  ['libModifiers','修饰键',['Tab','CapsLock','LShift','RShift','LCtrl','RCtrl','LAlt','RAlt','LWin','RWin','Menu','Backspace','Enter','Space']],
+  ['libNumpad','小键盘',['NumLock','NumDiv','NumMul','NumSub','Num7','Num8','Num9','NumAdd','Num4','Num5','Num6','Num1','Num2','Num3','NumEnter','Num0','NumDot']],
+];
+const SEARCH_IDS=[
+  ...['mouse_1','mouse_2','mouse_3'].flatMap(p=>MOUSE_LIBS[p]||[]),
+  ...KEY_GROUPS.flatMap(g=>g[2].map(c=>'key_'+c)),
+];
+function buildLib(){
+  // 鼠标 1/2/3 各自一区，零件几何直接来自对应官方预设的真实 path。
+  // 中键 middle 数据留作占位（Rust KeyCode 与 svg_to_layout.py 仍支持），但官方方案未给，故不列出。
+  [['mouse_1','libMouse1'],['mouse_2','libMouse2'],['mouse_3','libMouse3']]
+    .forEach(([prefix,elId])=>mk($(elId),MOUSE_LIBS[prefix]||[]));
+  for(const [elId,,codes] of KEY_GROUPS)mk($(elId),codes.map(c=>'key_'+c));
+}
+function filterLib(q){
+  q=(q||'').trim().toLowerCase();
+  const results=$('searchResults'),groups=$('libGroups');
+  if(!q){results.hidden=true;results.innerHTML='';groups.hidden=false;return;}
+  // 搜索时忽略分组：一个网格直接列出全部命中，折叠状态不再藏结果。
+  groups.hidden=true;results.hidden=false;results.innerHTML='';
+  const hit=pid=>{
+    const d=PARTS[pid];if(!d)return false;
+    const name=(d.name||'').toLowerCase(),code=(d.code||'').toLowerCase();
+    // 单字符搜索只认可见名与单字符键码，避免 "e" 命中 MouseLeft 这类长 code。
+    return name.includes(q)||(code.includes(q)&&(q.length>1||code.length===1));
+  };
+  const exact=pid=>{const d=PARTS[pid];
+    return (d.name||'').toLowerCase()===q||(d.code||'').toLowerCase()===q?0:1;};
+  const matches=SEARCH_IDS.filter(hit).sort((a,b)=>exact(a)-exact(b));
+  for(const pid of matches)results.appendChild(mkPart(pid));
+  if(!matches.length){const h=document.createElement('div');h.className='hint';h.textContent='没有匹配的零件';results.appendChild(h);}
+}
+cv.addEventListener('dragover',e=>e.preventDefault());
+cv.addEventListener('drop',e=>{e.preventDefault();const pid=e.dataTransfer.getData('text/plain');if(!PARTS[pid])return;
+  const r=cv.getBoundingClientRect();addPart(pid,ux(e.clientX-r.left)-PARTS[pid].w/2,uy(e.clientY-r.top)-PARTS[pid].h/2);});
+
+
+// 预设下拉：选了立刻载入，改完导出即自定义
+const ps=$('preset');
+for(const [id,p] of Object.entries(PRESETS)){const o=document.createElement('option');o.value=id;o.textContent=p.label;ps.appendChild(o);}
+ps.value='ansi_60';
+ps.onchange=e=>{if(e.target.value!=='__custom')loadPreset(e.target.value);};
+$('search').oninput=e=>filterLib(e.target.value);
+$('btnReset').onclick=()=>{snapshot();S.items=[];S.groups={};S.doc.outline=false;clearSelection();viewPan={x:0,y:0};renderAll();status('已清空，从零件库拖一个开始');};
+document.querySelectorAll('[data-whole]').forEach(btn=>{
+  btn.onclick=()=>addFullMouse(btn.dataset.whole);
+});
+$('btnUndo').onclick=undo;$('btnRedo').onclick=redo;
+// 画布下方对齐区：四向对齐 / 自动等间隔 / 输入值的固定间隔
+document.querySelectorAll('#alignOps [data-align]').forEach(b=>{b.onclick=()=>alignSel(b.dataset.align);});
+document.querySelectorAll('#alignOps [data-gap-align]').forEach(b=>{b.onclick=()=>{
+  const gap=parseFloat($('gapVal').value);
+  alignSel(b.dataset.gapAlign,gap);
+};});
+cv.addEventListener('pointercancel',()=>{drag=null;draw();});
+/* 滑块缩放：以视口中心为锚点（原来每动一格就把 viewPan 清零，放大到细节时画面会跳回整张图），
+   换算与滚轮同一套：先记住中心的世界坐标，改完倍率再把它拉回中心。 */
+$('zoom').oninput=e=>{
+  updateView();
+  const cw=cv.clientWidth,ch=cv.clientHeight,wx=ux(cw/2),wy=uy(ch/2);
+  S.zoom=+e.target.value;
+  updateView();
+  viewPan.x+=cw/2-sx(wx);viewPan.y+=ch/2-sy(wy);
+  draw();
+};
+// 滚轮缩放：以光标下的世界坐标为锚点，普通滚轮步长 6，Ctrl+滚轮细调 2
+cv.addEventListener('wheel',e=>{
+  e.preventDefault();updateView();
+  const r=cv.getBoundingClientRect(),px=e.clientX-r.left,py=e.clientY-r.top;
+  const wx=ux(px),wy=uy(py),step=e.ctrlKey||e.metaKey?2:6;
+  S.zoom=Math.max(30,Math.min(400,S.zoom+(e.deltaY<0?step:-step)));
+  updateView();viewPan.x+=px-sx(wx);viewPan.y+=py-sy(wy);
+  $('zoom').value=S.zoom;draw();
+},{passive:false});
+$('snap').onchange=e=>S.snap=e.target.checked;
+$('showGrid').onchange=e=>{S.grid=e.target.checked;draw();};
+$('docName').onchange=$('docId').onchange=()=>{S.doc.name=$('docName').value;S.doc.id=$('docId').value;exportJSON();};
+$('docW').onchange=e=>{snapshot();S.doc.w=Math.max(1,+e.target.value||18);e.target.value=S.doc.w;renderAll();};
+$('docH').onchange=e=>{snapshot();S.doc.h=Math.max(1,+e.target.value||9);e.target.value=S.doc.h;renderAll();};
+$('btnExport').onclick=async()=>{
+  const t=exportJSON(),v=validateDoc(buildDoc());
+  if(v.errs.length){status('⛔ 已阻止保存：'+v.errs.join('；'));return;}
+  const name=S.doc.id+'.layout.json', kb=new Blob([t]).size;
+  const tail=(kb>30*1024?` · ⚠ ${(kb/1024).toFixed(1)}KB 超 30KB 预算`:'')+(v.warns.length?' · ⚠ '+v.warns.join('；'):'');
+  if(window.showSaveFilePicker){
+    try{
+      const h=await window.showSaveFilePicker({suggestedName:name,
+        types:[{description:'布局 JSON',accept:{'application/json':['.json']}}]});
+      const w=await h.createWritable();await w.write(t);await w.close();
+      status('已保存 '+h.name+'（'+(kb/1024).toFixed(1)+'KB）'+tail);return;
+    }catch(e){if(e&&e.name==='AbortError'){status('已取消保存');return;}/* 其余落到下载回退 */}
+  }
+  downloadText(t,name);
+  status('已下载 '+name+'（此浏览器不能选位置，请自己放进下方目录）'+tail);
+};
+function downloadText(text,name){
+  const url=URL.createObjectURL(new Blob([text],{type:'application/json'}));
+  const a=document.createElement('a');a.href=url;a.download=name;
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1500); // 立即 revoke 会让部分浏览器中断下载
+}
+// 画布下方操作行：撤销 / 重做 / 删除所选 / 取消多选 / 清空
+$('btnDelSel').onclick=()=>delSel();
+$('btnViewReset').onclick=()=>{viewPan={x:0,y:0};S.zoom=85;$('zoom').value=85;draw();status('视图已归中');};
+$('btnCopyParts').onclick=copyParts;$('btnPasteParts').onclick=pasteParts;
+$('btnClearSel').onclick=()=>{if(S.multi.length||S.sel>=0){S.multi=[];S.sel=-1;renderAll();status('已取消选择');}};
+$('btnImport').onclick=()=>$('fileIn').click();
+// 导入三阶段：解析 → 校验 → 载入；同一文件可重复导入，坏文件不污染现有状态
+function parseLayoutText(text){
+  if(text.length>2_000_000)throw new Error('文件过大');
+  const raw=JSON.parse(text,(k,v)=>['__proto__','constructor','prototype'].includes(k)?undefined:v);
+  if(!raw||typeof raw!=='object'||Array.isArray(raw))throw new Error('顶层必须是对象');
+  if(raw.schema!==undefined&&raw.schema!==1)throw new Error('不支持的 schema '+raw.schema);
+  if(!Array.isArray(raw.rows))throw new Error('缺少 rows 数组');
+  for(const row of raw.rows)for(const k of row.keys||[]){
+    for(const f of ['w','h'])if(k[f]!==undefined&&!(Number.isFinite(k[f])&&k[f]>0))throw new Error('键 '+k.code+' 的 '+f+' 非法');
+    if(k.at&&(!Array.isArray(k.at)||k.at.some(n=>!Number.isFinite(n))))throw new Error('键 '+k.code+' 的 at 非法');
+  }
+  return raw;
+}
+$('fileIn').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();
+  r.onload=()=>{try{loadDoc(parseLayoutText(r.result));}catch(err){status('导入失败：'+err.message);}finally{e.target.value='';}};
+  r.readAsText(f);};
+
+buildLib();loadPreset('ansi_104');resize();window.addEventListener('resize',resize);
+restoreDraft(); // 有草稿时覆盖默认预设（失败静默回落 ANSI 104）
+if(window.ResizeObserver)new ResizeObserver(resize).observe(cv.parentElement);
+</script>
+</body>
+</html>

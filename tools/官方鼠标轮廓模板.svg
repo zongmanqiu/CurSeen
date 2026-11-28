@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  官方鼠标造型模板 — 在这份 SVG 上改出你想要的形状。
+
+  规则：
+   1. 只改各 <path> 的 d 属性；id 不要改（程序按 id 认部件）。
+   2. 支持 M/L/H/V/Q/C/A/Z 及相对命令；画成 C 也能转（工具会拟合成 Q）。
+   3. 滚轮上下两半请共用同一外接矩形（工具对它们关闭归一化）。
+   4. moveInd 是可选的：删掉它，成品就没有移动指示。
+      你画的形状不会被使用——程序只取这个外框的中心和大小，再按 data-style 画图形：
+      dot（圆环+圆点，圆点跟随鼠标方向偏移、停下 0.35 秒回正）/ arrow（四向箭头，按方向点亮）。
+   5. 画完存回 SVG，交给 svg_to_layout.py 转换即可。
+
+  当前这些 d 只是中性矩形占位，不是最终造型——请自由替换。
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 420" width="300" height="420">
+  <rect width="300" height="420" fill="#f4f4f0"/>
+
+  <!-- 机身 / backdrop -->
+  <path id="body" d="M 28 180 H 272 V 340 H 28 Z" fill="#8a8a82"/>
+
+  <!-- 左键 -->
+  <path id="left" d="M 28 18 H 142 V 178 H 28 Z" fill="#a8a8a0"/>
+
+  <!-- 右键 -->
+  <path id="right" d="M 158 18 H 272 V 178 H 158 Z" fill="#a8a8a0"/>
+
+  <!-- 滚轮上（与下半共用外接框） -->
+  <path id="wheelUp" d="M 140 55 H 160 V 115 H 140 Z" fill="#c4c4bc"/>
+
+  <!-- 滚轮下（与上半共用外接框） -->
+  <path id="wheelDown" d="M 140 115 H 160 V 175 H 140 Z" fill="#b0b0a8"/>
+
+  <!-- 中键 -->
+  <path id="middle" d="M 140 176 H 160 V 190 H 140 Z" fill="#94948c"/>
+
+  <!-- 侧键·前进 -->
+  <path id="sideFront" d="M 0 190 H 22 V 245 H 0 Z" fill="#787870"/>
+
+  <!-- 侧键·后退 -->
+  <path id="sideBack" d="M 0 250 H 22 V 305 H 0 Z" fill="#787870"/>
+
+  <!-- 可选：移动指示。删掉这一行即不生成 -->
+  <path id="moveInd" data-style="dot" d="M 110 250 H 190 V 330 H 110 Z" fill="none" stroke="#bbbbbb" stroke-dasharray="4 3"/>
+</svg>

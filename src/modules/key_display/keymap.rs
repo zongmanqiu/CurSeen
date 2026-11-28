@@ -1,7 +1,7 @@
 //! 键位映射表。只移植 Python 的 VK_MAP（keymap.py:63-131）。
 //!
 //! Shift 不改变显示字符——VK_MAP 只按 VK 码查表，不管 Shift 状态。
-//! 这是产品既定行为（见 plan.md M6-1）。
+//! 这是产品既定行为（Python 1.0.0 时代定案，规划稿编号已随旧仓退役）。
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -579,7 +579,7 @@ mod tests {
                 count += 1;
             }
         }
-        // 68 项（plan.md M6-1 说的）
+        // 68 项（对照 Python 1.0.0 原表）
         assert!(count >= 60, "VK_MAP has {} entries, expected >= 60", count);
     }
 

@@ -58,13 +58,30 @@ pub(crate) fn clamp_move(r: &mut ScreenRect, screen: ScreenRect, dx: i32, dy: i3
     r.y = (r.y.saturating_add(dy)).clamp(screen.y, screen.bottom().saturating_sub(r.h.max(0)));
 }
 
+/// `i32::clamp` 在 `min > max` 时会 panic（debug/release 都会）。
+///
+/// 选区贴着屏幕边缘、自身又比 `GIF_ZONE_MIN_SIZE` 还窄时会出现这种上界倒挂：
+/// 例如 `left = 1919, min = 20, screen.right() = 1920` ⇒ `left+min = 1939 > 1920`。
+/// 拖一下右句柄就整进程崩溃（约 3px 宽的选区就能构造出来）。这里把上界抬到不低于
+/// 下界，宁可让尺寸暂时小于 min，也不许 panic。
+fn clamp_edge(edge: i32, lower: i32, upper: i32) -> i32 {
+    if upper < lower {
+        // 屏幕边缘优先：允许尺寸临时小于 min，也不能把矩形推出屏幕外。
+        return upper;
+    }
+    edge.clamp(lower, upper)
+}
+
 /// 移动并压缩矩形到 min——把 `x`(anchor 之外的一侧) 推进最多 `dx`，但不得越过屏幕内 min 边界。
 ///
 /// 供缩放用：拖动某一边时，先把该边移动到目标位置（可能越界/过小），
 /// 再 clamp 回 `[screen.init, screen.far - min]` 区间。
 pub(crate) fn pushed(edge: i32, screen_init: i32, screen_far: i32, min: i32, dx: i32) -> i32 {
-    edge.saturating_add(dx)
-        .clamp(screen_init, screen_far.saturating_sub(min))
+    clamp_edge(
+        edge.saturating_add(dx),
+        screen_init,
+        screen_far.saturating_sub(min),
+    )
 }
 
 /// 缩放后追加约束：右边/下边不得覆盖左边/上边超过 min，且不可越出 `screen`。
@@ -85,10 +102,11 @@ pub(crate) fn clamp_resize_tr(r: &mut ScreenRect, screen: ScreenRect, dx: i32, d
     let (mut right, mut top) = (r.right(), r.y);
     let left = r.x;
     let bottom = r.bottom();
-    right = right
-        .saturating_add(dx)
-        .max(left.saturating_add(min))
-        .clamp(left.saturating_add(min), screen.right());
+    right = clamp_edge(
+        right.saturating_add(dx).max(left.saturating_add(min)),
+        left.saturating_add(min),
+        screen.right(),
+    );
     top = pushed(top, screen.y, bottom, min, dy);
     r.x = left;
     r.y = top;
@@ -102,10 +120,11 @@ pub(crate) fn clamp_resize_bl(r: &mut ScreenRect, screen: ScreenRect, dx: i32, d
     let right = r.right();
     let top = r.y;
     left = pushed(left, screen.x, right, min, dx);
-    bottom = bottom
-        .saturating_add(dy)
-        .max(top.saturating_add(min))
-        .clamp(top.saturating_add(min), screen.bottom());
+    bottom = clamp_edge(
+        bottom.saturating_add(dy).max(top.saturating_add(min)),
+        top.saturating_add(min),
+        screen.bottom(),
+    );
     r.x = left;
     r.y = top;
     r.w = right.saturating_sub(left);
@@ -118,14 +137,41 @@ pub(crate) fn clamp_resize_br(r: &mut ScreenRect, screen: ScreenRect, dx: i32, d
     let top = r.y;
     let mut right = r.right();
     let mut bottom = r.bottom();
-    right = right
-        .saturating_add(dx)
-        .max(left.saturating_add(min))
-        .clamp(left.saturating_add(min), screen.right());
-    bottom = bottom
-        .saturating_add(dy)
-        .max(top.saturating_add(min))
-        .clamp(top.saturating_add(min), screen.bottom());
+    right = clamp_edge(
+        right.saturating_add(dx).max(left.saturating_add(min)),
+        left.saturating_add(min),
+        screen.right(),
+    );
+    bottom = clamp_edge(
+        bottom.saturating_add(dy).max(top.saturating_add(min)),
+        top.saturating_add(min),
+        screen.bottom(),
+    );
     r.w = right.saturating_sub(left);
     r.h = bottom.saturating_sub(top);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 回归：比 `GIF_ZONE_MIN_SIZE` 还窄的选区贴着屏幕右/下边缘时，缩放句柄不能
+    /// 让 `clamp(min>max)` panic（约 3px 宽的选区就能构造出来）。
+    #[test]
+    fn narrow_rect_at_the_screen_edge_does_not_panic() {
+        let screen = ScreenRect::new(0, 0, 1920, 1080);
+        let mut r = ScreenRect::new(1917, 100, 3, 100);
+        apply_zone(&mut r, screen, HitZone::EdgeR, 10, 0);
+        assert!(r.w >= 0, "右边缘窄选区：宽度不得为负");
+        assert!(r.right() <= screen.right());
+
+        let mut r = ScreenRect::new(100, 1077, 100, 3);
+        apply_zone(&mut r, screen, HitZone::EdgeB, 0, 10);
+        assert!(r.h >= 0, "下边缘窄选区：高度不得为负");
+        assert!(r.bottom() <= screen.bottom());
+
+        let mut r = ScreenRect::new(1917, 1077, 3, 3);
+        apply_zone(&mut r, screen, HitZone::CornerBR, 10, 10);
+        assert!(r.w >= 0 && r.h >= 0, "右下角窄选区：宽高都不得为负");
+    }
 }

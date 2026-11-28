@@ -49,8 +49,11 @@ if "%CURSEEN_SKIP_TESTS%"=="1" (
 cd /d "%MAIN_DIR%"
 set "CARGO_INCREMENTAL=0"
 
+REM --nocapture is not cosmetic: gates say "SKIPPED ... not measured" with println!
+REM and libtest swallows that into its capture buffer unless the test fails. Without
+REM this switch "not measured" looks exactly like "passed" in the log.
 echo [a/2] integration tests ^(tests/ + tests/probes/^)...
-cargo test --release -- --test-threads=1
+cargo test --release -- --test-threads=1 --nocapture
 if !ERRORLEVEL! neq 0 (
     echo.
     echo   [ERROR] integration tests failed
@@ -60,10 +63,30 @@ if !ERRORLEVEL! neq 0 (
 
 echo.
 echo [b/2] unit tests ^(--lib^)...
-cargo test --release --lib -- --test-threads=1
+cargo test --release --lib -- --test-threads=1 --nocapture
 if !ERRORLEVEL! neq 0 (
     echo.
     echo   [ERROR] unit tests failed
+    pause
+    exit /b 1
+)
+
+REM [c/2] (2026-11-28) static scans wired into the gate - before this they were
+REM checklist-only items, i.e. "hard gates" that nothing enforced. Zero violations
+REM is the expected state; a nonzero exit stops full.bat here.
+echo.
+echo [c/2] static scans ^(hygiene + layering^)...
+python build\hygiene_scan.py
+if !ERRORLEVEL! neq 0 (
+    echo.
+    echo   [ERROR] hygiene scan reported violations
+    pause
+    exit /b 1
+)
+python build\layering_scan.py
+if !ERRORLEVEL! neq 0 (
+    echo.
+    echo   [ERROR] layering scan reported violations
     pause
     exit /b 1
 )

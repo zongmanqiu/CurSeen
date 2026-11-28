@@ -2,6 +2,13 @@
 temp/
 gate_*.log
 *.log
+# ⑥ 的许可脚本会互相 import（gen_direct_dep_licenses 复用 registry 定位那套），
+# 所以每次部署都会生成字节码缓存目录——它是副产物，不是手写件。
+__pycache__/
+*.pyc
+# 从仓库根用 `cargo build --manifest-path main/Cargo.toml` 跑（不带 --target-dir）时，
+# cargo 会在 main/ 下建 target/；本仓的 target 目录在 <项目根>/temp/target。
+target/
 
 # 本地介绍稿（不随源码分发）
 docs/intro.pptx

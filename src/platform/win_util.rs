@@ -512,6 +512,39 @@ pub fn window_pos_by_title(title: &str) -> Option<(i32, i32)> {
     Some((rect.left, rect.top))
 }
 
+/// 按窗口标题读**客户区**尺寸与**窗口 DPI**（物理像素 + 96 基准）。找不到 / 最小化中返回 `None`。
+///
+/// ★ 为什么不能复用 [`window_pos_by_title`] / [`window_rect_by_title`] 那块 `GetWindowRect`：
+/// 那个矩形含标题栏与边框，而 windui 的 `Window::new(w, h)` 收的是**客户区**逻辑尺寸，
+/// 平台再自己反算外框。把外框数字喂回去，每开一次窗就多加一圈边框厚度（自激放大）。
+/// 面板尺寸记忆（`ui.panel_size`）走的就是这条 `GetClientRect` 通路。
+///
+/// ★ DPI 必须是**窗口 DPI**（`GetDpiForWindow`）而不是系统 DPI：混合 DPI 多屏下，
+/// 面板可能落在 150% 的副屏而系统仍是 100%，用系统 DPI 逆换算会让每次开关按比例漂移。
+pub fn window_client_metrics_by_title(title: &str) -> Option<(i32, i32, u32)> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
+
+    let hwnd = find_by_title(title)?;
+    let mut cr = RECT::default();
+    let mut wr = RECT::default();
+    unsafe {
+        GetClientRect(hwnd, &mut cr).ok()?;
+        // 最小化中客户区会是 0×0（或负值），那种状态不该被记成"上次的尺寸"。
+        GetWindowRect(hwnd, &mut wr).ok()?;
+    }
+    let (w, h) = (
+        cr.right.saturating_sub(cr.left),
+        cr.bottom.saturating_sub(cr.top),
+    );
+    if w <= 0 || h <= 0 || wr.right <= wr.left {
+        return None;
+    }
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    Some((w, h, if dpi == 0 { 96 } else { dpi }))
+}
+
 /// 按窗口标题读取**整块**屏幕矩形 `(x, y, w, h)`（物理像素）。
 ///
 /// 贴图选中态对账用：判断"这次点击落在选中的那张贴图里没有"。判据必须是**几何**的
@@ -531,6 +564,17 @@ pub fn window_rect_by_title(title: &str) -> Option<(i32, i32, i32, i32)> {
         rect.right.saturating_sub(rect.left),
         rect.bottom.saturating_sub(rect.top),
     ))
+}
+
+/// 按窗口标题读是否处于**最大化**状态。找不到 / 最小化中返回 `None`。
+///
+/// 用途：最大化窗口的客户区约等于工作区，若把它当成"上次的尺寸"记下来，
+/// 下次打开会得到一扇非最大化但≈满屏、外框越界的普通窗（的副作用）。
+pub fn window_is_maximized_by_title(title: &str) -> Option<bool> {
+    use windows::Win32::UI::WindowsAndMessaging::IsZoomed;
+
+    let hwnd = find_by_title(title)?;
+    Some(unsafe { IsZoomed(hwnd) }.as_bool())
 }
 
 /// 请求重绘某个窗口（`InvalidateRect`，异步、不阻塞）。
@@ -582,7 +626,8 @@ fn find_raw_by_title(title: &str) -> Option<windows::Win32::Foundation::HWND> {
 ///
 /// 用 Win32 的 **整窗 alpha**（`WS_EX_LAYERED` + `SetLayeredWindowAttributes`）而不是 windui
 /// 的分层窗口：windui 的分层后端受**进程级 PARKED**（覆盖层休眠）影响——休眠会清空那个
-/// 分层的 DIB，把贴图一起抹掉（见 `patches/PATCHES.md` 与 `layered.rs`）。而这里只是对该
+/// 分层的 DIB，把贴图一起抹掉（见 `patches/wind-ui-rust-0.35.0/PATCHES.md` 与 windui
+/// `platform/win32/layered.rs`）。而这里只是对该
 /// HWND 打一个系统级的整窗透明度属性，windui 仍按普通窗口正常 `WM_PAINT`，DWM 再按 alpha
 /// 合成——与覆盖层休眠互不相干。
 ///
@@ -918,7 +963,7 @@ pub fn menu_submenu(parent: MenuHandle, text: &str) -> MenuHandle {
 ///
 /// ★ 弹之前必须把属主设为**前台**（2026-09-26 用户报：贴图右键菜单被贴图窗盖住，
 /// "取消总在最上也没用"）。`TrackPopupMenu` 的菜单窗口与**非前台的 TOPMOST 属主**之间
-/// 的 z 序是未定义的——贴图窗恒为 `HWND_TOPMOST`（见 `keep_topmost`），菜单可能整层
+/// 的 z 序是未定义的——贴图窗恒为 `HWND_TOPMOST`（TopmostKeeper 抬回，见 `runtime::layer::pin`），菜单可能整层
 /// 被压在下面，子菜单一开、z 序一动才暴露出来。经典修法（MSDN KB135788）三步走：
 /// `SetForegroundWindow(属主)` → `TrackPopupMenu` → `PostMessage(WM_NULL)`。
 /// 与 [`activate_window_by_title`] 同款，后台进程改前台先敲一次 ALT 抬起解除前台锁。
@@ -1544,7 +1589,8 @@ pub fn focus_window_handle(hwnd: HWND) {
 
 /// 目录 fsync：把"文件改名"这次**目录项**的修改真正刷到盘上。
 ///
-/// 为什么需要它（总纲 §7.2）：`fs::rename` 是原子的，但**目录项本身也躺在缓存里**。
+/// 为什么需要它（外部《Rust 软件工程设计总纲》§7.2，裁决登记于 `docs/DESIGN_ADOPTION.md`）：
+/// `fs::rename` 是原子的，但**目录项本身也躺在缓存里**。
 /// 断电时可能落到"文件数据写进去了、目录项没更新"——结果是配置回到上一版
 /// （不是损坏，但用户以为刚保存过）。
 ///
@@ -1597,14 +1643,14 @@ pub fn sync_dir(dir: &std::path::Path) -> bool {
 
 /// 把「这次启动的环境」写进日志。
 ///
-/// 为什么要有它（总纲 §10）：桌面软件没有运维，**用户能给你的只有一份日志**。缺了
+/// 为什么要有它（外部《Rust 软件工程设计总纲》§10，裁决登记于 `docs/DESIGN_ADOPTION.md`）：
+/// 桌面软件没有运维，**用户能给你的只有一份日志**。缺了
 /// 版本 / OS / 显示器 / 权限级别这四项，一半的「在我机器上好的」问题根本无从下手——
 /// 而它的成本只是启动时的一次性几行。
 ///
 /// ★ 启动参数照原样记：日志落在用户自己的程序目录里，而路径恰恰是最高频的诊断线索。
 pub fn log_env_banner() {
     let ver = env!("CARGO_PKG_VERSION");
-    let hash = option_env!("CURSEEN_GIT_HASH").unwrap_or("unknown");
     let os = os_version_summary();
     let monitors = monitor_summary();
     let level = if crate::platform::elevate::is_elevated() {
@@ -1619,7 +1665,7 @@ pub fn log_env_banner() {
         args.join(" ")
     };
     log::info!(
-        "启动环境 | 版本 v{ver} (git {hash}) | 系统 {os} | 显示器 {monitors} \
+        "启动环境 | 版本 v{ver} | 系统 {os} | 显示器 {monitors} \
          | 完整性级别 {level} | 启动参数 {args}"
     );
 }
@@ -1708,7 +1754,7 @@ fn os_version_summary() -> String {
 /// 「2 台，虚拟屏 3840x1080@(0,0)，主屏 125%」这类一句话摘要。
 ///
 /// ★ DPI 走 `GetDpiForMonitor` 而不是 `GetDpiForSystem`：后者是**系统 DPI**（多屏不同
-///   缩放时必错），本项目明令禁用它；这里问的又是"主屏"这一台，per-monitor 值才对得上。
+///   缩放时必错），多屏场景一律不用它；这里问的又是"主屏"这一台，per-monitor 值才对得上。
 fn monitor_summary() -> String {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};

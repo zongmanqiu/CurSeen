@@ -7,10 +7,10 @@
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8};
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, VK_CAPITAL};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN,
-    WM_SYSKEYUP,
+    CallNextHookEx, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED, WM_KEYDOWN, WM_KEYUP,
+    WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 use super::hook::HOOK_TX;
@@ -36,6 +36,37 @@ static LAST_UP: AtomicBool = AtomicBool::new(true);
 /// PrtSc 特殊处理：系统只发 Up 不发 Down，需要合成 Down
 static PRTSC_PENDING: AtomicBool = AtomicBool::new(false);
 
+/// 注入甄别：自家注入的键打这个 `dwExtraInfo` 魔数，钩子据此识别。
+/// 取一个业务上不可能自然出现的值（"CVK" + 版本序号），避免和别的注入源撞车。
+pub(crate) const INJECT_MAGIC: usize = 0x4356_4B01;
+
+/// 注入甄别开关：UI 线程每帧从 config 同步（同 `MOUSE_HOOK_WANTED` 模式）。
+/// true = 丢弃"非自家注入"的键（宏/脚本/按键精灵），真实物理键与自家点键帽照常。
+static REJECT_EXTERNAL_INJECT: AtomicBool = AtomicBool::new(false);
+
+/// UI 线程每帧调用，把配置开关同步给钩子线程。
+pub fn set_reject_external_inject(on: bool) {
+    REJECT_EXTERNAL_INJECT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 纯函数（可单测）：本次按键事件是否应该发给下游。
+///
+/// - 真实物理键（无 INJECTED 位）→ 永远放行。
+/// - 自家注入（有 INJECTED 位 + `dwExtraInfo == INJECT_MAGIC`）→ 永远放行
+///   （保留"点虚拟键盘键帽会亮"的反馈）。
+/// - 外部注入（有 INJECTED 位但无魔数）→ 仅当 `reject` 开启时丢弃。
+#[inline]
+fn should_emit(flags: u32, extra_info: usize, reject: bool) -> bool {
+    let injected = (flags & LLKHF_INJECTED.0) != 0;
+    if !injected {
+        return true;
+    }
+    if extra_info == INJECT_MAGIC {
+        return true;
+    }
+    !reject
+}
+
 /// Ctrl 是否按着（鼠标钩子判定缩放滚轮用；读本线程维护的缓存，零系统调用）。
 pub fn ctrl_held() -> bool {
     MODS.load(std::sync::atomic::Ordering::Relaxed) & MOD_CTRL != 0
@@ -49,6 +80,25 @@ pub fn shift_held() -> bool {
 /// Win 是否按着（同上，与 `ctrl_held` 配对成 Ctrl+Win+滚轮 缩放手势）。
 pub fn win_held() -> bool {
     MODS.load(std::sync::atomic::Ordering::Relaxed) & MOD_WIN != 0
+}
+
+/// 该键此刻是否**物理按住**——给虚拟键盘纠偏滞留 `held` 用（m 本轮）。
+///
+/// 键盘钩子是"按下/抬起事件记账"：一旦某条 `WM_KEYUP` 丢失（焦点切换、提权弹窗、
+/// 快捷键捕获框只吃了一半配对），模块的 `held` 集合会永久留着这颗键 → 皮肤按下色相
+/// 永不回退（用户实测"按了立刻松开，按住色还在"）。这里以 `GetAsyncKeyState` 的 OS
+/// 实时状态为准纠偏——它是内核查询，比钩子缓存更可信（见 `platform/input/mouse.rs`
+/// "修饰键必须用 GetAsyncKeyState 实时读"的同源结论）。
+///
+/// **非键盘码**（鼠标键帽 / 滚轮 / 无法映射的 `Unknown`）`to_vk` 返回 `None`，一律报
+/// `true`：交给各自的抬起事件路径，绝不被这里误清（滚轮本就是脉冲、无"按住"可言）。
+pub fn physical_key_down(code: KeyCode) -> bool {
+    let Some(vk) = vk::to_vk(code) else {
+        return true;
+    };
+    // SAFETY: GetAsyncKeyState 是只读的全局键态查询（入参为常量 VK，无指针、不触碰
+    // 调用方内存）；返回值的最高位表示当前是否按下，<0 即"按住"。
+    unsafe { GetAsyncKeyState(vk as i32) < 0 }
 }
 
 /// 获取当前修饰键状态
@@ -81,6 +131,17 @@ pub unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: L
 
     let down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
     let up = matches!(msg, WM_KEYUP | WM_SYSKEYUP);
+
+    // 注入甄别：外部程序注入的键（宏/脚本/按键精灵）在开关打开时
+    // 不通知我们自己的下游——只做"甄别"，绝不吞系统按键（仍 CallNextHookEx）。
+    // 放在最前面，连修饰键缓存也不让它污染。
+    if !should_emit(
+        flags.0,
+        kb.dwExtraInfo,
+        REJECT_EXTERNAL_INJECT.load(std::sync::atomic::Ordering::Relaxed),
+    ) {
+        return CallNextHookEx(None, code, wparam, lparam);
+    }
 
     // 更新修饰键缓存
     match vk {
@@ -180,4 +241,63 @@ pub unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: L
     }
 
     CallNextHookEx(None, code, wparam, lparam)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ★ 红证：`should_emit` 的四格真值表。
+    /// 真实键永远放行；自家注入（魔数）永远放行；外部注入仅在开关开时丢弃。
+    /// 若把判别写反（如 always true / 漏判魔数），此测试必红。
+    #[test]
+    fn inject_discrimination_truth_table() {
+        let real = 0u32; // 无 INJECTED 位
+        let external = LLKHF_INJECTED.0;
+        let own = LLKHF_INJECTED.0;
+        let own_extra = INJECT_MAGIC;
+
+        // 真实物理键：开关两态都放行
+        assert!(should_emit(real, 0, false), "真实键在开关关时应放行");
+        assert!(should_emit(real, 0, true), "真实键在开关开时应放行");
+
+        // 自家注入（点键帽）：开关两态都放行——保住键帽高亮反馈
+        assert!(should_emit(own, own_extra, false), "自家注入开关关应放行");
+        assert!(
+            should_emit(own, own_extra, true),
+            "自家注入开关开也应放行（保反馈）"
+        );
+
+        // 外部注入：开关关放行（现行行为），开关开丢弃（超车点）
+        assert!(
+            should_emit(external, 0, false),
+            "外部注入开关关应放行（默认行为）"
+        );
+        assert!(!should_emit(external, 0, true), "外部注入开关开应丢弃");
+
+        // 带 EXTENDED 位的真实键仍放行（不该被无关标志误伤）
+        assert!(
+            should_emit(LLKHF_EXTENDED.0, 0, true),
+            "EXTENDED 真实键应放行"
+        );
+    }
+
+    /// ★ 纠偏判据的安全边界：非键盘码（鼠标键帽 / 滚轮）`to_vk` 给不出 VK，必须一律报
+    ///   "按住"（true），否则 reconcile 会把滚轮脉冲 / 鼠标键帽的按下态当幽灵清掉。
+    ///   普通字母键走 `GetAsyncKeyState` 实时查询，与测试环境耦合，不在此断言具体值。
+    #[test]
+    fn physical_key_down_never_prunes_non_keyboard_codes() {
+        assert!(
+            physical_key_down(KeyCode::MouseLeft),
+            "鼠标键帽无 VK，不得被纠偏清掉"
+        );
+        assert!(
+            physical_key_down(KeyCode::WheelUp),
+            "滚轮脉冲无 VK，不得被纠偏清掉"
+        );
+        assert!(
+            physical_key_down(KeyCode::Unknown(0xFFFF)),
+            "未知码无 VK，不得被纠偏清掉"
+        );
+    }
 }

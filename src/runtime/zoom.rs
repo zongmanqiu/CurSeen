@@ -30,10 +30,18 @@ impl Runtime {
         } else {
             return false;
         };
-        let (min, max) = (
-            crate::core::config::PIP_ZOOM_MIN,
-            crate::core::config::PIP_ZOOM_MAX,
-        );
+        // 两对常量分开保留（各自演进）：全屏不能借画中画的量程。
+        let (min, max) = if is_pip {
+            (
+                crate::core::config::PIP_ZOOM_MIN,
+                crate::core::config::PIP_ZOOM_MAX,
+            )
+        } else {
+            (
+                crate::core::config::FULLSCREEN_ZOOM_MIN,
+                crate::core::config::FULLSCREEN_ZOOM_MAX,
+            )
+        };
         let next = (cur as i32 + dir).clamp(min as i32, max as i32) as u32;
         if next == cur {
             // 到顶/到底：不刷屏（浮字不弹），但滚轮事件已消费、不再下发。
@@ -42,10 +50,7 @@ impl Runtime {
         // ★ 改完 config 必须**同步刷新面板信号**（面板在启动时就会自动打开，
         //   `sync_panel` 每帧跑 `apply_to` 把信号值写回 config——不同步的话，
         //   滚轮/快捷键的步进会在下一帧被面板的启动值覆盖，实测"每格都从 2 起步"）。
-        let (minf, maxf) = (
-            crate::core::config::PIP_ZOOM_MIN as f32,
-            crate::core::config::PIP_ZOOM_MAX as f32,
-        );
+        let (minf, maxf) = (min as f32, max as f32);
         if is_pip {
             self.config.magnifier_pip.zoom = next;
             if let Some(m) = self.panel.as_ref() {
@@ -128,7 +133,7 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::testkit::*;
+    use crate::runtime::tests_kit::*;
 
     /// 勾选(载入) + 激活 一起置上的小工具：帧门/渲染判据都是 `*_running()`。
     fn arm(rt: &mut Runtime, pip: bool, fs: bool) {
@@ -279,7 +284,7 @@ mod tests {
         let mut rt = Runtime::new(Config::default());
         arm(&mut rt, false, true);
         assert!(rt.input_needs_frame(), "全屏放大运行时覆盖层不该休眠");
-        // 只载入未激活：不该撑着覆盖层不睡（testkit 默认其它功能全关）。
+        // 只载入未激活：不该撑着覆盖层不睡（tests_kit 默认其它功能全关）。
         rt.config.magnifier_fullscreen.active = false;
         assert!(!rt.config.fullscreen_running(), "未激活时 running 必须为假");
 

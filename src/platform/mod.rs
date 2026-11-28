@@ -22,13 +22,15 @@ pub mod image_decode;
 pub mod input;
 pub mod mp4_trim;
 pub mod pip_window;
-/// 外部进程调用（m10）：全仓唯一允许起子进程的模块（超时/kill/截字节都在那里定死）。
+/// 外部进程调用：全仓唯一允许起子进程的模块（超时/kill/截字节都在那里定死）。
 pub mod process;
 pub mod recorder;
 pub mod screenshot;
 pub mod scroll_capture;
 pub mod sticky;
 pub mod text_raster;
+/// 随包 HTML 工具页的只读数据代理（仅 127.0.0.1，见模块头）。
+pub mod tool_proxy;
 pub mod topmost;
 pub mod unzip;
 pub mod win_util;

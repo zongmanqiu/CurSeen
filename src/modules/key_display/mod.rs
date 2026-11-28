@@ -22,7 +22,6 @@ use settings::{from_config, KeyDisplaySettings};
 pub struct KeyDisplayModule {
     settings: KeyDisplaySettings,
     controller: controller::KeyController,
-    last_config_version: u64,
     /// 虚拟桌面矩形（物理像素）。由 Runtime 每帧注入（P3.1 坐标对齐）。
     screen: ScreenRect,
     /// 挂钟起点。键盘弹窗的时间戳/淡出判定都基于真实时间，**不能用帧时钟**
@@ -37,7 +36,6 @@ impl KeyDisplayModule {
         Self {
             settings,
             controller,
-            last_config_version: 0,
             screen: ScreenRect::FALLBACK,
             clock_start: std::time::Instant::now(),
         }
@@ -59,12 +57,16 @@ impl KeyDisplayModule {
     }
 
     /// 同步配置。
-    fn sync_settings(&mut self, config: &Config, config_version: u64) {
-        if config_version == self.last_config_version {
+    ///
+    /// 判据是**设置值本身**而不是外部版本号：`Module::tick` 拿不到 `config_version`，
+    /// 旧实现用 `last_config_version + 1` 现算，导致比较永假、每帧都重建。这里直接
+    /// 比较结构体（`PartialEq`），配置不变时零动作。
+    fn sync_settings(&mut self, config: &Config) {
+        let next = from_config(&config.key_display);
+        if next == self.settings {
             return;
         }
-        self.last_config_version = config_version;
-        self.settings = from_config(&config.key_display);
+        self.settings = next;
         // 淡出延迟是运行时可调项：面板一改就得让控制器看到，否则一直用出厂值。
         self.controller.fade_delay = self.settings.fade_delay;
     }
@@ -81,7 +83,7 @@ impl Module for KeyDisplayModule {
         // ★ 秒（对齐 Python 的 `time.time()`），不是毫秒。
         let now = self.now_s();
 
-        self.sync_settings(config, self.last_config_version + 1);
+        self.sync_settings(config);
 
         // ★ 关着就既不记录也不推进，并把状态清空。此前控制器永远 `enabled == true`，
         //   只靠 `draw()` 早退兜底 —— "关掉击键回显、开着拖尾"期间按键照记，重新打开时
@@ -168,7 +170,17 @@ impl Module for KeyDisplayModule {
             h: self.screen.h as f32,
         };
         let mut metrics = FakeMetrics;
-        let boxes = layout::layout(&all_items, &settings, screen, &mut metrics);
+        let mut boxes = layout::layout(&all_items, &settings, screen, &mut metrics);
+        // ★ 布局只按虚拟桌面的宽高算（原点 0,0），而 `DrawList` 用的是虚拟桌面**世界坐标**。
+        //   副屏在左侧/上方时原点为负，不补这一下弹窗会整体画到屏幕外（右下角落点尤其
+        //   明显：算到 x≈3840，真实右边界只有 1920）。与 `drawing/notify.rs` 同口径。
+        let (ox, oy) = (self.screen.x as f32, self.screen.y as f32);
+        if ox != 0.0 || oy != 0.0 {
+            for b in &mut boxes {
+                b.rect.x += ox;
+                b.rect.y += oy;
+            }
+        }
         render::render_key_popups(&boxes, &settings, list, settings.font_size);
     }
 }

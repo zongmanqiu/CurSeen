@@ -4,7 +4,7 @@
 //! 渲染层（`runtime::render`）再转成后端要的格式。统一货币是为了让算法层与渲染层都只需要
 //! 对付一种布局，不必各自记一遍预乘与否。
 //!
-//! PNG/GIF **解码**入口目前唯一的消费者是悬浮标的「图片」类型：PNG 由 [`load_png`]
+//! PNG/GIF **解码**入口现供悬浮标「图片」与虚拟键盘皮肤位图（`virtual_keyboard::skin`）使用：PNG 由 [`load_png`]
 //! **原样**解码（保持宽高比，2026-09-22 起不再裁正方形），GIF 由 `core::gif` 逐帧解码；
 //! 两者都按「缩放」倍数整体缩放后把中心对准鼠标（见 `scripting::api_draw` 的 `ctx:image`）。
 //! [`Shot`]/[`RgbaBitmap`] 本身则是截图/标注链（`core::backdrop`）的像素底座。
@@ -110,7 +110,7 @@ impl FrameTrim {
 
 /// 每边最多收进几像素。
 ///
-/// 真机实测（`build/temp/screenshot` 里用户的智能选区产物）见到的规模就是 **1–2px**：
+/// 真机实测（`build/temp/screenshot` 里用户的智能选区产物，运行期转储、原件不可回查）见到的规模就是 **1–2px**：
 /// 1px = 半透明边框外侧多出来的一列，2px = 窗口自身留的透明缩放边。
 /// 再大就不该由这条启发式来猜了（超大偏差说明推荐框本身错了，压着收会把窗户吃掉）。
 pub const FRAME_TRIM_MAX: u32 = 2;
@@ -312,7 +312,7 @@ impl RgbaBitmap {
     ///
     /// 用户 2026-09-23 第三次报同一件事（*"依然会截取到边框线外…我截图并放大观察，发现
     /// 边框线外的颜色依然被截取了。重复多次验证，依然如此。"*）。拿他真机产物的**逐像素**
-    /// 数据反查（`build/temp/screenshot/CurSeen_2026-09-23_03-25-30.png`，704×608）：
+    /// 数据反查（`build/temp/screenshot/CurSeen_2026-09-23_03-25-30.png`，704×608，运行期转储已不在）：
     ///
     /// ```text
     /// 上边 第 0 行  : (118,118,118) 整行     ← 反解后的边框线，正确
@@ -450,7 +450,7 @@ impl RgbaBitmap {
     }
 
     /// 把这块位图铺进目标矩形时的**源区域**（当前即整块；裁剪已在 [`Self::crop_square_top_left`]
-    /// 完成）。留这个函数是为了让"取图规则"只有一个出处，渲染层不必自己猜。
+    /// 完成）。留这个函数是为了让"取图规则"只有一个出处，调用方不必自己猜。
     #[inline]
     pub fn source_rect(&self) -> Rect {
         Rect::new(0.0, 0.0, self.w as f32, self.h as f32)
@@ -769,7 +769,7 @@ pub fn load_png(path: &Path) -> Option<RgbaBitmap> {
 pub fn mosaic_patch(
     bmp: &RgbaBitmap,
     rect: crate::core::geometry::Rect,
-    screen: crate::platform::display::ScreenRect,
+    screen: crate::core::geometry::ScreenRect,
     block: f32,
 ) -> Option<(RgbaBitmap, crate::core::geometry::Rect)> {
     use crate::core::geometry::Rect;

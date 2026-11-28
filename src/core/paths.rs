@@ -7,7 +7,7 @@
 //! 规则：以**可执行文件所在目录**为基准；那里没有该目录时回退到 CWD 下的同名路径，
 //! 这样 `cargo run`（CWD = crate 根）与安装后（CWD 未必是安装目录）都能工作。
 //!
-//! ★ 便携化（用户需求 `新建 文本文档.txt`）：程序解压后直接运行，配置、日志、更新中转
+//! ★ 便携化（2026 年用户需求拍板）：程序解压后直接运行，配置、日志、更新中转
 //! 文件**都留在程序目录**，不往 `%APPDATA%` 写；这样"卸载"就是删目录。所以
 //! [`data_dir`] 就是 exe 同级，`config.json` / `log/` / `update/` 都挂在它下面——
 //! 根目录里只有文件夹、exe 和配置文件。
@@ -166,6 +166,35 @@ pub fn asset_dir(feature: &str) -> PathBuf {
 /// 无需重启）。格式与键名清单见文件头注释；缺失的键回退内置默认名。
 pub fn keynames_ini_path() -> PathBuf {
     asset_dir("KeyDisplay").join("keynames.ini")
+}
+
+/// 虚拟键盘的**可视化布局器**（纯前端 HTML，随包发行，面板用默认浏览器打开）：
+/// `assets/VirtualKeyboards/虚拟键鼠布局器.html`。
+///
+/// 它跟方案/风格放同一个功能文件夹（一个功能一个文件夹）；registry 只扫 `*.json`，
+/// 对这里的 `.html` 视而不见 —— 不进下拉、不产生诊断。源码曾住 `main/tools/`，
+/// 2026-11-23 起随包走 assets（键盘页「可视化布局」卡一键打开）。
+pub fn vk_layout_studio_html() -> PathBuf {
+    asset_dir("VirtualKeyboards").join("虚拟键鼠布局器.html")
+}
+
+/// 虚拟键盘的 **皮肤-ddnet** 工具（纯前端 HTML，随包发行）：
+/// `assets/VirtualKeyboards/皮肤-ddnet.html`（DDNet 官方皮肤库在线索引/预览/裁切）。
+///
+/// 与布局器同款约定：registry 只扫 `*.json`，对 `.html` 视而不见；
+/// 键盘页「工具」卡一键打开（2026-11-25 由「皮肤裁切器」改名 `皮肤-ddnet`，为后续
+/// 「地图-ddnet」让出命名空间），导出的键帽 PNG 存进 `styles/skin-ddnet/` 同名文件夹即被「皮肤图」下拉列出。
+pub fn vk_skin_ddnet_html() -> PathBuf {
+    asset_dir("VirtualKeyboards").join("皮肤-ddnet.html")
+}
+
+/// 虚拟键盘的 **地图-ddnet** 工具（纯前端 HTML，随包发行）：
+/// `assets/VirtualKeyboards/地图-ddnet.html`（DDNet 官网 `.map` 在线解析/整图渲染/选区导出）。
+///
+/// 与皮肤工具同款约定：registry 只扫 `*.json`，对 `.html` 视而不见；键盘页「工具」卡
+/// 一键打开。导出的 PNG 存进 `styles/map-ddnet/` 即被「图片」下拉列出。
+pub fn vk_map_ddnet_html() -> PathBuf {
+    asset_dir("VirtualKeyboards").join("地图-ddnet.html")
 }
 
 /// 用户 Lua 鼠标拖尾效果脚本目录：`assets/lua/MouseTrail`。

@@ -99,7 +99,56 @@ fn panel_converges_on_shipped_config() {
     let Ok(mut cfg) = serde_json::from_str::<Config>(&text) else {
         return; // 配置解析不了不是本判据要管的事（加载侧另有门禁）
     };
-    // 与 `Config::load` 同口径：旧键音 id 先迁移，再看面板是否还会自己改配置。
+    // 与启动链同口径：旧键音 id、风格 id 改名、2.2→2.3 虚拟键盘迁移全跑完，
+    // 再看面板是否还会自己改配置。
+    // ★ catalog 资产目录必须与配置同源：运行时从 exe 同级 build/assets 读，用户
+    //   自定义布局（如 ansi_104_custom）只在 build 里、源码仓 main/assets 没有。
+    //   若只扫 main/assets，面板方案下拉认不出用户布局 → 归一到出厂布局 →
+    //   apply_to 误报改动（2026-11-26 用户切到自定义布局后此门禁首次暴露）。
+    //   两份目录合并到临时目录再加载：出厂资产打底，build 的用户资产覆盖同名。
     cfg.migrate_lua_script_folders();
+    let vk = &mut cfg.virtual_keyboard;
+    curseen_ui::modules::virtual_keyboard::vk_config::migrate_skin_style_rename(vk);
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src_root = manifest.join("assets/VirtualKeyboards");
+    let shipped_root = manifest.join("../build/assets/VirtualKeyboards");
+
+    // PanelModel 内部经 `vk_config::scheme_list()` 从 `asset_dir` 读方案目录，
+    // 测试进程在 temp/target 下、回退到源码仓 main/assets —— 看不到用户放在
+    // build/assets 的自定义布局。把这些「仅 build 有」的 JSON 临时补进源码仓，
+    // 测完立刻删除（名字带进程号，且只补源码仓缺失的，绝不覆盖出厂资产）。
+    let mut borrowed: Vec<std::path::PathBuf> = Vec::new();
+    for sub in ["layouts", "styles"] {
+        let from = shipped_root.join(sub);
+        let to = src_root.join(sub);
+        if !from.is_dir() || !to.is_dir() {
+            continue;
+        }
+        for ent in std::fs::read_dir(&from).into_iter().flatten().flatten() {
+            let p = ent.path();
+            if !p
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+            {
+                continue;
+            }
+            let dst = to.join(ent.file_name());
+            if dst.exists() {
+                continue; // 出厂资产优先，绝不覆盖
+            }
+            if std::fs::copy(&p, &dst).is_ok() {
+                borrowed.push(dst);
+            }
+        }
+    }
+    let catalog = curseen_ui::modules::virtual_keyboard::registry::load_catalog(&src_root);
+    curseen_ui::modules::virtual_keyboard::vk_config::migrate_style(vk, &catalog);
+    curseen_ui::modules::virtual_keyboard::vk_config::migrate_scale_to_settings(vk);
+    curseen_ui::modules::virtual_keyboard::vk_config::migrate_press_sink_to_settings(vk);
+    curseen_ui::modules::virtual_keyboard::vk_config::migrate_hold_to_highlight(vk);
+    // 借入的布局必须留到 PanelModel::from_config / apply_to 之后才能删。
     assert_converges(&cfg, "用户真实配置");
+    for p in &borrowed {
+        let _ = std::fs::remove_file(p);
+    }
 }

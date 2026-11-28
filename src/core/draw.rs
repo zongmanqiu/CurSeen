@@ -1,6 +1,6 @@
 //! 绘制指令表。
 //!
-//! **纯数据、无 windui 依赖**：算法层（modules/*）产出它，渲染层（ui/paint.rs）消费它。
+//! **纯数据、无 windui 依赖**：算法层（modules/*）产出它，渲染层（runtime/render.rs）消费它。
 //! 这是"算法"与"渲染"之间唯一的契约。
 
 use std::rc::Rc;
@@ -204,7 +204,7 @@ impl DrawList {
 
     /// 点池全量切片。
     ///
-    /// 渲染层（`ui/paint.rs`）拿它按 [`PointRange`] 取折线顶点——`Shape::Polyline`
+    /// 渲染层（`runtime/render.rs`）拿它按 [`PointRange`] 取折线顶点——`Shape::Polyline`
     /// 只存了一个 `PointRange`，没有这个访问器，翻译器连点都读不到，只能空转。
     pub fn points(&self) -> &[Point] {
         &self.points
@@ -256,7 +256,12 @@ impl DrawList {
         });
     }
 
-    /// 圆角矩形描边（**空心**，笔宽居中压在图元边界上）。
+    /// 圆角矩形描边（**空心**）。
+    ///
+    /// ★ 墨迹落点**按半径分两档**，翻译层（`runtime/render.rs`）定的：
+    /// `radius > 0` 走 windui `stroke_round_rect`，传入矩形 = **墨迹外框**（库内部再内缩
+    /// 半个笔宽建中心线）；`radius == 0` 才走"笔宽居中压在图元边界上"那条四条边填充。
+    /// 别照后者去给 `cap_rects` 预先内缩——那正是 2026-11-27「描边只在右/下可见」的成因。
     ///
     /// 与 [`Self::fill_round_rect`] 成对使用即可画出"有边框的圆角块"：
     /// 描边 + 填色两条指令，而不是"先填一颗大矩形当边框、再压一颗内衬"——
@@ -423,12 +428,26 @@ impl DrawList {
         color: Argb,
         alpha: Option<f32>,
     ) {
+        self.text_in_box_italic(rect, text, size, color, alpha, false);
+    }
+
+    /// 同 [`Self::text_in_box`]，多带一个斜体开关（KeyOverlay 风格的斜体键帽图例）。
+    pub fn text_in_box_italic(
+        &mut self,
+        rect: Rect,
+        text: &str,
+        size: f32,
+        color: Argb,
+        alpha: Option<f32>,
+        italic: bool,
+    ) {
         self.push(DrawCmd::TextInBox {
             rect,
             text: text.to_string(),
             size,
             color,
             alpha,
+            italic,
         });
     }
 }
@@ -599,6 +618,8 @@ pub enum DrawCmd {
         size: f32,
         color: Argb,
         alpha: Option<f32>,
+        /// 斜体图例（KeyOverlay 风格）。常规方案恒为 false，渲染行为不变。
+        italic: bool,
     },
 }
 

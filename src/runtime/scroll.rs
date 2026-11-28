@@ -364,7 +364,7 @@ impl Runtime {
         );
     }
 
-    /// 结束原因是否"到底了"（诊断 / 测试用；真正消费在 `deliver_scroll` 的日志里）。
+    /// 结束原因是否"停滞收工"（诊断用；`deliver_scroll` 的日志直接打 reason，不经这里）。
     pub fn scroll_ended_by_stall(outcome: &ScrollOutcome) -> bool {
         outcome.reason == EndReason::Stalled
     }
@@ -373,7 +373,7 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::testkit::*;
+    use crate::runtime::tests_kit::*;
 
     /// 会话状态机的接线：arm → ready（不起线程），start 起会话，poll 兜底，Esc 取消。
     ///
@@ -580,6 +580,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn deliver_scroll_produces_identical_clipboard_archive_and_ring() {
+        let _g = crate::platform::clipboard::CLIPBOARD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut rt = drawing_only();
         let (w, h) = (4_usize, 3_usize);
         let mut bgra = Vec::with_capacity(w * h * 4);
@@ -671,6 +674,9 @@ mod tests {
     #[test]
     #[ignore]
     fn perf_probe_scroll_deliver() {
+        let _g = crate::platform::clipboard::CLIPBOARD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use std::time::{Duration, Instant};
 
         fn tiled(base: &Shot, out_h: usize) -> Shot {

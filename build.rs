@@ -24,23 +24,9 @@ fn main() {
     for key in ["CARGO_PKG_VERSION", "CARGO_PKG_AUTHORS"] {
         println!("cargo:rerun-if-env-changed={key}");
     }
-    // 把 git 短 hash 与构建时间注入，供"关于"页与日志使用
-    let hash = std::process::Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_else(|| "unknown".into());
-    println!("cargo:rustc-env=CURSEEN_GIT_HASH={hash}");
-    // ★ `rerun-if-changed` 指向**不存在的路径**时，cargo 判定"这个依赖永远脏"→
-    //   **每次** cargo 调用都重跑本脚本，连带整个 crate 全量重编。
-    //   早期 `main` 不是 git 工作副本时 `.git/HEAD` 确实不存在；2026-10-31 接入 git 后
-    //   它在盘，但克隆到不带 `.git/` 的环境仍可能缺失 —— 实测代价：**连续两次
-    //   `cargo test --release --lib`、零改动，各花 1m12s**。所以这一行必须按存在性下发。
-    if std::path::Path::new(".git/HEAD").exists() {
-        println!("cargo:rerun-if-changed=.git/HEAD");
-    }
+    // ★ 不注入 git 短哈希（2026-11-28 用户口径：对外只认版本号，不出现哈希）。
+    //   因此也不再盯 `.git/HEAD`——那行是专为哈希刷新而加的依赖，而路径不存在时会让
+    //   cargo 判定"永远脏"、每次调用都全量重编（见 AGENTS §四）。
     // 至少钉住本脚本自己：改了它才重跑，其余情况一律复用缓存。
     println!("cargo:rerun-if-changed=build.rs");
 }

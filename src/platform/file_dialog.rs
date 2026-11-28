@@ -458,7 +458,7 @@ pub fn open_folder() -> Option<PathBuf> {
     }
 }
 
-/// 脚本能选的档（m13 `ext:open_file` 的 `kind`）。
+/// 脚本能选的档（`ext:open_file` 的 `kind`）。
 ///
 /// ★ 刻意**只复用产品里已有的那几套过滤器**，不新造描述文案：同一类型在两个对话框里叫
 ///   不同名字，用户会以为是两回事（`FILTER` 在悬浮标里就叫「图片 (*.png;*.gif)」，
@@ -511,7 +511,7 @@ const TITLE_OPEN_SCRIPT: &str = "选择文件\0";
 /// 脚本侧「另存为」的标题。
 const TITLE_SAVE_SCRIPT: &str = "另存为\0";
 
-/// 脚本层的「打开」入口（`ext:open_file`，m13）。取消或失败 = `None`。
+/// 脚本层的「打开」入口（`ext:open_file`）。取消或失败 = `None`。
 ///
 /// `owner` 传触发这次脚本的那扇贴图窗，对话框就模态于它（Esc 只关对话框、不会把贴图
 /// 一起退出）；`start_dir` 只是**提示**，见模块头。
@@ -523,7 +523,7 @@ pub fn script_open(
     pick_open(kind.filter(), TITLE_OPEN_SCRIPT, start_dir, owner)
 }
 
-/// 脚本层的「另存为」入口（`ext:save_file`，m13）。取消或失败 = `None`。
+/// 脚本层的「另存为」入口（`ext:save_file`）。取消或失败 = `None`。
 ///
 /// 过滤器固定 [`FILTER_ANY`]：脚本要的落点就是"任意路径 + 自己决定格式"，把类型写进
 /// 扩展名已经够了（`ext` 先过 [`sanitize_ext`]）。

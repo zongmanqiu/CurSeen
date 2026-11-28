@@ -131,9 +131,10 @@ pub fn sound_choices(dir: &str) -> Vec<(String, String)> {
     out
 }
 
-/// 候选目录的扫描顺序：所选目录 → 素材目录 → 出厂目录。
+/// 候选目录的扫描顺序（最多两级）：所选目录 → `Sounds` 素材目录。
 ///
-/// `dir` 为空 = 还没挑过目录（出厂态）：只有后两级。
+/// `dir` 为空 = 还没挑过目录（出厂态）：只剩素材目录一级。★「出厂目录」独立层
+/// 已并入 `Sounds`（2026-09-25 大扫除，见本文件 [`from_app_relative`] 附近注记）。
 /// ★ 所选目录先过 [`from_app_relative`]：配置里存的是**便携写法**（相对程序目录，
 /// 换台电脑也有效），扫描要的是真实路径。
 fn candidate_dirs(dir: &str) -> Vec<PathBuf> {
@@ -146,7 +147,7 @@ fn candidate_dirs(dir: &str) -> Vec<PathBuf> {
     v
 }
 
-/// 这两个目录是不是同一个（素材目录解析到出厂目录时避免重复扫两遍）。
+/// 这两个目录是不是同一个（所选目录解析到素材目录时避免重复扫两遍）。
 fn same_dir(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().trim_end_matches(['/', '\\'])
         == b.to_string_lossy().trim_end_matches(['/', '\\'])

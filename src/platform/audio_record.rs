@@ -5,7 +5,7 @@
 //! - 采集：[`AudioCapture`]（麦克风 + 系统声 loopback、48kHz/16-bit/立体声、逐样本
 //!   混音 + RNNoise 降噪）与录屏共用同一条路——"录音默认带麦"的直觉与录屏一致，
 //!   音源/降噪配置也直接沿用 `record.record_mic / record_speaker / mic_denoise`，
-//!   不另开一套配置口径（m81 §3 拍板：不引第三方库，当前的就够）。
+//!   不另开一套配置口径（§3 拍板：不引第三方库，当前的就够）。
 //! - 封装：MF 的 AAC 编码器 + MPEG4 Media Sink 与录屏音频轨同一套 OS 组件，
 //!   **零新增体积**。容器走 `MFCreateMPEG4MediaSink`（显式 sink）而不是按扩展名猜
 //!   （`MFCreateSinkWriterFromURL` 依赖扩展名映射，`.m4a` 是否命中是环境行为；
@@ -37,7 +37,7 @@ use super::mp4_trim::MfGuard;
 
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: u32 = 2;
-/// AAC 目标码率（字节/秒）＝ 128 kbps，与录屏音频轨同一档（`recorder.rs`）。
+/// AAC 目标码率（字节/秒）＝ 128 kbps，与录屏音频轨同一档（`recorder/mp4.rs`）。
 const AAC_BYTES_PER_SEC: u32 = 16_000;
 
 /// 一次录音的全部参数（音源沿用录屏配置，见模块头）。
@@ -209,7 +209,7 @@ struct AudioSink {
     writer: IMFSinkWriter,
 }
 
-/// AAC 输出流（与 `recorder.rs` 音频轨同参：128 kbps / 48kHz / 立体声 / 16-bit 源）。
+/// AAC 输出流（与 `recorder/mp4.rs` 音频轨同参：128 kbps / 48kHz / 立体声 / 16-bit 源）。
 unsafe fn add_audio_stream(sink: &AudioSink) -> Result<u32, String> {
     let out: IMFMediaType = MFCreateMediaType().map_err(|e| format!("MFCreateMediaType: {e}"))?;
     out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
@@ -229,7 +229,7 @@ unsafe fn add_audio_stream(sink: &AudioSink) -> Result<u32, String> {
         .map_err(|e| format!("AddStream: {e}"))
 }
 
-/// 声明编码器的**输入**是 PCM（48kHz/立体声/16-bit）——`recorder.rs` 音频轨同参。
+/// 声明编码器的**输入**是 PCM（48kHz/立体声/16-bit）——`recorder/mp4.rs` 音频轨同参。
 /// ★ 缺了这步 `WriteSample` 会因输入类型未定而全部失败（AAC 编码器要知道喂的是什么）。
 unsafe fn set_pcm_input(sink: &AudioSink, stream: u32) -> Result<(), String> {
     let inp: IMFMediaType = MFCreateMediaType().map_err(|e| format!("MFCreateMediaType: {e}"))?;
@@ -298,9 +298,13 @@ unsafe fn write_pcm(
     sample
         .AddBuffer(&buf)
         .map_err(|e| format!("AddBuffer: {e}"))?;
-    let hns_per_frame = (10_000_000i64 / SAMPLE_RATE as i64).max(1);
-    let t0 = (start_frame as i64).saturating_mul(hns_per_frame);
-    let dur = ((samples.len() / CHANNELS as usize) as i64).saturating_mul(hns_per_frame);
+    // ★ 不能用 `10_000_000 / 48000 = 208` 这个截断值逐帧累加：每帧少 0.333 hns，
+    //   折算成 0.166% 的时长/音高偏差（10 分钟差约 1 秒，1 小时差约 6 秒）。
+    //   先乘后除保留精度（与 `recorder/mp4.rs` 的时间基写法一致）。
+    let rate = SAMPLE_RATE as i64;
+    let t0 = (start_frame as i64).saturating_mul(10_000_000) / rate;
+    let frames = (samples.len() / CHANNELS as usize) as i64;
+    let dur = frames.saturating_mul(10_000_000) / rate;
     sample
         .SetSampleTime(t0)
         .map_err(|e| format!("SetSampleTime: {e}"))?;

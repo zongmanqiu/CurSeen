@@ -34,7 +34,7 @@
 pub struct ExitPolicy {
     /// Esc 可退出。
     pub escape: bool,
-    /// 该功能的快捷键再按一次可退出。仅注释层为真（`Alt+G` / `Alt+W` 本来就是 toggle）。
+    /// 该功能的快捷键再按一次可退出。仅注释层为真（快捷键本来就配成一键开关，再按一次自然是 toggle）。
     pub hotkey_toggle: bool,
     /// 鼠标左键**双击**可退出。
     ///

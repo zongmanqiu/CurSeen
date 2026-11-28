@@ -7,7 +7,7 @@ REM   cargo / rustc  - must be the MSVC host (x86_64-pc-windows-msvc), not GNU
 REM   python         - step 6 (deploy.py / sync_assets.py) is a python script
 REM   git            - optional: only used to stamp the git hash into the About page
 REM                    (missing => recorded as "unknown", build still works)
-REM   .3rdParty/     - windui + nnnoiseless are PATH dependencies and MUST be
+REM   .3rdParty/     - windui is a PATH dependency and MUST be
 REM                    present BEFORE cargo is invoked, or it fails with a terse
 REM                    "failed to load manifest for workspace member".
 REM                    They are NOT an env error here: on a clean checkout they
@@ -81,10 +81,13 @@ if !ERRORLEVEL! neq 0 (
 REM ---- third-party PATH dependencies (informational) ------------------------
 REM NOT a hard error: on a clean checkout .3rdParty/ is empty by design and
 REM 2_download.bat populates it. Only warn so full.bat can run from scratch.
-if exist "%PROJECT_ROOT%\.3rdParty\wind-ui-rust-0.30.0\Cargo.toml" (
-    echo   [OK] .3rdParty\wind-ui-rust-0.30.0
+REM : version-agnostic discovery (never pin the windui dir here again).
+set "WD_FOUND="
+for /d %%d in ("%PROJECT_ROOT%\.3rdParty\wind-ui-rust-*") do if exist "%%d\Cargo.toml" set "WD_FOUND=%%~nxd"
+if defined WD_FOUND (
+    echo   [OK] .3rdParty\!WD_FOUND!
 ) else (
-    echo   [WARNING] missing .3rdParty\wind-ui-rust-0.30.0
+    echo   [WARNING] no .3rdParty\wind-ui-rust-* with Cargo.toml yet
     echo             step 2 ^(2_download.bat^) will fetch it
 )
 

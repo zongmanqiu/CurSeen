@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "style",
+  "id": "kiosk_dark",
+  "name": "双色-石墨",
+  "tokens": {
+    "unit": 32,
+    "scale": 1.0,
+    "fill": "#323232FF",
+    "text": "#B7B7B7FF",
+    "border": "#00000000",
+    "side": "#FFFFFF33",
+    "radius": 8.0,
+    "gap": 0.0,
+    "font_size": 14.0,
+    "depth": 4.0
+  },
+  "overall": [
+    "unit",
+    "scale",
+    "depth",
+    "radius",
+    "gap",
+    "font_size",
+    "fill",
+    "text",
+    "border",
+    "press_fill",
+    "press_text"
+  ],
+  "roles": {
+    "key": {
+      "idle": {
+        "fill": "#323232FF",
+        "text": "#B7B7B7FF",
+        "border": "#00000000",
+        "side": "#FFFFFF33",
+        "depth": 4
+      },
+      "pressed": {
+        "fill": "#3D3D3DFF"
+      }
+    },
+    "key.function": {
+      "idle": {
+        "fill": "#2A2A2AFF",
+        "text": "#B7B7B7FF",
+        "border": "#00000000",
+        "side": "#FFFFFF2E",
+        "depth": 4
+      },
+      "pressed": {
+        "fill": "#333333FF"
+      }
+    },
+    "mouse": {
+      "idle": {
+        "fill": "#323232FF",
+        "text": "#B7B7B7FF",
+        "border": "#00000000"
+      },
+      "pressed": {
+        "fill": "#3D3D3DFF"
+      }
+    }
+  },
+  "states": {}
+}

@@ -1,4 +1,4 @@
-//! 起外部进程（m10）——**全仓唯一**允许碰 `std::process::Command` 的模块。
+//! 起外部进程——**全仓唯一**允许碰 `std::process::Command` 的模块。
 //!
 //! # 为什么要有这个"单点"
 //!
@@ -470,7 +470,7 @@ mod tests {
     /// `ansi_to_string` / `GetACP` 用的 `Win32_Globalization` 过去只是恰好被 windui 打开了
     /// 才编得过——那是别人的清单，一次裁剪依赖就会让我们当场编不过（而且报错完全指不到原因）。
     /// 这条盯着 `Cargo.toml`，把"谁提供这只 feature"写回我们自己手里；反向那一格顺手钉住
-    /// **已判废的 WinRT OCR 不许被谁再塞回来**（m13 拆掉的那条路）。
+    /// **已判废的 WinRT OCR 不许被谁再塞回来**（拆掉的那条路）。
     #[test]
     fn codepage_feature_is_pinned_and_winrt_ocr_stays_out() {
         let toml =
@@ -483,7 +483,7 @@ mod tests {
         for gone in ["Media_Ocr", "Storage_Streams", "windows-future"] {
             assert!(
                 !toml.contains(gone),
-                "{gone} 属于已判废的系统 OCR（m13），不该再出现在依赖清单里"
+                "{gone} 属于已判废的系统 OCR，不该再出现在依赖清单里"
             );
         }
     }
@@ -496,7 +496,10 @@ mod tests {
     fn only_process_module_may_spawn() {
         const ALLOWED: &[(&str, &str)] = &[
             // 打开资源管理器看产物：不是"执行任务"，且只要一个动词 + 一个路径。
-            ("src/runtime/overlay.rs", "explorer 打开目录"),
+            (
+                "src/runtime/overlay/toasts.rs",
+                "explorer 打开目录（ 拆分后随 open_rec_toast 搬家）",
+            ),
             // 更新器：`.bat` 不是可执行映像，必须经 `cmd /C`（见该文件注释）。
             ("src/update/installer.rs", "cmd /C 跑 .bat"),
         ];

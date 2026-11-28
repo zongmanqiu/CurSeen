@@ -18,26 +18,32 @@
 //! - `h = 2` 表达"竖着占两行"的键（小键盘 `+` 与 `Enter`），渲染时就是一个高矩形；
 //! - `pad` = 本键之前的额外留白，用于功能键行分组与导航区/小键盘的分栏。
 //!
-//! # 根目录 `*.json` 即来源（2.x）
+//! # 资产模型（2.3.0 起， 随实现更新本头注）
 //!
-//! 每**一个文件** `assets/VirtualKeyboards/<方案名>.json` 就是一套完整方案（几何 +
-//! 默认值 + 样式 + 逐键覆盖）。程序启动时扫描该目录，"虚拟键盘"下拉里就是扫到的东西：
-//! **用户丢一个 JSON 进去、能解析，方案就直接可用**，不需要改配置也不需要重编译。
+//! 正式位置是**子文件夹分家**：`assets/VirtualKeyboards/layouts/<id>.layout.json`
+//! （几何）与 `styles/<id>.style.json`（外观），另有把两者写死的自包含
+//! `kind:"keyboard"` bundle；扫描由 `registry::load_catalog` 递归完成（2.2 的
+//! 平铺单文件继续兼容读取，`legacy.rs` 只读转换）。**用户丢 JSON 进去、
+//! 能解析即可用**，不需要改配置也不需要重编译；id = 文件名去扩展名。
+//! 本节下方 `discover/scan` 是 2.2 时代的平铺发现器，已随 `BUILTIN` 退入测试区。
 //!
-//! ★ **不再建子目录**：文件名就是方案 id（也是下拉里的身份），多一层文件夹没有任何
-//! 信息量，只会让"我这套方案叫什么"要去看目录名而不是文件名。
+//! 目录被清空、被误删时的"不至于白屏"兜底由 `registry::BUILTIN_LAYOUTS`
+//! （新格式内嵌两套）与内置风格承担；本模块的旧格式 `BUILTIN` 四套此后
+//! 只在 `#[cfg(test)]` 下编译，随测试钉住 2.2 方案的解析回归，不再进发布二进制。
 //!
-//! 出厂四套（`ansi_104` / `ansi_104_dark` / `ansi_60` / `wasd_gaming`）同时以
-//! `include_str!` 内嵌在二进制里——目录被清空、被误删时仍然有键盘可显示，不至于白屏；
-//! 目录里同名方案优先于内嵌的。
-//!
-//! 几何是**编译期常量表 → 导出 JSON** 的一次性迁移（见 `temp/export_vk_layouts.py`）：
+//! 几何是**编译期常量表 → 导出 JSON** 的一次性迁移（导出脚本已随 `temp/` 一次性区清理）：
 //! 导出时逐键比对过键数 / 行数 / 总宽高 / PrtSc 对齐，与原来的 Rust 常量表逐键等价。
 
+// 这些只服务已退回测试区的 `discover`/`scan`/`BUILTIN`，非测试构建不再用到。
+#[cfg(test)]
 use std::cell::RefCell;
+#[cfg(test)]
 use std::collections::HashSet;
+#[cfg(test)]
 use std::fs;
+#[cfg(test)]
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -49,8 +55,12 @@ use crate::core::events::KeyCode;
 /// 一个键的定义。
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyDef {
+    /// 稳定身份：显式 id 优先，缺省用物理码名。
+    pub id: String,
     /// 对应的物理键。修饰键刻意区分左右（左右各占一个键位）。
     pub code: KeyCode,
+    /// 语义角色（`key.input.alpha` 等）。风格按角色解析，不再按键名查样式表。
+    pub role: String,
     /// 宽（单位 u，1.0 = 标准键）。
     pub w: f32,
     /// 高（单位 u）。> 1 表示竖着占多行（小键盘 `+` / `Enter`）。
@@ -63,25 +73,35 @@ pub struct KeyDef {
     pub shift: String,
     /// 是否受 CapsLock 影响（字母 true，数字/符号 false）。
     pub caps: bool,
-    /// 引用的命名样式名（指向方案的 `styles` 表）。`None` = 用面板上的颜色。
-    pub style: Option<String>,
     /// 单键圆角覆盖（逻辑像素）。`None` = 跟随全局圆角。
     pub radius: Option<f32>,
+    /// 绝对定位（单位 u，相对布局原点）。`Some` 时忽略行内流式排布，
+    /// 直接落在该坐标——鼠标图形这类非网格布局用它。`None` = 老行为。
+    pub at: Option<(f32, f32)>,
+    /// 自定义多边形轮廓（归一化 0..1，相对本键矩形）。`Some` 时用多边形填充+描边
+    /// 替代圆角矩形——梯形键帽 / 鼠标剪影这类非矩形外形用它。`None` = 老行为（矩形）。
+    pub poly: Option<Vec<(f32, f32)>>,
+    /// 图例用斜体（KeyOverlay 风格的斜体字形）。常规方案恒为 false。
+    pub italic: bool,
 }
 
 impl KeyDef {
     /// 测试与内置构造用；方案里的键走 [`LayoutJson`] 解析。
     pub fn new(code: KeyCode, base: &str, shift: &str) -> Self {
         Self {
+            id: code_to_name(code).to_string(),
             code,
+            role: super::style::default_role(code).to_string(),
             w: 1.0,
             h: 1.0,
             pad: 0.0,
             base: base.to_string(),
             shift: shift.to_string(),
             caps: false,
-            style: None,
             radius: None,
+            at: None,
+            poly: None,
+            italic: false,
         }
     }
 
@@ -112,6 +132,42 @@ pub struct Row {
     pub keys: Vec<KeyDef>,
 }
 
+/// 纯装饰底盘（鼠标机身等）。不绑键码，不参与高亮与命中。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Backdrop {
+    /// 左上角（单位 u，相对布局原点）。
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// 圆角（逻辑像素）。
+    pub radius: f32,
+    /// 取哪条角色的配色（跟随风格）。
+    pub role: String,
+    /// 自定义多边形轮廓（归一化 0..1，相对底盘矩形）。`Some` 时用多边形填充+描边
+    /// 替代圆角矩形——鼠标掌托这类非矩形外形用它。`None` = 老行为（矩形）。
+    pub poly: Option<Vec<(f32, f32)>>,
+}
+
+/// 鼠标移动方向指示器（纯装饰，画在机身中央）。
+///
+/// 两种形态对标主流虚拟键鼠：
+/// - `dot`：一个圆环 + 中心圆点（圆点可随鼠标移动方向偏移）；
+/// - `arrow`：四向箭头（移动的那一向高亮）。
+///
+/// 位置/尺寸用单位 u（相对布局原点），颜色走风格角色，故不绑键码、不参与命中。
+#[derive(Clone, Debug, PartialEq)]
+pub struct DirectionIndicator {
+    /// 中心点（u）。
+    pub at: (f32, f32),
+    /// 直径（u）。
+    pub size: f32,
+    /// 形态："dot" 或 "arrow"。
+    pub style: String,
+    /// 取哪条角色的配色（描边/高亮）。
+    pub role: String,
+}
+
 /// 一套布局。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
@@ -120,6 +176,13 @@ pub struct Layout {
     /// 下拉里显示的名字（方案 JSON 的 `name`，缺省用 id）。
     pub label: String,
     pub rows: Vec<Row>,
+    /// 装饰底盘（可选）。画在所有键位**之下**。
+    pub backdrop: Option<Backdrop>,
+    /// 鼠标移动方向指示器（可选）。画在机身之上、键帽之下。
+    pub indicator: Option<DirectionIndicator>,
+    /// 已废弃字段：旧布局可能带 `outline:true`，现仅保留解析兼容、**渲染忽略**
+    /// （曾把所有部件只描边不填色，并无声顶掉 style 的 fill——见 `mod.rs` 绘制处注）。
+    pub outline: bool,
 }
 
 // ─── JSON 结构 ───
@@ -174,42 +237,42 @@ pub struct LayoutJson {
     pub rows: Vec<RowJson>,
 }
 
-// ─── 出厂内嵌方案 ───
+// ─── 出厂内嵌方案（仅测试） ───
 
-/// 内嵌的出厂方案：`(方案 id, 出厂 JSON 全文)`。
+/// 内嵌的旧格式方案：`(方案 id, 出厂 JSON 全文)`。
 ///
-/// 与 `assets/VirtualKeyboards/<id>.json` 是**同一份内容的两个副本**：文件那份是用户
-/// 可改可删的现行版本，这份是"文件没了也要有键盘"的兜底。
-///
-/// 数组顺序**不决定下拉顺序**（下拉按 id 排序，见 `scan`），这里只按 id 排好方便阅读。
-/// `ansi_104_dark` 是"纯样式方案"，靠 `baseLayout` 引用 104 的几何，所以自己不带 `rows`；
-/// `wasd_gaming` 是直播/游戏用的迷你板（WASD + 空格 + 鼠标左右键），颜色走内置兜底
-/// （与 104 原版同源），鼠标键只有显示语义（见 [`KeyCode::MouseLeft`]）。
+/// ★ 2.3.0 起"目录被清空也要有键盘"的兜底已由
+/// `registry::BUILTIN_LAYOUTS`（新格式）承担，这套旧格式副本**只服务单测**
+/// （解析回归 / legacy 迁移断言）。此前它编进发布二进制，既白背 4 份旧 JSON，
+/// 又与现行 `scan`/下拉口径分叉——现在整个区块 `#[cfg(test)]`，不再出货。
+#[cfg(test)]
 pub const BUILTIN: &[(&str, &str)] = &[
     (
         "ansi_104",
-        include_str!("../../../assets/VirtualKeyboards/ansi_104.json"),
+        include_str!("../../../tests/fixtures/virtual_keyboards_legacy/ansi_104.json"),
     ),
     (
         "ansi_104_dark",
-        include_str!("../../../assets/VirtualKeyboards/ansi_104_dark.json"),
+        include_str!("../../../tests/fixtures/virtual_keyboards_legacy/ansi_104_dark.json"),
     ),
     (
         "ansi_60",
-        include_str!("../../../assets/VirtualKeyboards/ansi_60.json"),
+        include_str!("../../../tests/fixtures/virtual_keyboards_legacy/ansi_60.json"),
     ),
     (
         "wasd_gaming",
-        include_str!("../../../assets/VirtualKeyboards/wasd_gaming.json"),
+        include_str!("../../../tests/fixtures/virtual_keyboards_legacy/wasd_gaming.json"),
     ),
 ];
 
-/// 取内嵌方案 JSON 文本。
+/// 取内嵌方案 JSON 文本（仅测试，见 [`BUILTIN`]）。
+#[cfg(test)]
 pub fn builtin_json(id: &str) -> Option<&'static str> {
     BUILTIN.iter().find(|(k, _)| *k == id).map(|(_, t)| *t)
 }
 
-/// 解析内嵌方案为布局。
+/// 解析内嵌方案为布局（仅测试，见 [`BUILTIN`]）。
+#[cfg(test)]
 pub fn builtin_layout(id: &str) -> Option<Layout> {
     let text = builtin_json(id)?;
     let json: LayoutJson = serde_json::from_str(text).ok()?;
@@ -227,11 +290,15 @@ pub struct SchemeEntry {
     pub label: String,
 }
 
-/// 扫描方案目录。结果**按 id（= 文件名去扩展名）排序**，出厂方案与目录里新增的混在一起排
+/// 扫描方案目录（仅测试：现行下拉来源是 `registry::load_catalog_cached`，见
+/// `vk_config::scheme_list`。 随 [`BUILTIN`] 一起退出发布二进制）。
+/// 结果**按 id（= 文件名去扩展名）排序**，出厂方案与目录里新增的混在一起排
 /// —— 同名前缀的方案因此天然相邻（`ansi_104` → `ansi_104_dark` → `ansi_60`）。
 /// 目录里有同名方案时，用目录那份的显示名（内容也优先用目录那份，见 `vk_config`）。
 ///
-/// 带 500ms 的进程内缓存：面板重建（每次交互都会）不该每次都去敲磁盘目录。
+/// 带 500ms 的进程内缓存（沿用当年"面板重建不该每次敲盘"的判据；现行面板
+/// 走 `registry::load_catalog_cached`，本函数只在测试里用）。
+#[cfg(test)]
 pub fn discover(base: &Path) -> Vec<SchemeEntry> {
     const TTL: Duration = Duration::from_millis(500);
     let cached: Option<Vec<SchemeEntry>> = DISCOVER_CACHE.with(|c| {
@@ -251,12 +318,14 @@ pub fn discover(base: &Path) -> Vec<SchemeEntry> {
     v
 }
 
+#[cfg(test)]
 thread_local! {
     /// `(目录, 上次扫描时刻, 结果)`。只有一个方案目录，单条缓存够用。
     static DISCOVER_CACHE: RefCell<Option<(PathBuf, Instant, Vec<SchemeEntry>)>> =
         const { RefCell::new(None) };
 }
 
+#[cfg(test)]
 fn scan(base: &Path) -> Vec<SchemeEntry> {
     let mut from_dir: Vec<SchemeEntry> = Vec::new();
     if let Ok(rd) = fs::read_dir(base) {
@@ -314,7 +383,8 @@ fn scan(base: &Path) -> Vec<SchemeEntry> {
     out
 }
 
-/// 从 JSON 文本里取 `name`。
+/// 从 JSON 文本里取 `name`（仅测试，见 [`discover`]）。
+#[cfg(test)]
 fn name_of(text: &str) -> Option<String> {
     serde_json::from_str::<LayoutJson>(text)
         .ok()
@@ -343,15 +413,19 @@ pub fn layout_from_json(id: &str, label: &str, json: &LayoutJson) -> Result<Layo
             // `shiftText` 缺省 = 与 base 相同（Shift 不改文字）。
             let shift = k.shift_text.clone().unwrap_or_else(|| base.clone());
             keys.push(KeyDef {
+                id: code_to_name(code).to_string(),
                 code,
+                role: super::style::default_role(code).to_string(),
                 w: k.w.unwrap_or(1.0).max(0.05),
                 h: k.h.unwrap_or(1.0).max(0.05),
                 pad: k.pad.unwrap_or(0.0).max(0.0),
                 base,
                 shift,
                 caps: k.caps.unwrap_or(false),
-                style: k.style.clone(),
                 radius: k.radius,
+                at: None,
+                poly: None,
+                italic: false,
             });
         }
         rows.push(Row { keys });
@@ -360,6 +434,9 @@ pub fn layout_from_json(id: &str, label: &str, json: &LayoutJson) -> Result<Layo
         id: id.to_string(),
         label: label.to_string(),
         rows,
+        backdrop: None,
+        indicator: None,
+        outline: false,
     })
 }
 

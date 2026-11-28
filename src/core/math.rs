@@ -46,8 +46,16 @@ impl Rng {
         lo + (hi - lo) * self.next_f32()
     }
 
+    /// `[lo, hi)` 内的随机整数；`lo >= hi` 时返回 `lo`（空区间兜底，不 panic）。
+    ///
+    /// ★ 区间跨度用 `i64` 算：`hi - lo` 在 `i32::MIN..=i32::MAX` 这类极端入参会溢出
+    ///   （debug 直接 panic、release 回绕），而这是暴露给脚本的 API 家族，不许 panic。
     pub fn range_i32(&mut self, lo: i32, hi: i32) -> i32 {
-        lo + (self.next_f32() * (hi - lo) as f32) as i32
+        if lo >= hi {
+            return lo;
+        }
+        let span = (hi as i64 - lo as i64) as f64;
+        (lo as i64 + (self.next_f32() as f64 * span) as i64) as i32
     }
 
     /// 单位圆上的随机方向。
@@ -67,6 +75,18 @@ mod tests {
         let mut b = Rng::new(42);
         for _ in 0..100 {
             assert_eq!(a.next_u64(), b.next_u64());
+        }
+    }
+
+    /// 空区间的兜底与极宽区间不得 panic（`hi - lo` 用 i32 会溢出）。
+    #[test]
+    fn range_i32_handles_empty_and_wide_ranges() {
+        let mut rng = Rng::new(7);
+        assert_eq!(rng.range_i32(5, 5), 5);
+        assert_eq!(rng.range_i32(9, 3), 9);
+        for _ in 0..100 {
+            let v = rng.range_i32(i32::MIN, i32::MAX);
+            assert!((i32::MIN..i32::MAX).contains(&v));
         }
     }
 

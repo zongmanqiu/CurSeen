@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "style",
+  "id": "curseen_default",
+  "name": "单色-黑金",
+  "tokens": {
+    "unit": 32,
+    "scale": 1.0,
+    "fill": "#000000BF",
+    "text": "#FFFF00FF",
+    "border": "#00FFFFBF",
+    "side": "#00000000",
+    "radius": 0.0,
+    "gap": 0.0,
+    "font_size": 14.0,
+    "depth": 0.0
+  },
+  "overall": [
+    "unit",
+    "scale",
+    "depth",
+    "radius",
+    "gap",
+    "font_size",
+    "fill",
+    "text",
+    "border",
+    "press_fill",
+    "press_text"
+  ],
+  "states": {},
+  "roles": {
+    "key": {
+      "idle": {
+        "fill": "#000000BF",
+        "text": "#FFFF00FF",
+        "border": "#00FFFFBF"
+      },
+      "pressed": {
+        "fill": "#00FFFF80",
+        "text": "#FFFFFFFF"
+      }
+    },
+    "mouse": {
+      "idle": {
+        "fill": "#000000BF",
+        "text": "#FFFF00FF",
+        "border": "#00FFFFBF"
+      },
+      "pressed": {
+        "fill": "#00FFFF80",
+        "text": "#FFFFFFFF"
+      }
+    }
+  }
+}

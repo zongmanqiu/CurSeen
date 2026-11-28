@@ -61,6 +61,25 @@ pub fn run() {
     crate::core::config::set_dir_sync(crate::platform::win_util::sync_dir);
 
     let mut config = Config::load().unwrap_or_default();
+    // 虚拟键盘 2.2 → 2.3：旧单文件方案的控件值迁到风格覆盖。
+    let vk_root = crate::core::paths::asset_dir("VirtualKeyboards");
+    let catalog = crate::modules::virtual_keyboard::registry::load_catalog(&vk_root);
+    if crate::modules::virtual_keyboard::vk_config::migrate_skin_style_rename(
+        &mut config.virtual_keyboard,
+    ) | crate::modules::virtual_keyboard::vk_config::migrate_style(
+        &mut config.virtual_keyboard,
+        &catalog,
+    ) | crate::modules::virtual_keyboard::vk_config::migrate_scale_to_settings(
+        &mut config.virtual_keyboard,
+    ) | crate::modules::virtual_keyboard::vk_config::migrate_press_sink_to_settings(
+        &mut config.virtual_keyboard,
+    ) | crate::modules::virtual_keyboard::vk_config::migrate_hold_to_highlight(
+        &mut config.virtual_keyboard,
+    ) {
+        if let Err(e) = config.save() {
+            log::warn!("虚拟键盘配置迁移后落盘失败：{e}");
+        }
+    }
     // 剪贴板：旧 panel.json 的窗口记忆一次性并入 config.json（迁完删旧文件）。
     crate::platform::clipboard_history::migrate_legacy_panel_state(&mut config);
     let vs = virtual_screen().or_fallback();

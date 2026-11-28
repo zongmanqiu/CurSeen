@@ -57,7 +57,9 @@ pub fn send_key(code: KeyCode, down: bool) -> bool {
                 wScan: 0,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                // 注入甄别：打自家魔数，钩子据此把"点键帽的注入"与
+                // "外部程序（宏/脚本）的注入"区分开——前者仍要驱动键帽高亮。
+                dwExtraInfo: super::keyboard::INJECT_MAGIC,
             },
         },
     };

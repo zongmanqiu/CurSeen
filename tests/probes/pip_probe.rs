@@ -3,8 +3,9 @@
 //!
 //! # 它要回答的两个问题
 //!
-//! CurSeen 的画中画放大当前整套设计建立在一个假设上（见 `platform/screenshot.rs`
-//! 的 `grab_clean` 与 `modules/magnifier/pip.rs` 模块头）：
+//! 本探针当年验的是画中画设计的那个假设（旧 `grab_clean` 与旧 pip 模块头）——
+//! ★ 假设已被实测推翻（两种 rop 都抓到分层窗），`grab_clean` 已删；本探针保留为
+//! 实测见证，现行口径见 `platform/pip_window.rs` 模块头：
 //!
 //! > **不带 `CAPTUREBLT` 的 `BitBlt` 抓不到分层窗口（`WS_EX_LAYERED` +
 //! >   `UpdateLayeredWindow`）**，于是自身的全屏覆盖层天然被排除，源图干净、不会套娃。

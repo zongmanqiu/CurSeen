@@ -78,7 +78,7 @@ const TITLE_PREFIX: &str = "CurSeen 贴图 #";
 /// 极端宽高比源图：60×720（12:1），纯品红。品红同时是"图在哪"的判据色。
 const IMG_W: i32 = 60;
 const IMG_H: i32 = 720;
-/// 描边宽度（物理像素，与 `pin.rs::FRAME` 同值）。窗口 = 图片 + 2×FRAME。
+/// 描边宽度（物理像素，与 `layer/pin/mod.rs` 的 `FRAME` 同值）。窗口 = 图片 + 2×FRAME。
 const FRAME: i32 = 2;
 /// 滚几格（每格 10%）。3 格 = 100% → 130%。
 const NOTCHES: i32 = 3;

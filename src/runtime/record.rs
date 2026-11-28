@@ -58,7 +58,7 @@ pub fn take_finished_recordings() -> Vec<RecFinishNotice> {
         .unwrap_or_default()
 }
 
-/// 纯录音的收尾结论槽位（m81 #3）：与 [`REC_FINISH_NOTICES`] 同一套模式——
+/// 纯录音的收尾结论槽位（#3）：与 [`REC_FINISH_NOTICES`] 同一套模式——
 /// 收尾线程碰不到 `Rc<RefCell<Runtime>>`，只能经全局槽位回传，UI 帧循环取走。
 static AUDIO_FINISH_NOTICES: Mutex<Vec<(std::path::PathBuf, Result<(), String>)>> =
     Mutex::new(Vec::new());
@@ -148,7 +148,7 @@ impl Runtime {
         self.last_mp4.clone()
     }
 
-    /// 录音一键开关（m81 #3；2026-11-16 用户口径：提示与录屏统一——同一只倒计时钟、
+    /// 录音一键开关（#3；2026-11-16 用户口径：提示与录屏统一——同一只倒计时钟、
     /// 同一张居中横幅「即将开始 N」（全功能唯一横幅），归零才开录；再按 = 取消倒计时 /
     /// 停止录音）。音源/降噪沿用 `record.record_mic / record_speaker / mic_denoise`。
     pub(crate) fn toggle_audio_recording(&mut self) {
@@ -262,7 +262,7 @@ impl Runtime {
         }
         if self.rec_countdown_ms.take().is_some() {
             // 倒计时中 = 取消（原「停止快捷键」在倒计时里的行为，随快捷键合并搬到这里）。
-            // ★ 录音与视频共用这只钟（m81 #3）：取消视频倒计时时把音频待录标记一并清掉。
+            // ★ 录音与视频共用这只钟（#3）：取消视频倒计时时把音频待录标记一并清掉。
             self.rec_pending = None;
             self.pending_crop = None;
             self.audio_pending = false;
@@ -612,7 +612,7 @@ impl Runtime {
     /// 三种结局的口径与旧同步版逐字一致：干净收尾 →「录制完成」+ 桌面提示窗；
     /// 有产物但中途断过 →「录制中断，已保存前段」+ 仍登记提示窗；没有产物 →「录制失败」。
     pub fn consume_finished_recordings(&mut self) -> bool {
-        // 录音收尾（m81 #3）与录屏收尾同拍消费：成功 → 记产物 + 登记提示窗；
+        // 录音收尾（#3）与录屏收尾同拍消费：成功 → 记产物 + 登记提示窗；
         // 失败 → 浮字说明。录音没有"中断保存前段"那种部分成功态。
         let mut audio_done = false;
         for (path, res) in take_audio_finishes() {
@@ -741,7 +741,7 @@ impl Runtime {
 mod tests {
     use super::*;
 
-    /// ★ 录音产物路径契约（m81 #3）：进 `record/audio/` 子目录（与 mp4 分开，裁剪窗
+    /// ★ 录音产物路径契约（#3）：进 `record/audio/` 子目录（与 mp4 分开，裁剪窗
     ///   "打开"默认目录互不污染），文件名 `CurSeen_<时间戳>.m4a`（封装只有 m4a 一档）。
     #[test]
     fn audio_output_path_goes_to_record_audio_with_m4a_name() {
@@ -976,7 +976,7 @@ mod tests {
     /// 延迟多长完全取决于用户何时有输入。250ms 对账是这段空窗里唯一还在跑的通路。
     #[test]
     fn finish_notice_is_also_drained_by_the_250ms_poll_path() {
-        let src = include_str!("overlay.rs");
+        let src = include_str!("overlay/eventloop.rs");
         let body = src.split("#[cfg(test)]").next().unwrap_or(src);
         let consume = body
             .find("poll_rt.borrow_mut().consume_finished_recordings()")

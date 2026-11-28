@@ -25,7 +25,7 @@ const SWITCH_W: i32 = 24;
 ///
 /// 必须显式钉成元素高度：windui 的复选框元素高度是 `max(方框, 标签行高)`，标题行用的是
 /// 空标签 `checkbox("", ..)`——行高照样算进去（实测 19），于是元素比方框高。方框在元素内
-/// 居中走的是 `inputs.rs:163` 的 `(h - 18) / 2` 整数除法，19 会给成 0 而不是 0.5。
+/// 居中走的是 0.35 归档 `inputs.rs:189` 的 `(h - bsz) / 2` 整数除法，19 会给成 0 而不是 0.5。
 const SWITCH_BOX: i32 = 18;
 
 /// 标题条高度。
@@ -180,7 +180,7 @@ impl FeatureCard {
     ///
     /// `body_indent` = 正文左缩进（0 = 不缩进）。**缩进必须作为正文行内部的前导叶子，
     /// 且正文带权重**：`measure_linear` 把完整的可用宽传给非权重子节点
-    /// （`.3rdParty/wind-ui-rust-0.16.1/src/core.rs:1096` 的 `child_spec(main_eff, main_avail, ..)`
+    /// （`.3rdParty/wind-ui-rust-0.35.0/src/core.rs:5589` 的 `child_spec(main_eff, main_avail, ..)`
     /// 用的是 `main_avail` 而非「剩余」），若正文不带权重，它会按满宽测量，行宽 =
     /// 缩进 + 满宽 → 整行右溢出。带权重后正文拿到 `exactly(可用宽 - 缩进)`，行宽精确
     /// 等于父容器宽，右边缘因此与父标题栏对齐、不超出窗口。

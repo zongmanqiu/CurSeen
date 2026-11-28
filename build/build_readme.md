@@ -12,7 +12,7 @@
 | ② | `2_download.bat` | 按 `deps.txt` 下载第三方源码到 `.3rdParty/`（tar.gz，解压后校验 marker 才算成功）；已有同版本目录则跳过 | 退出 1 |
 | ③ | `3_patch.bat` | 把 `main/patches/<库>-<版本>/` **单向**覆盖到 `.3rdParty/<库>-<版本>/` | 退出 1 |
 | ④ | `4_build.bat` | `cargo build --release`（在 `main/` 下跑，命中 `main/.cargo/config.toml`） | 退出 1 |
-| ⑤ | `5_test.bat` | **真门禁**：集成测试（`tests/*.rs` 顶层）→ 单元测试（`--lib`），均单线程；`tests/probes/` 需 `probe.py` 临时登记 | 退出 1，`full.bat` 就此停住，不会部署 |
+| ⑤ | `5_test.bat` | **真门禁**：集成测试（`tests/*.rs` 顶层）→ 单元测试（`--lib`），均单线程；再跑**静态扫描两件**（hygiene / layering——2026-11-28 接入门禁，此前只是清单项、无任何东西强制）；`tests/probes/` 需 `probe.py` 临时登记 | 任一步退出 1，`full.bat` 就此停住，不会部署 |
 | ⑥ | `6_deploy.bat` | `deploy.py` 拷 exe + MD5 对账，顺带调 `gen_licenses.py` 把许可同步进 `build/`，再验 `assets/` | 退出 1 |
 
 一键：`full.bat`（双击即可，按顺序 ①→⑥，任一步失败即停）。
@@ -39,7 +39,7 @@ main\build\6_deploy.bat      REM 只是想刷新 build\
 
 ```
 # 每行：name=url|marker-file
-wind-ui-rust-0.30.0=https://codeload.github.com/huanfeng/wind-ui-rust/tar.gz/refs/tags/v0.30.0|src/core.rs
+wind-ui-rust-0.35.0=https://codeload.github.com/huanfeng/wind-ui-rust/tar.gz/refs/tags/v0.35.0|src/core.rs
 ```
 
 - `name` 必须与 `.3rdParty/<name>/` 目录名、`main/Cargo.toml` 的 path 依赖**逐字对应**
@@ -68,7 +68,7 @@ wind-ui-rust-0.30.0=https://codeload.github.com/huanfeng/wind-ui-rust/tar.gz/ref
 │   ├── .cargo\config.toml     ← target-dir = ../temp/target
 │   └── ...
 ├── .3rdParty\                 ← path 依赖（不在仓库里；由 ② 下载、③ 打补丁）
-│   └── wind-ui-rust-0.30.0\
+│   └── wind-ui-rust-0.35.0\
 ├── temp\target\               ← cargo 中间产物（不在仓库里）
 └── build\                     ← 可直接分发：exe + LICENSE + licenses\（含全部第三方
                                   许可文件） + assets\ + 运行期数据（不在仓库里）
@@ -76,14 +76,13 @@ wind-ui-rust-0.30.0=https://codeload.github.com/huanfeng/wind-ui-rust/tar.gz/ref
 
 > **为什么中间产物要挪出去**：`cargo` 只从**当前工作目录**向上查 `.cargo/config.toml`，
 > 与 `--manifest-path` 无关。所以从项目根发起的构建读不到 `main/.cargo/config.toml`，
-> 会在源码树里长出 `main/target`（几百 MB）。项目根另有一份 `.cargo/config.toml`
-> 兜底，两处指向同一个 `temp/target`。
+> 会在源码树里长出 `main/target`（几百 MB）——所以日常都在 `main/` 下构建。
 
 ## 四、许可证随包分发（步骤 ⑥ 的一部分）
 
-`build/` 是**可直接拿出去分发**的目录。AGPL-3.0 要求随二进制保留自身许可全文 + 全部
-第三方许可声明，所以步骤 ⑥ 会调 `gen_licenses.py` 把下列内容同步进去
-（copy-if-different，幂等）：
+`build/` 是**部署与运行目录**：`pack_release.py` 从这里取 exe 与 `licenses/` 打发行 zip。
+AGPL-3.0 要求随二进制保留自身许可全文 + 全部第三方许可声明，所以步骤 ⑥ 会调
+`gen_licenses.py` 把下列内容同步进去（copy-if-different，幂等）：
 
 ```
 build/
@@ -91,20 +90,38 @@ build/
 ├── LICENSE                     ← main/LICENSE（AGPL-3.0 全文）
 ├── licenses/                   ← 第三方许可全部在这一层
 │   ├── THIRD-PARTY-NOTICES.md  ← main/THIRD-PARTY-NOTICES.md（清单 / 补丁变更声明）
-│   ├── THIRD-PARTY-LICENSES.txt← 全部 crates.io 依赖的许可原文合并（脚本自动生成）
-│   ├── windui-LICENSE-MIT.txt
-│   ├── windui-LICENSE-APACHE.txt
+│   ├── Cargo.lock              ← main/Cargo.lock（依赖全集，核对许可覆盖范围用）
+│   ├── <包名>-<上游文件名>.txt  ← **每个直接依赖一份原文**，正本在 main/licenses/
+│   │      例：chrono-LICENSE.txt、nnnoiseless-COPYING.txt、serde-LICENSE-MIT.txt、
+│   │      windows-license-mit.txt、windui-LICENSE-MIT.txt …（上游文件名不统一，照抄不猜；
+│   │      MIT OR Apache-2.0 的包两份都收）
+│   ├── THIRD-PARTY-LICENSES.txt← **传递依赖**的许可原文合并（脚本自动生成）
 │   └── CC0-1.0.txt             ← 声音素材 Kenney UI Audio (CC0 1.0) 原文
 ├── assets/
 └── config.json
 ```
 
-- 源缺失（例如清空 `.3rdParty/` 后直接跑 ⑥）→ `gen_licenses.py` 返回 1 → `deploy.py`
-  返回 1 → 本步失败。**不允许**静默产出一个没有许可声明的发布目录。
-- crates.io 依赖的许可原文由 `gen_third_party_licenses.py` 从 cargo registry 汇总成
-  `licenses/THIRD-PARTY-LICENSES.txt` 单文件随包分发（MIT/Apache/BSD 都要求**全文**
-  跟着拷贝走，"在 cargo 缓存里"对拿到包的用户不成立）。只有一个本地 path 依赖
-  （windui）的原文是从 `.3rdParty/` 逐字拷贝的单独文件（MIT / Apache 两份）。
+- `main/licenses/` 缺件 → `gen_licenses.py` 返回 1 → `deploy.py` 返回 1 → 本步失败。
+  清空 `.3rdParty/` 只会让 windui 的上游对拍走 `[SKIP]`，不判失败。**不允许**静默产出
+  一个没有许可声明的发布目录。
+- **两桶分开放，且都由机器从 `Cargo.toml` 派生**，不再靠人抄名单：
+  * `gen_direct_dep_licenses.py`：我们主动声明的每个直接依赖，从 cargo registry 取
+    许可原件逐字写进 `main/licenses/<包名>-<上游文件名>.txt`（`--check` 只核对不写盘，
+    ⑥ 走的就是 `--check`）。缺一份 / 与上游不一致 / 多一份孤儿 → ⑥ 红。
+    2026-11-28 之前这些正文挤在大文件里、靠手写名单维护，结果随包**缺了 6 个已编进 exe
+    的组件**（`nnnoiseless` 的 BSD-3-Clause、`flate2`、`native-tls`、`windows-core`、
+    `resvg`、`usvg`）——手写名单与 `Cargo.toml` 之间没有机器在读，就一定会再漏一次。
+  * `gen_third_party_licenses.py`：只汇总**传递依赖**（`lua-src` / `native-tls` / `usvg` /
+    `tiny-skia` / `toml` / `easyfft` / `once_cell`）进 `THIRD-PARTY-LICENSES.txt`，并核对
+    两桶互斥。
+  * 本地 path 依赖 `windui` 的原文是仓内保真副本（`main/licenses/`），`.3rdParty/` 在场时
+    与上游逐字节核对——上游换许可就红，不会默默分发旧文本。
+- **运行期数据不入包**：程序在 exe 同级目录会留 `config.json` / `log/` / `temp/`（以及皮肤
+  工具的 `ddnet/` 缓存），`pack_release.py` 只取 `curseen.exe` + `LICENSE` + `licenses/**` +
+  `main/assets/**`（源码树，不是 `build/assets`），所以"整目录拷走"不是发行路径。
+- MIT / Apache-2.0 / BSD 都要求**全文**跟着拷贝走，
+"在 cargo 缓存里"对拿到包的用户不成立；
+  完整依赖树的权威清单是随包的 `licenses/Cargo.lock`。
 
 ## 五、环境变量开关
 
@@ -142,7 +159,7 @@ build/
 | 脚本 | 职责 |
 |---|---|
 | `deploy.py` | 拷 `temp/target/release/curseen.exe` → `<项目根>/build/`，MD5 + 大小对账；顺带调用 `gen_licenses.py`；报告写 `temp/deploy_report.txt` |
-| `gen_licenses.py` | 把 `LICENSE` / `THIRD-PARTY-NOTICES.md` / `licenses/`（自 `.3rdParty/` 逐字拷贝）同步进 `build/`；源缺失即返回 1；报告写 `temp/licenses_report.txt` |
+| `gen_licenses.py` | 把 `LICENSE` / `THIRD-PARTY-NOTICES.md` / `licenses/`（自 `main/licenses/` 整目录拷贝，windui 与 `.3rdParty/` 对拍）同步进 `build/`；`main/licenses/` 缺件即返回 1；报告写 `temp/licenses_report.txt` |
 | `sync_assets.py` | `main/assets/` → `<项目根>/build/assets/` **单向**同步（只增和覆盖，**从不删**——`build/assets/` 是运行期数据目录，用户会在里面放自己的脚本/音效） |
 | `pack_release.py` | **唯一发行 zip 打包器**（在 `main/` 下）：7-Zip `-tzip -mcu=on` 把 `build/curseen.exe` + `main/assets/` + `LICENSE` + `build/licenses/` 打进 `temp/release/CurSeen_<版本>.zip`；逐文件字节数 / 路径清单写到**包外** `CurSeen_<版本>.manifest.txt`（不记哈希；打包者自用，不进包、不上传）。排除 `assets/cache/update.json`；打完**回读核对**（集合相等 / 无运行期文件 / 无 MANIFEST.txt / 中文名 UTF-8）。包内容清单正本见《开发指南.md》§十；禁止手工压缩 `build/` |
 | `gen_update_json.py` | 由 HISTORY + 发行 zip 生成 `update.json`（notes / 双源地址；**不记哈希**，客户端只校验版本号与包文件名） |
@@ -153,5 +170,5 @@ build/
 | `boot_check.py` | 启动冒烟：跑一次 exe，确认日志里没有 `[FATAL]` |
 | `check_deps.ps1` | 依赖体检（PowerShell） |
 | `deps.txt` | 第三方源码下载登记表（② 消费，格式见第二节；ASCII-only） |
-| `examples/gen_icon.rs` | **换图标 / 二维码的唯一入口**（不是本目录的脚本，是 `examples/`）：`cargo run --example gen_icon --features icon-gen`，由 `assets/icons/icon*.svg` 与 `assets/images/*.svg` 光栅化出全部位图产物（托盘五档 `tray_<N>[_red].rgba`、`app.ico` 12 档、二维码 PNG 带静默区）。依赖 `resvg` 是 **optional**（默认不编译，不进 exe）；**不改图**：源图画什么颜色就是什么颜色，唯一的处理是光栅化 |
+| `examples/gen_icon.rs` | **换图标 / 二维码的唯一入口**（不是本目录的脚本，是 `examples/`）：`cargo run --example gen_icon --features icon-gen`，由 `assets/icons/icon*.svg` 与 `assets/images/*.svg` 光栅化出全部位图产物（托盘五档 `tray_<N>[_red].rgba`、`app.ico` 12 档、二维码 PNG 带静默区）。依赖 `resvg` **不是** optional（2026-11-24 起 `skin.rs` 在默认构建里就用它渲染 SVG 皮肤，故它一直编进 exe；许可原文随包，见第四节）；**不改图**：源图画什么颜色就是什么颜色，唯一的处理是光栅化 |
 | `app.rc` | 图标资源脚本（资源名 `MAINICON`，windui 窗口类认的就是这名）。由 `build.rs` 调 Windows SDK 的 `rc.exe` 编译；**机器上没有 SDK 时构建跳过它**，exe 退回系统默认图标，不会构建失败 |

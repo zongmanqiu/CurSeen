@@ -1,6 +1,6 @@
 //! KeyCode → 默认显示名映射。
 //!
-//! 用户在 `keyboard.json` 的 `keys` 块里可以覆盖任何一个键的显示文字。
+//! 用户在布局 JSON 的 `rows[].text` 里可以覆盖任何一个键的显示文字（旧 `keys` 块仅 legacy 兼容，见 `legacy.rs`）。
 //! 未覆盖的键走此表。字母键返回大写单字符，功能键/修饰键返回缩写。
 
 use crate::core::events::KeyCode;

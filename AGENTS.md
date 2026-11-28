@@ -1,6 +1,6 @@
 # CurSeen 项目规则（AGENTS.md）
 
-本文件对 CurSeen 仓库根目录（本文件所在 `main/` 的上一级）及其全部子目录生效。任何 AI 工具在此文件夹工作时必须遵守。
+本文件对 `main/`（git 仓库根）及其全部子目录生效；项目根是它的上一级。任何 AI 工具在此文件夹工作时必须遵守。
 
 > 开发流程与提交前清单见《开发指南.md》；发行步骤见 `docs/RELEASE_CHECKLIST.md`；
 > **外部规范 / 通用建议的裁决清单（采纳哪些、不采纳哪些、为什么）见
@@ -22,7 +22,7 @@
    （`build.rs` + `build/`）、第三方补丁登记（`patches/`）、文档（`*.md` / `docs/`）、
    资源（`assets/`）。
    ★ **`main/` 是要上传 git 仓库的目录**：凡进 `main/docs/` 的文档必须有长期价值并在
-   `DOCS_MANIFEST.md` 登记（方案 / 说明 / 踩坑记录都入库，受门禁核对）；一次性草稿 / 实测转储
+   《目录结构说明.md》§九 登记（方案 / 说明 / 踩坑记录都入库，受门禁核对）；一次性草稿 / 实测转储
    放根 `temp/`，不入库。「未受控文档进仓库」是本项目明令禁止的——半年后既无人维护，
    又会被误当成现行约定。
 3. 固定工具**随仓库分发**（在 `main/build/` 下，随 git 走，供任何克隆者使用）：
@@ -42,12 +42,14 @@
 
 | 允许 | 禁止 |
 |---|---|
-| `src/` `tests/` `examples/` `build/` `patches/` `docs/` `assets/` | 任何 `.log` / `.txt` 草稿 / `__pycache__` |
+| `src/` `tests/` `examples/` `build/` `patches/` `docs/` `assets/` `tools/` `licenses/` | 任何 `.log` / `.txt` 草稿 / `__pycache__` |
+| 随包许可原文的源（`licenses/`，⑥ `gen_licenses.py` 同步进 `build/licenses/`） | 驱动 / 编辑器 / 第三方工具往 `main/` 落的目录（清掉并登记 `.gitignore`） |
+| 离线生产工具（`tools/`，**不随包**：轮廓编辑器 / SVG 规范化与转换 / 母版 SVG） | 把 `tools/` 写进随包文档的"用户可执行"步骤（→ 见 `目录结构说明.md` §tools/） |
 | `Cargo.toml` `Cargo.lock` `build.rs` | 编译中间产物（`.rs.bk`、备份等） |
-| 随源码的文档（`*.md` / `docs/`） | 未在 DOCS_MANIFEST.md 登记的文档 / 一次性草稿（→ 根 `temp/`） |
+| 随源码的文档（`*.md` / `docs/`） | 未在《目录结构说明.md》§九 登记的文档 / 一次性草稿（→ 根 `temp/`） |
 | 构建脚本（`build/*.bat` + `build/*.py`） | 一次性诊断脚本（→ 根 `temp/`） |
 
-> 第三方依赖 `windui` 位于 `.3rdParty/wind-ui-rust-0.30.0`（本地 path 依赖）。
+> 第三方依赖  `windui` 位于 `.3rdParty/wind-ui-rust-0.35.0`（本地 path 依赖）。
 > `.3rdParty/` 在仓库之外，**由 `main/build/deps.txt` + `2_download.bat` 取回上游源码、
 > 再由 `3_patch.bat` 重放本仓库的补丁**——下载地址与补丁归档就是它存在的全部依据。
 > **禁止**把 `main/` 里任何文件复制到 `.3rdParty/`；反向（`.3rdParty/` → `main/`）也不允许。
@@ -63,16 +65,19 @@ core ← platform ← scripting ← modules ┐
 ```
 
 由低到高依次为：`core → platform → scripting → modules → update → app → ui → runtime`。
-**只允许低层不知道高层**，逆向依赖一律视为缺陷。
+**只允许低层不知道高层**，逆向依赖一律视为缺陷。由 `python build/layering_scan.py`
+机器校验——`use crate::` 直引与**内联全限定路径**（`crate::<高层>::…`）两种形态都查
+（2026-11-28 起；后者曾让 core 引 platform、platform 读 runtime 逃过门禁），测试区豁免
+（跨层对拍钉契约是测试的正当用法）。
 
 硬规则：
 
 1. **`core/` 必须是纯逻辑**：不得 `use crate::platform` / `crate::modules` / `crate::runtime`
-   / `crate::ui` / `crate::app`，也不得使用 `windui` 与 `windows` crate。
+   / `crate::ui` / `crate::app`，也不得使用  `windui` 与 `windows` crate。
    - 需要跨界能力时用**依赖倒置**：由调用方注入（例：[`core::backdrop::Backdrop::capture`]
      把抓屏函数当作参数收进来，而不是自己调 `platform::screenshot::grab`）。
 2. **`modules/` 不得 `use crate::ui` / `crate::runtime`**。
-3. **`core/` 与 `modules/` 禁用 `windui` / `windows` 裸调用**（可测试性的根基）。
+3. **`core/` 与 `modules/` 禁用  `windui` / `windows` 裸调用**（可测试性的根基）。
 4. **`ui/` 不得 `use crate::runtime`**：面板经 [`crate::ui::PanelHost`] trait 向宿主取值
    （依赖倒置，对齐 Pecia 的 `core/UiBridge.h` + `ui/UiBridge.cpp`）。
 5. **消息契约放在 `core::events`**（`InputEvent` / `UiMsg` / `UpdateEvent`）——目的是让
@@ -98,13 +103,13 @@ python build/hygiene_scan.py      # 期望输出：「违规 0 处」
 | cargo 偶发性 `os error 5 拒绝访问`（杀软/索引持锁） | 重跑；设 `CARGO_INCREMENTAL=0` 可少一类噪声 |
 | 一条几十个文件的批处理命令会静默失败 | 复杂操作落成 Python 脚本再执行 |
 | target-dir 由 `main/.cargo/config.toml` 指定为 `../temp/target` | 编译产物不在 `main/` 内，别去找 `main/target` |
-| ★★ **`build.rs` 的 `rerun-if-changed` 指向不存在的路径**（例如把 `main` 当成非 git 工作副本时 `.git/HEAD` 不存在）→ cargo 判"永远脏"，**每次** cargo 调用都重跑构建脚本、连带整个 crate 全量重编 | **新增 `rerun-if-changed` 前先确认目标真实存在**；现有那行已按存在性下发（别改回无条件下发） |
+| ★★ **`build.rs` 的 `rerun-if-changed` 指向不存在的路径**（例如把 `main` 当成非 git 工作副本时 `.git/HEAD` 不存在）→ cargo 判"永远脏"，**每次** cargo 调用都重跑构建脚本、连带整个 crate 全量重编 | **新增 `rerun-if-changed` 前先确认目标真实存在**；2026-11-28 起不再注入 git 哈希，原 `.git/HEAD` 那行已移除——以后新增仍须先确认目标存在 |
 | exe **不可复现**：PE 头 `TimeDateStamp` 写的是**构建时刻** | 别用 MD5 判"代码有没有变"——要抹掉 PE 头那 4 字节再比哈希。`deploy.py` 的 `MD5_MATCH=True` 证明的只是"部署的就是刚编出来的那个文件" |
 | ★★ **沙箱 / CI 环境缺 `ProgramFiles(x86)`** → build.rs 找不到 rc.exe 会**静默**跳过图标+版本资源（设计如此：没 SDK 的机器不卡构建），exe 变"无版本信息"，`deploy.py` 以 `VERINFO=MISSING` 拦下——这是守门不是误报 | 已在 `build.rs::program_files_x86` 从 `ProgramFiles`/`ProgramW6432` 同盘推导兑底；遇到 VERINFO=MISSING 先查这个，别急着重装 SDK |
 | 门禁的**成本结构**：测试本身只跑几秒，**慢的全是编译**（改任意一个 `.rs` ≈ 1m25s，过滤挡不住） | 攒一批改动再编一次，别"改一行编一次" |
 | 按需检验用 `python main/build/gate.py <组名…>`（省的是**信号**不是时间） | 内层循环 `cargo check --release --tests`（**必须带 `--tests`** 才会检查 `#[cfg(test)]` 代码） |
 | 面板截图：`PrintWindow` 抓这块分层窗返回 **0**（全黑）；`SetForegroundWindow` 在非前台进程调用时**静默被拒** | 口径：`SetForegroundWindow` 前**先敲一下 ALT**解锁前台锁 → 置顶 → **截完验像素**（面板正文三点够亮）再决定是否重截。找窗口要**枚举**后挑"可见+在屏+面积最大"，`FindWindowW` 会撞上同名的 160×28 隐藏窗 |
-| ★★ **面板"点不动"不是分层窗的锅**：CurSeen 启动即自提权（High 完整性），**普通权限**脚本的 `SetCursorPos + mouse_event` 被 UIPI **静默丢弃**（键鼠钩子里连日志都没有），而键盘注入能进 | 真机验收脚本必须**自己提权重跑**（本机 `ShellExecuteW(None,"runas",…)` 静默成功、无 UAC），之后点导航/箭头/按钮才生效。四条硬性：① 全部步骤必须在**同一个**提权子进程里跑完（执行环境按 Job Object 回收派生进程，父进程一 `return` 整棵树被杀；父进程要等 `=== DONE ===` 标记，不是"报告文件存在"）；② 点击/截图前 `GetForegroundWindow()==h` 校验，不成就**跳过**（实测面板被全屏视频盖住时，盲注入会把点击送进用户窗口），收尾 `HWND_NOTOPMOST` 还原；③ 报告每条带**墙钟时间戳**，否则"按钮没变"是真是假说不清；④ 折卡片**从下往上点**（上面一折、下面整块上移，旧 y 就落到别的行） |
+| ★★ **面板"点不动"不是分层窗的锅**：勾选「系统 → 管理员权限启动」并重启后，CurSeen 以 High 完整性运行（出厂是普通权限），**普通权限**脚本的 `SetCursorPos + mouse_event` 被 UIPI **静默丢弃**（键鼠钩子里连日志都没有），而键盘注入能进 | 真机验收脚本必须**自己提权重跑**（本机 `ShellExecuteW(None,"runas",…)` 静默成功、无 UAC），之后点导航/箭头/按钮才生效。四条硬性：① 全部步骤必须在**同一个**提权子进程里跑完（执行环境按 Job Object 回收派生进程，父进程一 `return` 整棵树被杀；父进程要等 `=== DONE ===` 标记，不是"报告文件存在"）；② 点击/截图前 `GetForegroundWindow()==h` 校验，不成就**跳过**（实测面板被全屏视频盖住时，盲注入会把点击送进用户窗口），收尾 `HWND_NOTOPMOST` 还原；③ 报告每条带**墙钟时间戳**，否则"按钮没变"是真是假说不清；④ 折卡片**从下往上点**（上面一折、下面整块上移，旧 y 就落到别的行） |
 
 ---
 
@@ -114,7 +119,7 @@ python build/hygiene_scan.py      # 期望输出：「违规 0 处」
 
 - `Window::position(x, y)` 是**物理像素**；`Window::new(title, w, h)` 是**逻辑 dp**。两者单位不同。
 - Canvas 坐标是逻辑；GDI 冻结帧 / `ScreenRect` 是物理。
-- 世界 → 窗口唯一换算 = `/dpi`（`runtime/overlay.rs` 的 `scale = 1/dpi` 就是这个约定）。
+- 世界 → 窗口唯一换算 = `/dpi`（`src/runtime/overlay/` 的 `scale = 1/dpi` 就是这个约定）。
   **禁止在 consumer 里手写 `as i32` 直传**。
 - `core::geometry::Rect`（`f32`，窗口内逻辑）/ `core::geometry::ScreenRect`（`i32`，虚拟桌面
   物理）**不可互相强转**。
@@ -160,8 +165,8 @@ python build/hygiene_scan.py      # 期望输出：「违规 0 处」
    `log::error!` 会让同一次失败产生五条日志，读的人无从判断影响面。
 8. **所有权签名**：要长期存储就收 `T`，只读就收 `&T`——**绝不让 `&T` 进函数再 `.clone()`**
    （隐藏成本，还剥夺调用方"这份数据你拿走"的选择权）。newtype 不实现 `Deref`。
-9. 对第三方 `windui` 的任何修改都必须登记进
-   **`main/patches/wind-ui-rust-0.30.0/PATCHES.md`**（编号递增，含背景 / 改法 /
+9. 对第三方  `windui` 的任何修改都必须登记进
+   **`main/patches/wind-ui-rust-0.35.0/PATCHES.md`**（编号递增，含背景 / 改法 /
    可复实验收表），并在被改文件里用 `★ CurSeen 补丁 0NN` 标注。
    `tests/docs_consistency.rs` 会扫源码里的标记、回查登记表有没有对应章节——
    漏登记直接红。升级依赖时按该目录从头重放。
@@ -169,28 +174,21 @@ python build/hygiene_scan.py      # 期望输出：「违规 0 处」
    **禁止反向覆盖**（不得把 `.3rdParty/` 的文件复制回 `patches/` 当归档——那可能是
    未打补丁的副本，会让归档残缺）。
 10. **文档维护**：改了源码 / API / 目录结构，按《开发指南.md》第三节的对照表同步文档，
-   并逐项核对 `DOCS_MANIFEST.md`；新增文档必须同时登记（`main/` 根 `.md` 有白名单门禁）。
+   并逐项核对《目录结构说明.md》§九（文档登记表）；新增文档必须同时登记（`main/` 根 `.md` 有白名单门禁）。
    写"新测出来的结论"进现行文档，别只留在 `temp/`。
+   ★ **文档不限制大小，只记要点，旧内容永不删**（2026-11-24 用户拍板）：不得为省篇幅
+   压缩 / 删除已写的条目——尤其 `HISTORY.md`，写过的就是必要内容，只会追加、发版定稿时
+   也不压缩。旧的篇幅门禁已废止（`test_docs_are_point_notes_without_size_cap` 只守踩坑记录
+   分册结构）。若担心内容放错位置，按《开发指南.md》§五的分工搬运，但**不许删事实**。
 
 ---
 
 ## 七、交付前核查清单（硬性）
 
-按顺序完成，全部通过方可答复"完成了"。
-
-| # | 项 | 命令 / 做法 | 通过判据 |
-|---|---|---|---|
-| 1 | 格式化 | `cargo fmt --check` | exit 0 |
-| 2 | 静态检查 | `cargo clippy --all-targets` | exit 0，**第一方源码零 warning**。★ 现存 1 条 `unexpected cfg condition name: cargo_c` 来自第三方 path 依赖 `nnnoiseless`，不是本项目代码，别去修 |
-| 3 | 测试 | `main\build\5_test.bat` | 全部 passed，**数量不少于上一版**（脚本内已带 `--test-threads=1`，别改成多线程） |
-| 4 | 文档一致性 | 含于第 3 项（`tests/docs_consistency.rs`） | 全绿 |
-| 5 | 分层体检 | `python build/layering_scan.py`（在 `main/` 下） | 「违规 0 处」 |
-| 5b | 静态异味 | `python build/hygiene_scan.py`（在 `main/` 下） | 「违规 0 处」（硬编码绝对路径 / 调试残留 / `TODO:` 等） |
-| 6 | 部署 | `main\build\6_deploy.bat` | `MD5_MATCH=True` `SIZE_MATCH=True`，且 `build\licenses\` 非空 |
-| 6b | 一键 | `main\build\full.bat` | 体检 → 下载 → 打补丁 → 编译 → 测试（真门禁）→ 部署 **六步全过** |
-| 6c | 从零（改过 `deps.txt` / `patches/` 时必做） | 把 `.3rdParty/` 改名腾空后跑 `full.bat` | 六步全过，且重建的 `.3rdParty/` 与腾空前的树**逐文件一致** |
-| 7 | 快照留档 | 改动正在落地前备份 `main/` 到项目根 `.bf/<MMDD-HHMM> <说明>/` | 有 |
-| 8 | 文档同步 | 改了源码就逐项核对 `DOCS_MANIFEST.md` | 清单里的文件都存在且描述成立 |
+**清单唯一正本 =《开发指南.md》§四「提交前检查清单」**——按顺序完成，全部通过方可
+答复"完成了"。本节不再复制条目，防止两处漂移（2026-11-28 收敛；原表的判据细节——
+测试数量不少于上一版、`nnnoiseless` 的 clippy 既有告警别去修、`build/licenses/` 非空——
+已并入《开发指南.md》§四 对应条目）。
 
 > 红线：本清单只检查、不提交。★ 本仓已接入 git（2026-10-31，主仓 Gitee）；`git status` /
 > `git diff` 是回退基线，`.bf/` 快照仍可用于大幅改动前的额外留档。`commit` / `push` 必须先取得用户明确许可。

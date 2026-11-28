@@ -13,7 +13,7 @@
 //! # 坐标
 //!
 //! 进程是 Per-Monitor DPI Aware v2（windui 启动时设置，见
-//! `.3rdParty/wind-ui-rust-0.16.1/src/platform/win32/mod.rs`），因此 `GetSystemMetrics` /
+//! `.3rdParty/wind-ui-rust-0.35.0/src/platform/win32/mod.rs`），因此 `GetSystemMetrics` /
 //! `EnumDisplayMonitors` 给出的就是**物理像素**，与 [`ScreenRect`] 同一坐标系，
 //! 可以直接传给 `BitBlt`，不需要再乘 DPI。
 
@@ -122,7 +122,8 @@ pub fn grab_hiding(title: &str, rect: ScreenRect) -> Result<Shot> {
     shot
 }
 
-/// 抓屏主体：`rop` 决定是否包含分层窗口（无 `CAPTUREBLT` == 干净源图）。
+/// 抓屏主体：`rop` 是历史上区分分层窗口的开关——★ 实测两种 rop 都照样抓到分层窗
+/// （见本文件上方的实测注与《踩坑记录-5》§二十七），自我排除靠 WDA，不靠 rop。
 fn grab_with(rect: ScreenRect, rop: ROP_CODE) -> Result<Shot> {
     let w = rect.w.max(1);
     let h = rect.h.max(1);
@@ -254,7 +255,7 @@ pub fn encode_png(shot: &Shot) -> Result<Vec<u8>> {
 /// 只解 PNG，而且**唯一消费者是剪贴板历史**（PNG 原件与"预览读回"，代码从
 /// `clipboard_history` 原样搬来）。
 ///
-/// ★ 脚本读图**不**走这里（m21 起）：`ext:load_image` / `ext:set_image(路径)` 走
+/// ★ 脚本读图**不**走这里：`ext:load_image` / `ext:set_image(路径)` 走
 ///   [`crate::platform::image_decode`]——WIC、**原尺寸**、任意 WIC 认得的格式。
 ///   别把脚本接回这条：它只认 PNG，而 `clipboard_history` 那条 WIC 缩略图路会把图缩到
 ///   720 宽（见 `decode_image_with_target` 的 `Some(THUMB_MAX_W)`）。
@@ -274,7 +275,13 @@ pub fn load_png(path: &std::path::Path) -> Option<Shot> {
 /// 两条路必须共用这一份实现——调色板/灰度/16 位这些分支漏一个就会静默拿错像素。
 pub fn decode_png_bytes(bytes: &[u8]) -> Option<Shot> {
     use std::io::Cursor;
-    let dec = png::Decoder::new(Cursor::new(bytes));
+    let mut dec = png::Decoder::new(Cursor::new(bytes));
+    // ★ 统一归一化到 8 位：`IDENTITY` 会把 16 位 PNG 按每像素 8 字节原样给出，
+    //   下面的 `chunks_exact(4)` 会把它当 8 位逐字节搬运（颜色静默错乱、只填 1/4 缓冲）；
+    //   调色板/低位深灰度也需要 EXPAND 展开成真实颜色。`normalize_to_color8` =
+    //   EXPAND | STRIP_16（见 png 0.18 文档），与函数头"调色板/灰度/16 位逐一处理"的
+    //   承诺对齐。
+    dec.set_transformations(png::Transformations::normalize_to_color8());
     let mut r = dec.read_info().ok()?;
     // ★ 先看 IHDR 再分配：这里也吃剪贴板来的字节（别的进程塞的），
     //   一个头部声明 6 万×6 万的小文件就够把 `output_buffer_size()` 撑成天文数字。
@@ -306,6 +313,23 @@ pub fn decode_png_bytes(bytes: &[u8]) -> Option<Shot> {
                 px[1] = b[1];
                 px[2] = b[0];
                 px[3] = 255;
+            }
+        }
+        // `EXPAND` 只把"低于 8 位"的灰度升到 8 位，8 位灰度仍是灰度：这里补上两档。
+        png::ColorType::Grayscale => {
+            for (px, b) in bgra.chunks_exact_mut(4).zip(buf.chunks_exact(1)) {
+                px[0] = b[0];
+                px[1] = b[0];
+                px[2] = b[0];
+                px[3] = 255;
+            }
+        }
+        png::ColorType::GrayscaleAlpha => {
+            for (px, b) in bgra.chunks_exact_mut(4).zip(buf.chunks_exact(2)) {
+                px[0] = b[0];
+                px[1] = b[0];
+                px[2] = b[0];
+                px[3] = b[1];
             }
         }
         _ => return None,
@@ -856,6 +880,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn rgba_clipboard_roundtrip_keeps_channels_and_row_order() {
+        let _g = crate::platform::clipboard::CLIPBOARD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let rgba = vec![
             0x10, 0x20, 0x30, 0xFF, 0x40, 0x50, 0x60, 0xFF, // 上排
             0x70, 0x80, 0x90, 0xFF, 0xA0, 0xB0, 0xC0, 0xFF, // 下排
@@ -921,13 +948,16 @@ mod tests {
     ///   多个分支，落在计时区间之外。`PERF_REVERSE=1` 把成对的臂倒过来跑，
     ///   用来排除"后跑的那一臂吃到热缓存"。
     ///
-    /// ★ m06 的剪贴板两臂只量**写入**（`to_clipboard` / `to_clipboard_rgba`），
+    /// ★ 的剪贴板两臂只量**写入**（`to_clipboard` / `to_clipboard_rgba`），
     ///   `bitmap_to_shot` 单独一臂——旧端点 = 两者相加。这条探针会真的改写剪贴板
     ///   （每轮 2 次，共 2n 次），只在手动跑时执行。
     #[cfg(windows)]
     #[test]
     #[ignore]
     fn perf_probe_screenshot_paths() {
+        let _g = crate::platform::clipboard::CLIPBOARD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use std::time::{Duration, Instant};
         let rounds: usize = std::env::var("PERF_ROUNDS")
             .ok()
@@ -971,7 +1001,7 @@ mod tests {
             drop(borrowed);
             drop(owned);
 
-            // ── 出口直通臂（m06）：旧端点 = bitmap_to_shot + 写剪贴板/编码 ──────────
+            // ── 出口直通臂：旧端点 = bitmap_to_shot + 写剪贴板/编码 ──────────
             let bmp = crate::core::backdrop::shot_to_bitmap(&shot).expect("出口位图");
             let t = Instant::now();
             let bgra = crate::core::backdrop::bitmap_to_shot(&bmp).expect("BGRA 中间帧");
@@ -1134,6 +1164,9 @@ mod tests {
     /// 写进去的内容紧跟着被本测试读走验证。
     #[test]
     fn clipboard_with_files_roundtrip() {
+        let _g = crate::platform::clipboard::CLIPBOARD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let shot = Shot {
             w: 2,
             h: 1,

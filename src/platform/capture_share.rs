@@ -45,8 +45,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows::Win32::System::Memory::{
-    CreateFileMappingW, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_ALL_ACCESS,
-    MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
+    CreateFileMappingW, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, VirtualQuery,
+    FILE_MAP_ALL_ACCESS, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT,
+    PAGE_READWRITE,
 };
 
 use crate::platform::pip_window::{FULLSCREEN_WINDOW_TITLE, PIP_WINDOW_TITLE};
@@ -151,8 +152,11 @@ pub fn is_enabled() -> bool {
 pub fn publish(title: &'static str, f: PipFrame) {
     let ok = try_publish_shared(title, &f);
     if !ok {
-        let mut g = fallback_slots().lock().expect("capture_share 注册表锁");
-        g.insert(title, Some(Arc::new(f)));
+        // 锁中毒时安静跳过这一帧的退路缓存（2026-11-24 审查 BUG-6）：退路本就是
+        // 共享内存不可用时的权宜，不值得为一次毒锁让录制线程 panic 中断整场录制。
+        if let Ok(mut g) = fallback_slots().lock() {
+            g.insert(title, Some(Arc::new(f)));
+        }
     }
 }
 
@@ -166,7 +170,16 @@ fn try_publish_shared(title: &str, f: &PipFrame) -> bool {
     let s = match entry {
         Some(s) if s.data_bytes() >= f.bgra.len() => s,
         other => {
-            drop(other);
+            drop(other); // 放开发布端对旧映射的引用
+                         // ★ 面板变大时同名映射仍被消费端 reader 持有（2026-11-24 审查 BUG-3）：
+                         //   CreateFileMappingW 遇到仍存在的同名对象只会返回旧句柄、忽略新尺寸，
+                         //   新帧就永远写不进"长大的"面板。录制链已在进程内，reader_slots 是同进程
+                         //   静态表，这里一并清掉该槽缓存 → 旧映射再无引用、被内核销毁 → 下面才能
+                         //   真正建出新尺寸映射。持 shared_slots 时取 reader_slots 不成环：读端
+                         //   `read_shared` 只拿 reader_slots，从不反取 shared_slots。
+            if let Ok(mut readers) = reader_slots().lock() {
+                readers.remove(&slot_name(title));
+            }
             match SharedPage::acquire(&slot_name(title), f.bgra.len(), true) {
                 Ok(s) => s,
                 Err(e) => {
@@ -239,9 +252,13 @@ pub fn snapshot() -> Vec<Arc<PipFrame>> {
         }
     }
     // 退路：共享内存不可用时的进程内注册表。
+    // ★ 必须与上面共享内存分支共用 [`KNOWN_TITLES`] 白名单：所有 `PipWindow`
+    //   （含截图放大镜 `REGION_MAG_TITLE`）都会调 `present` → `publish`，但只有
+    //   画中画 / 全屏放大属于"该进录制帧"的图层。旧代码遍历整个 fallback 注册表，
+    //   一旦共享内存不可用，截图放大镜的面板就会被误贴进录屏（2026-11-23 同类审计）。
     if let Ok(map) = fallback_slots().lock() {
-        for g in map.values() {
-            if let Some(f) = g.as_ref() {
+        for title in KNOWN_TITLES {
+            if let Some(Some(f)) = map.get(title) {
                 out.push(Arc::clone(f));
             }
         }
@@ -333,12 +350,35 @@ struct SharedPage {
 unsafe impl Send for SharedPage {}
 unsafe impl Sync for SharedPage {}
 
+/// 从映射视图起点起、连续可写的真实字节数（页表实话）。
+///
+/// `CreateFileMappingW` 在同名映射已存在时不放大对象，故不能信请求的尺寸；
+/// `VirtualQuery` 返回的 `RegionSize` 才是这段视图真正提交的范围。视图基址即
+/// 我们传入的指针，`RegionSize` 从基址算起，故直接取它（clipboard.rs 的同款
+/// 查询还要处理 ptr 落在 region 中间的情况，这里视图起点对齐、无此问题）。
+fn mapped_view_bytes(view: *mut u8) -> Option<usize> {
+    let mut info = MEMORY_BASIC_INFORMATION::default();
+    let n = unsafe {
+        VirtualQuery(
+            Some(view as *const core::ffi::c_void),
+            &mut info,
+            core::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    if n == 0 || info.State != MEM_COMMIT {
+        return None;
+    }
+    Some(info.RegionSize)
+}
+
 impl SharedPage {
     /// 打开或创建。`Err` = Win32 失败（调用方走退路）。
     fn acquire(name: &str, bytes: usize, create: bool) -> Result<Self, String> {
         let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe {
-            let (map, view_bytes) = if create {
+            // requested = 请求容量（创建端）或 0（打开端）。它**只作为页表查询失败时的
+            // 兜底**，真实容量一律以 VirtualQuery 为准（见下方 BUG-3 注释）。
+            let requested = if create {
                 // 高位 0：≤2GB 用低参即可（面板最大也就整屏 BGRA 级别）。
                 let map = CreateFileMappingW(
                     INVALID_HANDLE_VALUE,
@@ -355,27 +395,30 @@ impl SharedPage {
                     .map_err(|e| format!("OpenFileMappingW({name}): {e}"))?;
                 (map, 0) // 0 = 采纳创建方大小
             };
+            let (map, requested) = requested;
             let addr = MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 0);
             if addr.Value.is_null() {
                 let _ = CloseHandle(map);
                 return Err(format!("MapViewOfFile({name}) 失败"));
             }
-            let view_bytes = if create {
-                view_bytes
-            } else {
-                // 只读打开：VirtualQuery 太重，直接读头里的容量不够用——映射视图
-                // 大小本就是创建方的整块大小，越界由 `byte_len` 校验兜住。
-                0
-            };
+            let view: *mut u8 = addr.Value.cast();
+            // ★★ 容量必须问页表，不能用请求的 `requested`（2026-11-24 审查 BUG-3）。
+            //   同名映射被消费端 reader 持有时，`CreateFileMappingW` 返回**旧对象**、
+            //   静默忽略本次的 dwMaximumSize——视图实际还是旧的小尺寸。若照抄请求值进
+            //   `self.bytes`，`write_frame` 的 `data_bytes() >= need` 守卫会误判通过，
+            //   把新尺寸整屏 BGRA 拷进旧容量视图 → 0xC0000005 崩溃。
+            //   VirtualQuery 给的是"从视图起点起连续提交的字节数"，即真实可写上限；
+            //   查询异常才退回 requested（不会比真实值大，守卫仍按它夹紧，最坏跳帧）。
+            let capacity = mapped_view_bytes(view).unwrap_or(requested);
             Ok(Self {
                 map,
-                view: addr.Value.cast(),
-                bytes: view_bytes,
+                view,
+                bytes: capacity,
             })
         }
     }
 
-    /// 数据区容量（字节）。消费端打开的页返回 0（未知，靠 `byte_len` 校验）。
+    /// 数据区可写容量（字节，页表实测值）。写端据此夹紧，绝不越界写。
     fn data_bytes(&self) -> usize {
         self.bytes.saturating_sub(HDR)
     }
@@ -446,7 +489,7 @@ impl SharedPage {
             let len = get(OFF_LEN) as usize;
             let w = get(OFF_W) as i32;
             let h = get(OFF_H) as i32;
-            if w <= 0 || h <= 0 || len != w as usize * h as usize * 4 {
+            if w <= 0 || h <= 0 || len != w as usize * h as usize * 4 || len > self.data_bytes() {
                 if len == 0 {
                     return SlotRead::Empty; // invalidate 过：面板隐藏
                 }
@@ -454,8 +497,9 @@ impl SharedPage {
                 return SlotRead::Empty;
             }
             let mut bgra = vec![0u8; len];
-            // SAFETY: `bgra` 刚按 `len` 分配，可写正好 `len` 字节；源区间长度已由上面的
-            // `len == w*h*4` 校验过（不符就 early return），不会读越界。两端不重叠。
+            // SAFETY: `bgra` 刚按 `len` 分配，可写正好 `len` 字节；源区间长度由上面的
+            // `len == w*h*4` 与 `len <= self.data_bytes()` 双重校验（不符就 early return），
+            // 既不会读越出 bgra，也不会读越出映射视图。两端不重叠。
             // ★ 读到的是不是"完整一帧"不归这份拷贝管——由紧随其后的 seq 复检判 Torn。
             std::ptr::copy_nonoverlapping(self.view.add(HDR), bgra.as_mut_ptr(), len);
             if seq.load(Ordering::Acquire) != s1 {
@@ -565,6 +609,15 @@ pub fn pip_blit_rect(
 mod tests {
     use super::*;
 
+    // publish / snapshot / set_enabled 走 OnceLock 进程级静态，`cargo test` 默认并行时
+    // 两个有状态的测试会互相清场（实测随机"应恰好读到画中画一帧，实际 0"）。
+    // 纯函数的 blit_rect 测试不碰静态，不参与串行。
+    static STATE_TESTS: Mutex<()> = Mutex::new(());
+
+    fn state_guard() -> std::sync::MutexGuard<'static, ()> {
+        STATE_TESTS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn blit_rect_maps_panel_to_texture_origin() {
         // 面板 (1100,200) 在 origin=(1000,100) 的输出上 → 纹理 (100,100)，整块在内。
@@ -601,6 +654,7 @@ mod tests {
 
     #[test]
     fn publish_roundtrip_and_disable_clears() {
+        let _g = state_guard();
         set_enabled(true);
         assert!(is_enabled());
         // 没发布过 → 不出帧。
@@ -638,5 +692,55 @@ mod tests {
         set_enabled(false);
         assert!(!is_enabled());
         assert!(snapshot().is_empty());
+    }
+
+    /// ★ 回归（2026-11-23 同类风险审计）：消费端只认 [`KNOWN_TITLES`] 白名单。
+    /// 任何别的 PipWindow（如截图放大镜 `REGION_MAG_TITLE`）即使因共享内存不可用
+    /// 落进了 fallback 注册表，也绝不能被贴进录制帧——否则"截图时顺手录屏"会把
+    /// 放大镜面板误录进去。fallback 分支必须与共享内存分支共用同一份白名单。
+    #[test]
+    fn snapshot_ignores_unknown_titles_even_in_fallback() {
+        let _g = state_guard();
+        set_enabled(true);
+        // 清场：两个已知槽 + fallback 全清。
+        clear(PIP_WINDOW_TITLE);
+        clear(FULLSCREEN_WINDOW_TITLE);
+        assert!(snapshot().is_empty());
+
+        // 模拟"共享内存不可用"的退路：直接往 fallback 塞两个帧。
+        if let Ok(mut g) = fallback_slots().lock() {
+            g.insert(
+                "CurSeen 截图放大镜",
+                Some(Arc::new(PipFrame {
+                    x: 0,
+                    y: 0,
+                    w: 2,
+                    h: 2,
+                    bgra: vec![0xAA; 16],
+                })),
+            );
+            g.insert(
+                PIP_WINDOW_TITLE,
+                Some(Arc::new(PipFrame {
+                    x: 0,
+                    y: 0,
+                    w: 2,
+                    h: 2,
+                    bgra: vec![0xBB; 16],
+                })),
+            );
+        }
+        let snap = snapshot();
+        assert_eq!(
+            snap.len(),
+            1,
+            "只应读到白名单内的画中画，实际 {}",
+            snap.len()
+        );
+        assert!(
+            snap[0].bgra.iter().all(|&b| b == 0xBB),
+            "不该把未知标题（截图放大镜）的帧贴进录制"
+        );
+        set_enabled(false);
     }
 }

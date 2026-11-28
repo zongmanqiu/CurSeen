@@ -5,6 +5,24 @@
 use super::config::Config;
 use super::tick::FrameClock;
 
+/// ★ 笔驱动绘制的进程级标志（2026-11-28 自 `runtime` 下沉到 `core`：读端是
+///   `platform::input::mouse` 的低级钩子线程，写端是 `runtime::overlay` 的 UI 线程——
+///   平台层不得反向引用 runtime，跨层协调量只能放更低的层。纯 std 原子，无 Win32）。
+///
+/// 笔的输入走覆盖层窗口的 `WM_POINTER` 直通（windui 补丁 093），笔尖接触的**当帧**就到；
+/// 而系统"指针→传统鼠标消息"翻译层补发的那份要晚 ~0.5s 才被 `WH_MOUSE_LL` 看到
+/// （Windows Ink 已知行为：起笔段被手势消歧缓冲，见 docs/踩坑记录）。两份都喂绘制
+/// 就会把一笔画两遍、还倒着画 —— 所以笔驱动绘制期间，钩子侧把补发的鼠标消息整段丢弃。
+///
+/// - `PEN_ACTIVE`：本进程真的在用笔驱动绘制（覆盖层按下置位 / 抬起清位）。
+/// - `PEN_LAST_MS`：最后一次笔事件的 `win_util::tick_ms()` —— 笔的 Up 万一丢失
+///   （切屏、消息异常），钩子靠 1.5s 新鲜度自动恢复放行，**绝不会**把鼠标永久吞掉。
+///
+/// 读端在钩子线程（`platform::input::mouse`），写端在 UI 线程（`runtime::overlay`）；
+/// 无锁，只靠原子序。
+pub static PEN_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static PEN_LAST_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[derive(Debug, Clone, Default)]
 pub struct ModuleSwitches {
     pub trail: bool,

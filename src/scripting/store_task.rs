@@ -1,9 +1,9 @@
-//! 在线脚本包的后台动作（m36）：拉清单、下载 zip、安装/卸载，进展经 `UiMsg::Store` 回 UI 线程。
+//! 在线脚本包的后台动作：拉清单、下载 zip、安装/卸载，进展经 `UiMsg::Store` 回 UI 线程。
 //!
 //! 与 `update::task` 同形：一个 `BusyGuard` 保证同一时刻只有一个动作；线程里跑阻塞网络与磁盘，
 //! UI 线程只收事件。
 //!
-//! # 数据从哪来 / 存到哪（m43：不再有全局记录目录）
+//! # 数据从哪来 / 存到哪（：不再有全局记录目录）
 //!
 //! - 清单：官方双镜像（选中镜像优先，失败再试另一个），成功一次就写进**随包的**
 //!   `<exe>/assets/cache/scripts.json`（联网更新替换它；`docs/` 只放文档，见
@@ -465,7 +465,7 @@ mod tests {
         assert!(only_local.iter().all(|r| r.installed_version.is_some()));
     }
 
-    /// 地址顺序（m40）：选中的镜像在前，空串跳过，越界夹到 1。
+    /// 地址顺序：选中的镜像在前，空串跳过，越界夹到 1。
     #[test]
     fn ordered_urls_try_the_selected_mirror_first_and_skip_blanks() {
         let both = [

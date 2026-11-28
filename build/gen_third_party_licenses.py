@@ -9,13 +9,16 @@ registry cache" does NOT satisfy that: the recipient is not assumed to have a
 Rust toolchain. Listing name/version/licence in THIRD-PARTY-NOTICES.md is the
 *index*; this file is the *payload* the index points at.
 
-The two local path dependencies (windui / nnnoiseless) keep their own verbatim
-files in the same directory (see gen_licenses.py) — those ship upstream files
-as-is and are not reproduced here to avoid duplicate copies.
+The local path dependency (windui) keeps its own verbatim files in the same
+directory (see gen_licenses.py) — it ships upstream files as-is and is not
+reproduced here to avoid duplicate copies.
 
-Scope: direct dependencies + the transitive ones THIRD-PARTY-NOTICES.md names
-explicitly. The exhaustive tree is `Cargo.lock` (shipped alongside), which is
-what the file header says.
+Scope (2026-11-28 起)：**本文件只装传递依赖**（`COMPONENTS` 里点名那几个）。每一个
+**直接依赖**——我们在 `Cargo.toml` 里主动声明的那些库——由 `gen_direct_dep_licenses.py`
+从 `Cargo.toml` 派生成 `main/licenses/<包名>-<上游文件名>.txt` 逐包单独随包。之前它们
+挤在本文件里、靠一份手写名单维护，而那份名单与 `Cargo.toml` 之间没有任何机器在读，
+结果实测漏了 6 个已编进 exe 的组件。`build_text()` 现在会把"两桶互斥 + 直接依赖单件
+齐备"当硬错报出来。完整依赖树是 `Cargo.lock`（随包），也就是文件头说的那句。
 
 Inputs: `main/Cargo.lock` (exact versions) + the cargo registry cache
 (`~/.cargo/registry/src/<mirror>/<crate>-<version>/`). Both are present on any
@@ -38,24 +41,22 @@ ROOT = os.path.dirname(MAIN)
 OUT = os.path.join(ROOT, "build", "licenses", "THIRD-PARTY-LICENSES.txt")
 LOCK = os.path.join(MAIN, "Cargo.lock")
 
-# (crate, human label, upstream home) — keep in sync with §2 of
-# THIRD-PARTY-NOTICES.md. Order = the order in that table.
+# 传递依赖（**点名收录**的那些）：(crate, 人类可读用途, 上游主页)。
+#
+# ★ 2026-11-28 分桶：直接依赖的原文不再出现在这里——它们每包一份、逐字躺在仓库
+#   `main/licenses/<包名>-<上游文件名>.txt` 里（由 `gen_direct_dep_licenses.py` 从
+#   `Cargo.toml` 派生）。理由不是好看：原来这份手写名单和 `Cargo.toml` 之间**没有任何
+#   机器在读**，于是它悄悄落后了，实测随包缺 6 个已编进 exe 的组件（nnnoiseless 的
+#   BSD-3-Clause、flate2、native-tls、windows-core、resvg、usvg）。名单归名单、清单归
+#   清单，迟早出一样的洞。这里剩下的条目必须都是**真传递依赖**，`main()` 会核对这一点。
+#
+# 顺序 = THIRD-PARTY-NOTICES.md 第二节里点名传递依赖的先后。
 COMPONENTS = [
-    ("windows", "Win32 API 绑定", "https://github.com/microsoft/windows-rs"),
-    ("mlua", "Lua 脚本引擎", "https://github.com/mlua-rs/mlua"),
-    # ★ Lua 本身没有独立 crate：它的许可随 `lua-src`（mlua vendored 的 Lua 源码）分发，
-    #   `mlua-sys` 目录里没有许可文件。
     ("lua-src", "Lua 5.4 源码（mlua vendored）", "https://www.lua.org"),
-    ("tiny-skia", "CPU 软渲染光栅化", "https://github.com/linebender/tiny-skia"),
-    ("serde", "序列化框架", "https://serde.rs"),
-    ("serde_json", "JSON 序列化", "https://github.com/serde-rs/json"),
-    ("log", "日志门面", "https://github.com/rust-lang/log"),
-    ("env_logger", "日志实现", "https://github.com/rust-cli/env_logger"),
-    ("png", "PNG 编解码", "https://github.com/image-rs/image-png"),
-    ("gif", "GIF 解码", "https://github.com/image-rs/image-gif"),
-    ("ureq", "HTTP 客户端（更新检查）", "https://github.com/algesten/ureq"),
-    ("chrono", "日期时间", "https://github.com/chronotope/chrono"),
-    ("rand", "随机数", "https://github.com/rust-random/rand"),
+    ("native-tls", "TLS 后端（经 ureq，Windows 侧落到 schannel）",
+     "https://github.com/sfackler/rust-native-tls"),
+    ("usvg", "SVG 解析（经 resvg）", "https://github.com/RazrFalcon/usvg"),
+    ("tiny-skia", "CPU 软渲染光栅化（经 windui / resvg）", "https://github.com/linebender/tiny-skia"),
     ("toml", "TOML 解析（经 windui）", "https://github.com/toml-rs/toml"),
     ("easyfft", "FFT（经 nnnoiseless）", "https://github.com/nvllz/easyfft"),
     ("once_cell", "一次性初始化（经 nnnoiseless）", "https://github.com/matklad/once_cell"),
@@ -64,23 +65,38 @@ COMPONENTS = [
 # File-name patterns that hold a licence text inside a crate source dir.
 LIC_GLOBS = ("LICENSE*", "LICENCE*", "COPYING*", "UNLICENSE*")
 
-HEADER = """第三方组件许可全文（THIRD-PARTY-LICENSES.txt）
+HEADER_TMPL = """第三方组件许可全文（THIRD-PARTY-LICENSES.txt）
 
 本文件随 CurSeen 发布包分发，收录**编进 exe 的第三方组件的许可原文**。
 MIT / Apache-2.0 / BSD-3-Clause 等许可都要求"副本中保留版权声明与许可全文"，
 `THIRD-PARTY-NOTICES.md` 只是索引（组件 / 版本 / 许可 / 上游），**本文件才是那份索引
 指向的正文**。
 
-· 范围：直接依赖 + `THIRD-PARTY-NOTICES.md` 中点名的传递依赖；完整依赖树以随包的
-  `Cargo.lock` 为准（那里是权威的全集）。
-· 两个本地 path 依赖（`windui` / `nnnoiseless`）的原文在本目录各自独立的文件里，
-  这里不重复收录。
+· **本文件只装传递依赖**（下表点名的 {transitive} 个包）。我们自己声明的直接依赖
+  ——也就是"主动使用的库"——共 {direct} 个，原文**逐包单独成文件**放在本目录
+  （`<包名>-<上游文件名>.txt`，由 `main/build/gen_direct_dep_licenses.py` 从
+  `Cargo.toml` 派生），这里不重复收录；本地 path 依赖 `windui` 的原文同样在独立文件里。
+· 完整依赖树见**随包的 `licenses/Cargo.lock`**（那里是权威的全集，{total_pkgs} 个包）。
+  本文件没逐个收录正文的其余传递依赖，其许可类型与版本都在那份清单可查。
 · CurSeen 自身以 GNU AGPL-3.0 授权，全文见同级的 `LICENSE`。
 · 本文件由 `main/build/gen_third_party_licenses.py` 从 `Cargo.lock` + cargo registry
   缓存生成，**不要手改**——改了会在下次部署被覆盖。
 
 ════════════════════════════════════════════════════════════════════════════════
 """
+
+
+def direct_dep_names() -> list[str]:
+    """我们主动声明的直接依赖（排除 path 依赖）——判据来自 `Cargo.toml`，不是手抄名单。
+
+    延迟导入：`gen_direct_dep_licenses` 在模块级用本文件定位 registry，反向在函数里取
+    才不成环。
+    """
+    import gen_direct_dep_licenses as direct
+
+    deps, _skipped = direct.direct_deps()
+    return deps
+
 
 
 def lock_versions() -> dict[str, str]:
@@ -111,8 +127,29 @@ def licence_files(crate_dir: str) -> list[str]:
 
 
 def build_text(versions: dict[str, str]) -> tuple[str, list[str]]:
-    parts = [HEADER]
+    """拼出大文件正文，并顺带核对"两桶互斥 + 直接依赖单件齐备"这两条线。"""
     missing: list[str] = []
+    direct = direct_dep_names()
+    header = HEADER_TMPL.format(
+        transitive=len(COMPONENTS), direct=len(direct), total_pkgs=len(versions)
+    )
+    parts = [header]
+    # 桶必须互斥：直接依赖已在独立文件里，重复收录是冗余；反向漏了则是缺签。
+    overlap = [n for n, _l, _h in COMPONENTS if n in direct]
+    if overlap:
+        missing.append(
+            "COMPONENTS 里出现了直接依赖（应由 main/licenses/<包名>-*.txt 承担）: "
+            + ", ".join(overlap)
+        )
+    # 每个直接依赖必须在 main/licenses/ 里有原文——本文件不收录它，但它必须随包。
+    lic_dir = os.path.join(MAIN, "licenses")
+    present = os.listdir(lic_dir) if os.path.isdir(lic_dir) else []
+    for name in direct:
+        if not any(f.startswith(f"{name}-") and f.endswith(".txt") for f in present):
+            missing.append(
+                f"{name}: main/licenses/ 里没有它的许可原文——跑一次 "
+                "python build/gen_direct_dep_licenses.py 补齐"
+            )
     for name, label, home in COMPONENTS:
         ver = versions.get(name)
         if ver is None:

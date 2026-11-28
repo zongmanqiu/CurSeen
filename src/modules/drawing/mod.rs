@@ -2,13 +2,13 @@
 //!
 //! # 能力
 //!
-//! 三支画笔、七种工具（自由笔/直线/箭头/矩形/椭圆/文字/橡皮）、序号贴纸、撤销/重做/清空、
+//! 三支画笔、九种工具（自由笔/直线/箭头/矩形/椭圆/文字/橡皮/序号贴纸/马赛克）、撤销/重做/清空、
 //! 白板模式、屏幕底部的**工具面板**（可点选，不必记快捷键）、以及"进入/退出标注模式"的
 //! 鼠标捕获切换。
 //!
 //! # 快捷键
 //!
-//! 11 个快捷键**全部从配置读**（`config.drawing.hotkeys`），匹配走 `core::hotkeys` 的归一化比较。
+//! 13 个快捷键**全部从配置读**（`config.drawing.hotkeys`），匹配走 `core::hotkeys` 的归一化比较。
 //! 之所以不在模块里另开一张表：Python 1.0.0 的 `_on_key_for_drawing` 也是每次从
 //! `config.data["drawing"]["hotkeys"]` 现读，用户改完快捷键立刻生效、无需重启。
 //!
@@ -566,7 +566,7 @@ mod tests {
     fn screen_hotkey_ignored_when_switch_off() {
         // ★ 画笔未勾选 → 书写快捷键无效（用户需求：勾选了以后才允许使用快捷键）。
         //   此前语义是"开关关着快捷键也能叫起标注"，与需求相反，已翻转。
-        let cfg = Config::default(); // enabled_draw = false
+        let cfg = Config::default(); // drawing.enabled = false
         let mut m = DrawingModule::new(&cfg);
         m.tick(
             &tick16(),

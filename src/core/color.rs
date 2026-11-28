@@ -140,11 +140,40 @@ impl Rgba {
         let h = if h < 0.0 { h + 360.0 } else { h };
         (h, s, v)
     }
+
+    /// 色相旋转（HSV 口径），alpha 原样保留。
+    ///
+    /// 用于虚拟键盘「整体色相」：在每个颜色的解析结果上叠加同一个角度，保留原有
+    /// 明暗/饱和度关系（黑、白、灰 `s≈0` 不变），让一套风格轻微拖动就整体换色。
+    /// 0 度直接返回原值，避免无谓的浮点往返。
+    pub fn rotate_hue(self, degrees: f32) -> Rgba {
+        if degrees == 0.0 || self.a == 0 {
+            return self;
+        }
+        let (h, s, v) = self.to_hsv();
+        Rgba::from_hsv((h + degrees).rem_euclid(360.0), s, v, self.a)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 整体色相变换的最小契约：0 度原样、alpha 不动、灰阶不动、一圈回到原色。
+    #[test]
+    fn rotate_hue_preserves_alpha_gray_and_wraps() {
+        let red = Rgba::parse_hex("#FF000080").unwrap();
+        assert_eq!(red.rotate_hue(0.0), red);
+        let yellow = red.rotate_hue(60.0);
+        assert_eq!(yellow.a, 128, "色相旋转不得改 alpha");
+        assert!(
+            yellow.r > 200 && yellow.g > 200 && yellow.b < 40,
+            "红转 60° 应为黄：{yellow:?}"
+        );
+        assert_eq!(red.rotate_hue(360.0), red, "转满一圈应回到原色");
+        let gray = Rgba::parse_hex("#808080FF").unwrap();
+        assert_eq!(gray.rotate_hue(120.0), gray, "灰阶没有色相，不应变色");
+    }
 
     #[test]
     fn parse_hex_rgb() {
@@ -269,6 +298,8 @@ pub struct Argb(pub u32);
 
 impl Argb {
     pub const TRANSPARENT: Argb = Argb(0);
+    /// 纯黑不透明（描边出厂默认色，2026-11-26 用户拍板：文字描边未声明时取黑）。
+    pub const BLACK: Argb = Argb(0xFF00_0000);
 
     pub fn new(a: u8, r: u8, g: u8, b: u8) -> Self {
         Self(((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32))
@@ -322,6 +353,14 @@ impl Argb {
             b: (self.0 & 0xFF) as u8,
             a: (self.0 >> 24) as u8,
         }
+    }
+
+    /// 与 [`Rgba::rotate_hue`] 同口径的色相旋转，用于解析后的矢量样式色。
+    pub fn rotate_hue(self, degrees: f32) -> Argb {
+        if degrees == 0.0 {
+            return self;
+        }
+        Argb::from_rgba(self.to_rgba().rotate_hue(degrees))
     }
 
     /// 乘算 alpha。

@@ -1,6 +1,6 @@
 [package]
 name = "curseen-ui"
-version = "2.2.0"
+version = "2.3.0"
 edition = "2021"
 rust-version = "1.94"
 # ★ description 与 README 主标题 / 托盘 tooltip / 关于页副标题同一套口径（2026-10-08 定稿）。
@@ -27,6 +27,10 @@ path = "examples/render_probe.rs"
 [[example]]
 name = "shape_probe"
 path = "examples/shape_probe.rs"
+# 虚拟键盘布局离屏视觉验收：把指定布局+风格渲染成 PNG 供肉眼检查形状/图例。
+[[example]]
+name = "vk_layout_probe"
+path = "examples/vk_layout_probe.rs"
 [[example]]
 name = "text_in_box_probe"
 path = "examples/text_in_box_probe.rs"
@@ -43,12 +47,12 @@ path = "examples/mfcmouse_preview.rs"
 [[example]]
 name = "mouseeffects_preview"
 path = "examples/mouseeffects_preview.rs"
-# 脚本文本窗（m08）离屏预览：跑生产执行器取出厂脚本的真实文本，再画生产同一个内容树。
+# 脚本文本窗离屏预览：跑生产执行器取出厂脚本的真实文本，再画生产同一个内容树。
 # 只读、不开窗、不碰剪贴板；产出 temp/script_dialog_preview/contact.png。
 [[example]]
 name = "script_dialog_preview"
 path = "examples/script_dialog_preview.rs"
-# m10/m13 端到量具：生产脚本 + 外置引擎文件（臂 1 外置 / 1b 码页开关 / 2 同名假工具 / 3 没装引擎）。
+# 端到量具：生产脚本 + 外置引擎文件（臂 1 外置 / 1b 码页开关 / 2 同名假工具 / 3 没装引擎）。
 # 只读那一臂用 `CURSEEN_OCR_PACK=<脚本根目录>` 对着真实安装目录验，不改任何东西。
 [[example]]
 name = "ext_proc_ocr"
@@ -87,9 +91,10 @@ path = "examples/spotlight_partial_probe.rs"
 name = "mem_attrib"
 path = "examples/mem_attrib.rs"
 # 图标 / 二维码产物生成器：SVG 源 → 位图产物（托盘五档 + app.ico + 二维码 PNG）。
-# ★ `required-features` 是必须的：它依赖 optional 的 `resvg`，而 `cargo test` 会
-#   构建所有 examples——不加这条，默认构建就会去编 resvg（拖慢日常门禁），
-#   加了则只在 `--features icon-gen` 时才编。用法见文件头。
+# ★ `required-features` 挡的是**这个 example 本身**（`cargo test` 会构建所有 examples），
+#   不是挡 `resvg`：`resvg` 自 2026-11-24 起是普通依赖（`skin.rs` 在默认构建里就用它渲染
+#   SVG 皮肤），一直在 exe 里，许可原文也随包（见 THIRD-PARTY-NOTICES.md 第四节）。
+#   用法见文件头。
 [[example]]
 name = "gen_icon"
 path = "examples/gen_icon.rs"
@@ -107,9 +112,29 @@ path = "examples/lua_scan_cost.rs"
 [[example]]
 name = "mem_probe"
 path = "examples/mem_probe.rs"
+# 面板宽度预览：同一棵生产内容树在三档客户区宽度下拍 PNG，量化"多出来的宽度
+# 有没有被用起来"（判据取最右有墨的列号）——回答"要不要给最大化按钮"不能靠口头判断。
+[[example]]
+name = "panel_width_preview"
+path = "examples/panel_width_preview.rs"
 [[example]]
 name = "repro_colon"
 path = "examples/repro_colon.rs"
+# 键帽描边「四边等厚」像素探针（/）：与 `tests/vk_border_pixels.rs` 同一套几何，
+# 另出 PNG 与逐边颜色序列供肉眼核对。
+[[example]]
+name = "vk_border_probe"
+path = "examples/vk_border_probe.rs"
+# 地图图（map-ddnet）切图位置离屏验收：走生产同一 DrawList → 翻译层 → PNG，
+# 产物写到 temp/vk_map_probe/。★ cwd 必须是 `main/`（资产按相对路径解析）。
+[[example]]
+name = "vk_map_probe"
+path = "examples/vk_map_probe.rs"
+# 出厂风格控件表离屏探针（/）：打印面板实际生成的行与生产取值口
+# （风格 JSON 的 `overall` ≠ 面板行，还要过两道过滤）。
+[[example]]
+name = "vk_style_probe"
+path = "examples/vk_style_probe.rs"
 [[example]]
 name = "wic_decode_probe"
 path = "examples/wic_decode_probe.rs"
@@ -151,7 +176,7 @@ path = "examples/wic_decode_probe.rs"
 
 [dependencies]
 # ── UI 框架（本地 path 依赖；含 CurSeen 补丁 001：分层覆盖窗） ──
-windui = { path = "../.3rdParty/wind-ui-rust-0.30.0", version = "0.30.0", default-features = false, features = ["layered"] }
+windui = { path = "../.3rdParty/wind-ui-rust-0.35.0", version = "0.35.0", default-features = false, features = ["layered"] }
 
 # ── 序列化：配置持久化 ──
 serde = { version = "1", features = ["derive"] }
@@ -167,17 +192,18 @@ env_logger = "0.11"
 # ── 图片解码：托盘图标 / 关于页二维码（PNG）/ 悬浮标图片 ──
 png = "0.18"
 
-# ── ZIP 解压（m32，脚本的 ext:unzip）──
+# ── ZIP 解压（脚本的 ext:unzip）──
 #    ★ 只为了 DEFLATE 解压：这个 crate **早就被 `png` 作为传递依赖链进来了**
 #      （`Cargo.lock` 里已有 flate2 + miniz_oxide），显式声明只是"合法地直接用"，
 #      不改变产物体积。纯 Rust，无 C 依赖。ZIP 容器的解析在我们自己手里
 #      （`platform/unzip.rs`）——只认 stored / deflate 两种方法，够覆盖现实里几乎所有的包。
 flate2 = "1"
 
-# ── SVG 光栅化：仅 `icon-gen` 特性下用（examples/gen_icon.rs，图标/二维码源 → 位图产物）。
-#    依赖是 optional 的：默认构建/测试完全不编译它，换图标时才随 feature 拉进来。
-#    linebender 接管后 0.45+ 许可为 Apache-2.0 OR MIT；纯 Rust，无 C 依赖。
-resvg = { version = "0.48", optional = true, default-features = false }
+# ── SVG 光栅化：图标/二维码产物（examples/gen_icon.rs，icon-gen 特性）+ 键帽皮肤
+#    的 SVG 直接渲染（skin.rs，2026-11-24 起默认构建）。
+#    精简特性（default-features = false）：无文本渲染、无内嵌位图——皮肤 SVG 里别用
+#    <text>/<image>；纯 Rust，无 C 依赖；linebender 接管后 0.45+ 许可为 Apache-2.0 OR MIT。
+resvg = { version = "0.48", default-features = false }
 
 # ── GIF 动图：悬浮标「图片」类型的动画帧解码 ──
 gif = "0.13"
@@ -269,14 +295,14 @@ windows = { version = "0.62", features = [
     # 剪贴板（截图后直接可粘贴）：CF_DIB 是 Paint / 微信 / Word 都认的通用格式
     # ★ 码页转换（`platform/process.rs` 的 `ansi_to_string` / `GetACP`）：外部程序的输出编码
     #   只有调用方能声明，宿主必须解得开。**这两只函数过去只是蹭 windui 的 feature 合并才编得
-    #   过**——那是别人的清单，不该是我们的运气（m13 显式钉住，谁以后裁剪 feature 会当场红）。
+    #   过**——那是别人的清单，不该是我们的运气（显式钉住，谁以后裁剪 feature 会当场红）。
     "Win32_Globalization",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
     # 剪贴板条目 meta 行：unix 秒 → 本地时间（FileTimeToLocalFileTime 链路，
     # ★ 同组 API 分属两个 feature：Local 挂 Storage::FileSystem、SystemTime 挂 System::Time）
     "Win32_Storage_FileSystem",
-    # 目录监听（m35：`platform/dir_watch.rs` 的 `ReadDirectoryChangesW`）需要
+    # 目录监听（：`platform/dir_watch.rs` 的 `ReadDirectoryChangesW`）需要
     # `OVERLAPPED`/`LPOVERLAPPED_COMPLETION_ROUTINE` 的类型定义（即使我们传 None）。
     "Win32_System_IO",
     "Win32_System_Time",
@@ -319,7 +345,7 @@ nnnoiseless = { version = "0.5.2", default-features = false }
 [features]
 # 打开它才能跑 `cargo run --example gen_icon --features icon-gen`：
 # 由 assets/icons/icon*.svg 与 assets/images/*.svg 光栅化出全部位图产物。
-icon-gen = ["dep:resvg"]
+icon-gen = []
 
 [build-dependencies]
 # ★ 无构建依赖（`[build-dependencies]` 整段为空，故不列）。exe 图标是 `build.rs` 自己

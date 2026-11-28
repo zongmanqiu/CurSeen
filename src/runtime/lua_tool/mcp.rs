@@ -203,7 +203,7 @@ CurSeen 的 Lua 脚本工具台。目标：脚本达到 verdict=pass，并且用
   assets/docs/虚拟键盘.md        击键回显 / 击键音效 / 键盘方案 JSON / 直播捕获
   assets/docs/屏幕与捕获.md      标注 / 放大 / 截图贴图 / GIF / 录屏 + 产物落点
   assets/docs/工具与小部件.md    便签 / 剪贴板历史 / 计时器（无脚本接口）
-  assets/docs/文件与目录.md      程序版图 / 读写下界 / temp 与 data / 清理
+  assets/docs/文件与目录.md      程序版图 / 现成参考地图（想做 X 先看哪） / temp 与 data / 读写边界
   assets/docs/脚本扩展与资源包.md role / ext 能力 / pack.json / 在线包
   assets/docs/配置说明.md        config.json 每个键 + 案例（要手改配置时读）
   assets/lua/API.md              Lua 接口权威表

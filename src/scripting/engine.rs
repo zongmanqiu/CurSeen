@@ -63,7 +63,7 @@ impl ScriptingEngine {
         // 顶层脚本绑 `scripts_dir`。文档口径「相对脚本所在目录」由此成立。
         if let Some(dir) = path.parent() {
             *self.fs_base.borrow_mut() = dir.to_path_buf();
-            // 同一个目录再交给 `ext:proc`／`ext:script_dir`（m10）：外部程序只准从这个目录
+            // 同一个目录再交给 `ext:proc`／`ext:script_dir`：外部程序只准从这个目录
             // 起。两处必须是**同一个来源**，所以在这里一次性记下，不让 api_ext 自己再猜。
             super::api_ext::set_script_dir(dir);
             super::api_ext::set_script_id(script_name);
@@ -209,7 +209,7 @@ impl ScriptingEngine {
                 Json::Number(n) => {
                     // ★ 先按整数试：这里过去是 `as_f64()` 优先，所以配置与 schema 里的整数
                     //   到脚本手里**永远**是浮点（`tostring` 出 `60.0`，`("%d"):format(...)`
-                    //   只是"恰好整得尽"才没炸）。m17 的对拍格第一跑就在这儿翻红。
+                    //   只是"恰好整得尽"才没炸）。 的对拍格第一跑就在这儿翻红。
                     //   整数交整数、浮点交浮点：`type="int"` 的脚本这才拿到它声明的那一档。
                     if let Some(i) = n.as_i64() {
                         tbl.set(k.as_str(), i)?;
@@ -582,11 +582,29 @@ mod tests {
     /// 抽取规则：官方包 `Packs/AI/scripts/ai_chat_api.txt` 里的 ```lua 围栏块，应恰好三段。
     #[test]
     fn ai_reference_examples_run_in_the_real_engine() {
-        let txt = std::fs::read_to_string(concat!(
+        let file = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../CurSeen-Scripts/Packs/AI/scripts/ai_chat_api.txt"
-        ))
-        .expect("ai_chat_api.txt 读不到");
+        );
+        // 同级 CurSeen-Scripts 仓不在主仓版本控制里：只克隆主仓的人手上没有它，那时这条
+        // 判据是"没测"——打印 SKIPPED 后**返回**（红在别人的机器上没有意义，静默通过更糟）。
+        // 但仓在而文件读不到 = AI 包被删 / 改名，那是真红。
+        let txt = match std::fs::read_to_string(file) {
+            Ok(t) => t,
+            Err(e) => {
+                if !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../CurSeen-Scripts")
+                    .is_dir()
+                {
+                    println!(
+                        "SKIPPED ai_reference_examples_run_in_the_real_engine: \
+                         同级 CurSeen-Scripts 仓不在——未测，不是通过"
+                    );
+                    return;
+                }
+                panic!("同级仓在，却读不到 ai_chat_api.txt（{e}）——AI 包被删了？");
+            }
+        };
         let mut blocks: Vec<String> = Vec::new();
         let mut cur: Option<Vec<&str>> = None;
         for line in txt.lines() {

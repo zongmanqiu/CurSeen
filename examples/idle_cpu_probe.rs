@@ -4,8 +4,8 @@
 //!
 //! park 态不出帧（`runtime::frame` 的帧门），但进程里仍有两路常驻活动：
 //!
-//! 1. **250ms 对账**（`runtime::overlay.rs` 的 `PANEL_POLL`）：windui 的 `on_interval`
-//!    落在主窗 `SetTimer` 上（`app/mod.rs:791`），即 park 态下 WM_TIMER 照样每秒醒
+//! 1. **250ms 对账**（`runtime/overlay/mod.rs` 的 `PANEL_POLL`）：windui 的 `on_interval`
+//!    落在主窗 `SetTimer` 上（0.35 归档 `app/mod.rs:869` 注），即 park 态下 WM_TIMER 照样每秒醒
 //!    4 次，每次跑 `sync_ui` + z 序守护 + GIF 条几何对账；
 //! 2. **低级鼠标钩子线程**（`platform/input/hook.rs`）：系统每一次鼠标移动都会进
 //!    本进程的回调（喂 `HOOK_TX`，由帧循环 drain）。
@@ -253,8 +253,10 @@ fn spawn_instance() -> Option<u32> {
         return None;
     }
     let mut cmd: Vec<u16> = exe.encode_utf16().chain(std::iter::once(0)).collect();
-    let mut si = STARTUPINFOW::default();
-    si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    let si = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
     let mut pi = PROCESS_INFORMATION::default();
     let ok = unsafe {
         CreateProcessW(
@@ -270,8 +272,8 @@ fn spawn_instance() -> Option<u32> {
             &mut pi,
         )
     };
-    if ok.is_err() {
-        eprintln!("CreateProcessW 失败: {:?}", ok.unwrap_err());
+    if let Err(e) = ok {
+        eprintln!("CreateProcessW 失败: {e:?}");
         return None;
     }
     unsafe {

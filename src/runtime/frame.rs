@@ -47,7 +47,8 @@ impl Runtime {
 
         // ★ 跨线程输入门逐帧对账（2026-09-26 修复"Ctrl+Win+滚轮失效"）：桥接线程的
         //   钩子只认这几个原子（MOUSE_INPUT_NEEDED / ZOOM_WHEEL_ARMED /
-        //   MOUSE_ECHO_ARMED / VK_MOUSE_ARMED），而快捷键/面板随时会翻转它们的判据
+        //   MOUSE_ECHO_ARMED / VK_MOUSE_ARMED / VK_MOUSE_MOVE_ARMED），而快捷键/面板
+        //   随时会翻转它们的判据
         //   （放大镜激活、虚拟键盘换方案……）。★ 此前它只在启动时同步一次——放大镜
         //   后来才激活，ZOOM_WHEEL_ARMED 永远停在 false，滚轮组合永远不转发。
         //   全是 bool 比较，逐帧跑毫无压力。
@@ -159,6 +160,15 @@ impl Runtime {
             self.handle_action_key(ev);
         }
 
+        // ★ 按住色相残留兜底（本轮）：钩子丢了某条 WM_KEYUP 时 `held` 会滞留幽灵键，
+        //   `glow_of` 恒亮、皮肤按下色相永不回退。每帧用 OS 实时键态纠偏一次，清掉
+        //   "事件说还按着、OS 说早松了"的那批。判据来自 platform::GetAsyncKeyState，
+        //   注入而非模块自取——模块单测靠桩闭包，不随真机键态翻红。
+        if self.config.virtual_keyboard.enabled {
+            self.vk
+                .reconcile_held(crate::platform::input::keyboard::physical_key_down);
+        }
+
         // ★ 画笔那几个**跨模块动作**的统一执行点：截图编辑态的 `Esc`（取消）/ 工具栏
         //   「保存」「退出」，以及屏幕标注的「另存为」/ `Esc` 退出（退出即留档），
         //   全部汇到同一个 [`DrawRequest`]，在这里执行。
@@ -262,7 +272,7 @@ impl Runtime {
             *remain = (self.rec_countdown_total_ms - elapsed).max(0.0);
             if *remain <= 0.0 {
                 self.rec_countdown_ms = None;
-                // ★ 录音与视频共用倒计时钟（m81 #3，2026-11-16 用户口径：提示格式统一）：
+                // ★ 录音与视频共用倒计时钟（#3，2026-11-16 用户口径：提示格式统一）：
                 //   归零后按 pending 标记分流——录音开录音，视频走原路。
                 if self.audio_pending {
                     self.audio_pending = false;
@@ -292,9 +302,9 @@ impl Runtime {
         self.sync_magnifier_lifecycle();
 
         // ★★ 全屏放大优先（它与画中画互斥：它是置顶全屏不透明的，画中画就算画了也
-        //   被盖住）。互斥的**归一**在 `ui::model::apply_to` 里做（面板改配置那条路），
-        //   这里兜住剩下两条：老配置/手改 json 里两个都开着、以及快捷键那条路 —— 不兜
-        //   就是两个窗叠在屏幕上。
+        //   被盖住）。互斥的**归一**自 2026-09-26 起移进运行态（`zoom.rs` 的 `set_*_active`，
+        //   见 `ui/model/apply.rs` 同日期注记），面板那条路只落盘意图；这里兜住全部入口：
+        //   老配置/手改 json 里两个都开着时也要只剩一个 —— 不兜就是两个窗叠在屏幕上。
         let fullscreen_on = self.config.fullscreen_running();
         // 全屏优先在这里落地为**卸载**：画中画模块整个 take 掉（窗随 Drop 销毁），
         // 全屏退出后下一帧由生命周期对账重建。
@@ -328,11 +338,11 @@ impl Runtime {
         let cfg = &self.config;
         // 绘制顺序（先画在底）：trail → key → vk → drawing。反馈类（计时器/浮字/
         // 倒计时/白闪）在下面单独画，恒在最顶。
-        // ★ m82 口径收窄（2026-11-17 用户拍板）：直播路由只有虚拟键盘一路，
+        // ★ 口径收窄（2026-11-17 用户拍板）：直播路由只有虚拟键盘一路，
         //   鼠标特效与击键回显恒画桌面（trail 直绘老路，零行为差零开销）。
         self.trail.draw(&mut self.draw_list);
         self.key.draw(&mut self.draw_list, cfg);
-        // ★ 直播捕获路由（m82 B6 / m83）：虚拟键盘只画在**一个**表面上——开了直播窗
+        // ★ 直播捕获路由（B6 /）：虚拟键盘只画在**一个**表面上——开了直播窗
         //   或浏览器源就进直播列表，一个都没开就留在覆盖层（判据见
         //   `LiveLayerSettings::draws_on_desktop`）。出厂（都没开）→ 与从前完全一致。
         //   （vk 的 draw 是 &self 纯绘制，双调用不推进状态，可直接画两遍。）
@@ -341,7 +351,7 @@ impl Runtime {
         }
         if cfg.live.any_surface() {
             self.vk.draw(&mut self.live_draw_list, cfg);
-            // ★ 生产侧脏标记（m82 B4）：覆盖层每算出一帧直播内容就置一次，由合成窗的
+            // ★ 生产侧脏标记（B4）：覆盖层每算出一帧直播内容就置一次，由合成窗的
             //   33ms 轮询排空后跨窗失效。**不能再由那个轮询自己无条件踢帧**——那样
             //   键盘一动不动时也在按 30fps 重画整块 1920×1080 表面（实测单核常驻
             //   中位单核 26%，而关掉路由是 0%），把"静止零功耗"这条既有语义吃掉了。
@@ -460,7 +470,7 @@ impl Runtime {
             // 反馈浮字正在显示：这段时间里必须持续出帧把它淡出。
             || self.action_notify.is_showing()
             // ★ 直播呈现面开着时覆盖层是帧引擎（live_draw_list 在 frame/render 里更新），
-            //   呈现侧只负责消费 —— 覆盖层睡了直播画面就冻结（m82 B1 / m83 浏览器源）。
+            //   呈现侧只负责消费 —— 覆盖层睡了直播画面就冻结（B1 / 浏览器源）。
             || self.config.live.any_surface()
             // ★ 录制倒计时中：中央「即将开始 N」每秒跳一次数字，必须持续出帧。
             || self.rec_countdown_ms.is_some()
@@ -502,8 +512,9 @@ impl Runtime {
 
     /// 是否有模块消费**鼠标**输入（见 [`MOUSE_INPUT_NEEDED`]）。
     ///
-    /// 比 [`Self::input_needs_frame`] 窄：击键回显不开帧却完全不看鼠标，放行它只会把
-    /// 1000 条/秒的鼠标移动变成 1000 次/秒的通道唤醒。
+    /// 比 [`Self::input_needs_frame`] 窄：只有拖尾与屏幕书写要整股鼠标流；回显的
+    /// 按下/抬起、虚拟键盘的键帽各走独立门（`MOUSE_ECHO_ARMED` / `VK_MOUSE_*`）。放行
+    /// 整股流的代价是把 1000 条/秒的鼠标移动变成 1000 次/秒的通道唤醒。
     pub fn mouse_input_needed(&self) -> bool {
         self.trail_gate()
             || self.config.drawing.enabled
@@ -575,11 +586,21 @@ impl Runtime {
         //   与 `wants_wheel` 同款：由 vk 的 tick 每帧刷新，最多滞后一帧。
         let vk_mouse = self.config.virtual_keyboard.enabled && self.vk.wants_mouse();
         VK_MOUSE_ARMED.store(vk_mouse, Ordering::Relaxed);
+        // ★ 方向指示器单独一道 MouseMove 门：它与"点击捕获"判据相反——穿透态
+        //   （直播纯展示）恰恰是圆点跟随最常见的使用场景，不能跟着 MOUSE_INPUT_NEEDED
+        //   一起关掉。只在方案真的带指示器时才开，避免无谓的 1000 次/秒唤醒。
+        let vk_move = self.config.virtual_keyboard.enabled && self.vk.wants_move_indicator();
+        VK_MOUSE_MOVE_ARMED.store(vk_move, Ordering::Relaxed);
+        // ★ 把注入甄别开关同步给钩子线程（钩子在独立 TIME_CRITICAL 线程，
+        //   拿不到 config，照 `MOUSE_HOOK_WANTED` 的原子量模式每帧对账）。
+        crate::platform::input::keyboard::set_reject_external_inject(
+            self.config.virtual_keyboard.reject_external_inject,
+        );
         // ★ 鼠标低级钩子按需装卸（2026-10-24）：上面四路里只要有一路真需要鼠标，才让
         //   系统把鼠标事件派发进本进程。全关时卸载 —— 否则每一次全系统鼠标移动都会
         //   调用我们的回调（即便桥接层随后把事件丢掉），正是用户说的"没开功能却在跑"。
         crate::platform::input::hook::set_mouse_hook_enabled(
-            mouse_needed || zoom_wheel || mouse_echo || vk_mouse,
+            mouse_needed || zoom_wheel || mouse_echo || vk_mouse || vk_move,
         );
     }
 
@@ -678,7 +699,11 @@ impl Runtime {
                     return FrameDemand::After(ms.max(1));
                 }
             }
-            return FrameDemand::Idle;
+            // ★ 2026-11-25 用户实测「松开了色相也还在」：follow 分支光标静止若直接
+            //   Idle 睡死，虚拟键盘按下反馈的**最小可见窗口到期帧**（色相回退 / 高亮
+            //   熄灭）永远不会被调度——松开瞬间出的是「还亮着」的那一帧，屏幕从此
+            //   定格。禁止在此早退：落到下方 soonest 计算，把 vk / 击键回显等定时
+            //   事件纳入；没有定时事件时依然 Idle，静止零功耗语义不变。
         }
 
         // 标注提示浮字（进入/退出各 2 秒淡出）。
@@ -722,15 +747,51 @@ impl Runtime {
 
     // ─── 控制面板 ───
     //
-    // 登记动作现在是 [`PanelHost::open_panel`] 的实现（见文件末尾）——面板不再直接调用
-    // 本运行时的方法，而是经那个契约取用。
+    // 登记动作现在是 [`PanelHost::open_panel`] 的实现（`impl PanelHost for Runtime` 在
+    // `mod.rs`）——面板不再直接调用本运行时的方法，而是经那个契约取用。
 }
 
 #[cfg(test)]
 mod tests {
+
+    /// ★ 回归（2026-11-25 用户实测「松开了色相也还在」； 后改钉滚轮脉冲）：
+    ///   开着悬浮标（follow 分支）且虚拟键盘有**定时到期事件**时，帧门必须为到期帧
+    ///   续帧（After），而不是 Idle 睡死——否则到期瞬间之后屏幕停在过期画面。
+    ///   之后键盘/鼠标松开恢复走事件、不再有定时窗，剩下的定时路径是滚轮脉冲
+    ///   （没有抬起事件，靠 `MIN_VISIBLE_SEC` 窗口 + sweep 收走），用它做探针。
+    #[test]
+    fn follow_frames_still_wake_for_vk_pulse_window() {
+        let mut cfg = Config::default();
+        cfg.virtual_keyboard.enabled = true;
+        cfg.virtual_keyboard.style = "skin-ddnet".into();
+        cfg.trail.hover_enabled = true;
+        cfg.trail.hover_active = Some(vec!["solid".into()]);
+        let mut rt = Runtime::new(cfg.clone());
+        let tick = crate::core::tick::Tick {
+            raw_ms: 16.0,
+            smooth_ms: 16.0,
+            dt_ms: 16.0,
+            elapsed_ms: 16.0,
+        };
+        // 一次 trail.tick：把 config 播进控制器（hover_active 非空 → follow 成立）。
+        rt.trail.tick(&tick, &cfg, 1);
+        assert!(rt.config.hover_running(), "悬浮标应处于运行（follow 分支）");
+        rt.feed(crate::core::events::InputEvent::MouseWheel {
+            delta: 120,
+            horizontal: false,
+            x: 0,
+            y: 0,
+            time_ms: 0,
+        });
+        rt.frame();
+        assert!(
+            matches!(rt.frame_demand(), FrameDemand::After(_) | FrameDemand::Now),
+            "脉冲窗口到期帧必须续帧（follow 分支不得 Idle 睡死）"
+        );
+    }
     use super::*;
     use crate::modules::drawing::controller::DrawMode;
-    use crate::runtime::testkit::*;
+    use crate::runtime::tests_kit::*;
 
     /// 本文件**生产代码**文本（`#[cfg(test)]` 之前那一段）——结构性门禁用。
     /// 同款先例见 `platform::clipboard_history::tests::production_src`。
@@ -1038,10 +1099,10 @@ mod tests {
 
         // ④ 虚拟键盘方案含鼠标键帽 → 要装（与「鼠标穿透」无关）。
         rt.config.virtual_keyboard.enabled = true;
-        rt.config.virtual_keyboard.layout = "wasd_gaming".to_string();
+        rt.config.virtual_keyboard.layout = "mouse_1".to_string();
         rt.frame(); // 让 vk 解析方案、刷新 wants_mouse
         rt.sync_input_gate();
-        assert!(wanted(), "WASD 板要鼠标键帽高亮 → 要装");
+        assert!(wanted(), "鼠标板要鼠标键帽高亮 → 要装");
         rt.config.virtual_keyboard.enabled = false;
         rt.frame();
         rt.sync_input_gate();
@@ -1062,14 +1123,14 @@ mod tests {
         // ① 含鼠标键帽的方案：**即便勾着穿透**也要开门（穿透态才正是要亮键帽的场景）。
         let mut cfg = Config::default();
         cfg.virtual_keyboard.enabled = true;
-        cfg.virtual_keyboard.layout = "wasd_gaming".to_string();
+        cfg.virtual_keyboard.layout = "mouse_1".to_string();
         cfg.virtual_keyboard.click_through = true;
         let mut rt = Runtime::new(cfg);
         rt.frame(); // 让 vk 解析方案、刷新 wants_mouse
         rt.sync_input_gate();
         assert!(
             VK_MOUSE_ARMED.load(Ordering::Relaxed),
-            "WASD 板含鼠标键帽 ⇒ 必须收鼠标事件（穿透也不例外）"
+            "鼠标板含鼠标键帽 ⇒ 必须收鼠标事件（穿透也不例外）"
         );
         // 同一套配置关掉穿透也要开门（两条路都要亮）。
         rt.config.virtual_keyboard.click_through = false;
@@ -1086,12 +1147,59 @@ mod tests {
         );
 
         // ③ 功能关掉 → 关门。
-        rt.config.virtual_keyboard.layout = "wasd_gaming".to_string();
+        rt.config.virtual_keyboard.layout = "mouse_1".to_string();
         rt.frame();
         rt.config.virtual_keyboard.enabled = false;
         rt.sync_input_gate();
         assert!(
             !VK_MOUSE_ARMED.load(Ordering::Relaxed),
+            "功能关了就该 disarm"
+        );
+    }
+
+    /// ★ 2026-11-21：方向指示器的 MouseMove 门与「鼠标穿透」无关。
+    ///
+    /// 圆点跟随最常用于直播时的纯展示板——那正是勾着穿透的场景；若跟着
+    /// `MOUSE_INPUT_NEEDED` 一起关，MouseMove 在桥接线程被整条丢弃，`move_dir`
+    /// 恒为零，用户看到的就是"圆点很好，但是它不动"。只在方案真的带指示器时
+    /// 开这道高频门，避免纯键盘/无指示器鼠标板白付唤醒代价。
+    #[test]
+    fn vk_move_indicator_gate_ignores_passthrough() {
+        let _guard = INPUT_GATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let mut cfg = Config::default();
+        cfg.virtual_keyboard.enabled = true;
+        cfg.virtual_keyboard.layout = "mouse_1".to_string();
+        cfg.virtual_keyboard.click_through = true;
+        let mut rt = Runtime::new(cfg);
+        rt.frame();
+        rt.sync_input_gate();
+        assert!(
+            VK_MOUSE_MOVE_ARMED.load(Ordering::Relaxed),
+            "带方向指示器的方案即便勾着穿透，也要收 MouseMove"
+        );
+
+        // 关掉穿透同样开门。
+        rt.config.virtual_keyboard.click_through = false;
+        rt.sync_input_gate();
+        assert!(VK_MOUSE_MOVE_ARMED.load(Ordering::Relaxed));
+
+        // 纯键盘方案：没有指示器，不付高频唤醒代价。
+        rt.config.virtual_keyboard.layout = "ansi_104".to_string();
+        rt.frame();
+        rt.sync_input_gate();
+        assert!(
+            !VK_MOUSE_MOVE_ARMED.load(Ordering::Relaxed),
+            "ANSI 104 无方向指示器，不该开 MouseMove 门"
+        );
+
+        // 功能关闭 → 关门。
+        rt.config.virtual_keyboard.layout = "mouse_1".to_string();
+        rt.frame();
+        rt.config.virtual_keyboard.enabled = false;
+        rt.sync_input_gate();
+        assert!(
+            !VK_MOUSE_MOVE_ARMED.load(Ordering::Relaxed),
             "功能关了就该 disarm"
         );
     }
@@ -1145,7 +1253,7 @@ mod tests {
         );
     }
 
-    /// ★ m82 B4/B6：直播表面的出帧由**生产侧脏标记**驱动，而且两个表面**互斥**。
+    /// ★ B4/B6：直播表面的出帧由**生产侧脏标记**驱动，而且两个表面**互斥**。
     ///
     /// 判据四格，缺一格就是回归：① 窗没开时压根不重算直播列表 ⇒ 不许置脏，键盘画在覆盖层
     /// 上；② 开着窗 ⇒ 每重算一次置一次脏，而覆盖层**不再画**键盘（用户口径「画面里只需要
@@ -1214,32 +1322,29 @@ mod tests {
     /// `vk.tick` 此前只写在 `frame()` 的输入队列循环里，而 `sweep` 是按**墙钟**清过期
     /// 高亮的 —— 没输入就永远不清；`next_change_ms` 报出的那个"到点"唤醒帧同样不推进，
     /// 于是收敛到 `Idle` 之后屏上键帽**永久亮着**（看着像键盘卡死了）。
-    /// `hold = 0`（松开即灭）把等待压到"下一帧"，这条用例才不必真等半秒墙钟。
+    /// 之后键盘/鼠标松开即灭（走事件），只剩滚轮脉冲仍依赖 sweep 到期——
+    /// 本回归改用滚轮验"无输入也会自己熄灭"。
     #[test]
     fn vk_glow_clears_without_input() {
         let mut cfg = Config::default();
         cfg.virtual_keyboard.enabled = true;
-        cfg.virtual_keyboard.hold = 0.0;
         let mut rt = Runtime::new(cfg);
 
-        rt.feed(InputEvent::KeyDown {
-            key: KeyCode::Char('a'),
-            mods: Modifiers::default(),
-            repeated: false,
+        // 滚轮是脉冲事件（没有"抬起"），只能靠 sweep 在无输入时收走。
+        rt.feed(InputEvent::MouseWheel {
+            delta: 120,
+            horizontal: false,
+            x: 0,
+            y: 0,
             time_ms: 0,
         });
-        // ★ 必须补一条抬起：`sweep` 只清**没被按住**的键（`held` 里的永不淡出），
-        //   只喂 KeyDown 量到的是"按住"语义，与被测的那件事无关。
-        rt.feed(InputEvent::KeyUp {
-            key: KeyCode::Char('a'),
-            mods: Modifiers::default(),
-            time_ms: 1,
-        });
         rt.frame();
-        assert!(rt.vk.has_glow(), "按下再松开之后，键帽应还在保持窗口内亮着");
+        assert!(rt.vk.has_glow(), "滚轮脉冲之后，键帽应还在可见窗口内亮着");
 
         // 之后**一帧输入都不喂**：只有 `frame()` 自己在推进。
-        std::thread::sleep(std::time::Duration::from_millis(3));
+        std::thread::sleep(std::time::Duration::from_millis(
+            (crate::modules::virtual_keyboard::MIN_VISIBLE_SEC * 1000.0) as u64 + 20,
+        ));
         rt.frame();
         assert!(
             !rt.vk.has_glow(),

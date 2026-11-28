@@ -1,11 +1,11 @@
-//! m21 的前置读数：**同一线程先按 MTA 初始化 COM，之后再要 STA 会拿到什么**。
+//! 的前置读数：**同一线程先按 MTA 初始化 COM，之后再要 STA 会拿到什么**。
 //!
 //! 背景：脚本跑在自己的工作线程上，`ext:open_file` / `ext:save_file` 会在这条线程上用
 //! **STA**（`platform::file_dialog`）初始化 COM；而宿主已有的 WIC 解码链活在剪贴板历史的
-//! worker 上、用的是 **MTA**（`clipboard_history.rs` 的 `ComGuard`）。
+//! worker 上、用的是 **MTA**（`clipboard_history/api.rs` 的 `ComGuard`）。
 //! 若"读图"也在脚本线程上按 MTA 初始化，之后那条线程要开对话框时 `CoInitializeEx(STA)` 会失败——
 //! `file_dialog.rs` 的注释说"已初始化过会返回 RPC_E_CHANGED_MODE，不是致命错误、对话框照样能开"，
-//! 但**这句话没有读数**。这里只量 HRESULT 本身；"对话框照样能开"要真窗，本轮不做（见 m21 §5）。
+//! 但**这句话没有读数**。这里只量 HRESULT 本身；"对话框照样能开"要真窗，本轮不做。
 //!
 //! 跑法：`cargo run --example wic_decode_probe`（零 GUI：不开窗、不读盘、不动剪贴板）。
 
@@ -57,6 +57,6 @@ fn main() {
         "\n读法：S_OK=0x0、S_FALSE=0x1（已按别的模式初始化过，引用计数不变）、\n\
          RPC_E_CHANGED_MODE=0x80010106（**这次调用没有生效**）。\n\
          第二种顺序里若 'then STA' 不是 0x0/0x1，说明「读图先在脚本线程起 MTA」会挡住那条线程\n\
-         之后的对话框初始化 —— 那就必须把读图放到独立 worker 上（m21 §5.4 的兜底）。"
+         之后的对话框初始化 —— 那就必须把读图放到独立 worker 上（ §5.4 的兜底）。"
     );
 }

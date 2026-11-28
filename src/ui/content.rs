@@ -9,13 +9,14 @@ use windui::prelude::*;
 use super::model::PanelModel;
 use super::nav;
 use super::pages;
+use super::panel;
 use crate::core::events::UiMsg;
 use crate::ui::temp_usage::TempUsageState;
 use crate::update::state::UpdateState;
 
 /// 创建内容区。
 ///
-/// 两页需要"外部世界"：关于页要显示更新进度、要点按钮起后台线程；设置页的「工作文件夹」卡
+/// 两页需要"外部世界"：关于页要显示更新进度、要点按钮起后台线程；「高级」卡的「工作文件夹」段
 /// 要显示后台统计出来的占用。这些分别由 [`UpdateState`] / [`TempUsageState`]（信号）与
 /// [`Sender<UiMsg>`]（发意图）承担——都是**可拥有的值**，因此闭包可以直接捕获，本页也就
 /// 不必认识 `Runtime`（依赖倒置，见 [`crate::ui::PanelHost`]）。
@@ -27,7 +28,7 @@ pub fn build_content(
     temp_usage: TempUsageState,
     sender: Option<Sender<UiMsg>>,
 ) -> Element {
-    Element::stack()
+    let pages = Element::stack()
         .child(
             pages::trail::build_trail_page(m).visible_signal(current.map(|c| *c == nav::NAV_TRAIL)),
         )
@@ -44,7 +45,7 @@ pub fn build_content(
             pages::tool::build_tool_page(m).visible_signal(current.map(|c| *c == nav::NAV_TOOL)),
         )
         .child(
-            // 设置页的「工作文件夹」占用统计（后台线程）由这里注入；m69 起「高级」卡
+            // 设置页的「工作文件夹」占用统计（后台线程）由这里注入；「高级」卡
             // 还摆着商店/更新共用的下载源下拉（只取 `StoreState::source`）。
             pages::global::build_global_page(m, host_store.clone(), temp_usage, sender.clone())
                 .visible_signal(current.map(|c| *c == nav::NAV_GLOBAL)),
@@ -56,10 +57,21 @@ pub fn build_content(
                 .visible_signal(current.map(|c| *c == nav::NAV_ABOUT)),
         )
         .child(
-            // 脚本页（原 Lua 页）：**官方资源下载是固定第一张卡**（m69），其下是
+            // 脚本页（原 Lua 页）：**官方资源下载是固定第一张卡**，其下是
             // `assets/lua` 每脚本一张卡。商店卡的清单/安装状态与发意图的通道从这里注入。
             pages::lua::build_lua_page(m, host_store, sender.clone())
                 .visible_signal(current.map(|c| *c == nav::NAV_LUA)),
         )
-        .weight(1.0)
+        .width_match()
+        .max_width(panel::CONTENT_MAX_W);
+
+    // ★ 内容列限宽并居中（面板可缩放之后才需要的一条）。
+    //
+    // 实测：卡片本身是 `width_match`，把窗拉到 1400 时**六页的卡片会跟着铺满**——
+    // 结果是一条空带：勾选框与标签靠左、展开箭头被顶到最右，中间约 1000px 什么也没有；
+    // 只有「关于」页按内容宽排，右边是真空白。两种都不是"宽度变成了内容"。
+    // 所以这里给内容列一个上限（`panel::CONTENT_MAX_W`），超出部分作为左右留白居中分掉：
+    // 出厂 616 档可用宽 550 < 上限 ⇒ **逐像素等于今天**；再拖宽只是留白变多，
+    // 而真正的收益来自纵向（各页都是滚动容器，最大化后一屏能看的卡片多几倍）。
+    Element::col().weight(1.0).cross(Align::Center).child(pages)
 }

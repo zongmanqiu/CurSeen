@@ -144,11 +144,12 @@ pub struct DrawingController {
     /// ★ 待打开的"再编辑"请求（边沿触发，UI 层取走后开预填输入窗）。
     pending_edit: Option<TextEditRequest>,
     text_edit_prompted: bool,
-    /// ★ 叠层底图（进入标注时抓一帧整虚拟桌面，退出时释放）。
+    /// ★ 叠层底图（进入截图编辑/白板时抓一帧整虚拟桌面，退出时释放；
+    /// 屏幕标注 2026-09-29 起改**透明幕布**、不冻结，见 `start()` 的 `DrawMode::Screen` 分支）。
     ///
     /// 与截图**共用同一个函数**（[`Backdrop::capture`] → `platform::screenshot::grab`）：
-    /// 用户的要求是"截图与屏幕画板调用同一个函数"，所以画板也是**冻结屏幕后书写**，
-    /// 而不是像 Python 1.0.0 那样铺一层 1-α 的隐形底。
+    /// 用户的要求是"截图与屏幕画板调用同一个函数"——由共用函数本身满足；产物背景
+    /// 改在**保存那一刻**现抓（见 `runtime::snap_flow::compose_annotation`）。
     backdrop: Backdrop,
     /// ★ 截图编辑态下的**选区**（世界物理像素）。它有两个消费者，且必须是同一份：
     /// ① 选区外压暗（画在这块之外的背景才暗）；② 工具栏的落点锚点。

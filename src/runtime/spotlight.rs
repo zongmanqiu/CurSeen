@@ -24,11 +24,18 @@ impl Runtime {
     }
 
     /// 识别「整屏实色矩形 + 圆形 Clear 挖洞」的聚光灯形态，返回挖洞参数。
+    ///
+    /// ★ 跨层识别（2026-11-28）：官方 spotlight 脚本自声明 `ctx:layer("base")`
+    ///   （破坏性 `clear_circle` 必须最先画，否则叠在上面的波纹/拖尾会被擦掉），
+    ///   它的两条指令全部落在 **pre 桶**——旧写法只读 `cmds()`（normal 桶），
+    ///   形态永不命中，**补丁 032 的增量优化对真实脚本从未生效过**。
+    ///   改用渲染序全桶遍历：整帧恰好"实色矩形 + Clear 圆"两条才算命中，
+    ///   多了任何其它特效的指令都保守回退整窗重画（恒定背景假设不成立）。
     pub(crate) fn spotlight_pattern(list: &DrawList, screen: ScreenRect) -> Option<SpotlightKey> {
-        let cmds = list.cmds();
-        if cmds.len() != 2 || !list.images().is_empty() {
+        if list.len_all() != 2 || !list.images().is_empty() {
             return None;
         }
+        let mut it = list.ordered();
         let (
             DrawCmd::Fill {
                 shape: Shape::Rect { rect, radius },
@@ -42,7 +49,7 @@ impl Runtime {
                 alpha: a2,
                 blend: Blend::Clear,
             },
-        ) = (&cmds[0], &cmds[1])
+        ) = (it.next()?, it.next()?)
         else {
             return None;
         };
@@ -141,7 +148,7 @@ impl Runtime {
 #[cfg(test)]
 mod spotlight_partial_tests {
     use super::*;
-    use crate::core::draw::{Blend, BlendMode, DrawCmd, Paint, Shape};
+    use crate::core::draw::{Blend, BlendMode, DrawCmd, Layer, Paint, Shape};
     use windui::render::RenderTarget;
 
     /// 一份标准聚光灯指令表（整屏暗罩 + 圆形挖洞），即 spotlight.lua 每帧的产物。
@@ -325,6 +332,39 @@ mod spotlight_partial_tests {
             rt.spot_prev.map(|k| k.color),
             Some(Argb(0xCC000000)),
             "缓存更新为新色，下一帧起恢复增量"
+        );
+    }
+
+    /// ★ 回归（2026-11-28，外部评估抓出）：官方 spotlight.lua 自声明
+    ///   `ctx:layer("base")`，两条指令全在 **pre 桶**——形态识别必须跨桶。
+    ///   旧写法只读 `cmds()`（normal 桶），补丁 032 的增量优化对真实脚本从未生效。
+    #[test]
+    fn base_layer_script_commands_still_match_pattern() {
+        let screen = ScreenRect {
+            x: 0,
+            y: 0,
+            w: 240,
+            h: 180,
+        };
+        // 与 spotlight.lua 相同的两条指令，但经 set_layer(Base) 写入（ctx:layer("base")）。
+        let mut base = DrawList::new();
+        base.set_layer(Layer::Base);
+        for cmd in spotlight_list(Argb(0x64000000), 60.0, 50.0, 30.0, 240.0, 180.0).ordered() {
+            base.push(cmd.clone());
+        }
+        let key =
+            Runtime::spotlight_pattern(&base, screen).expect("base 层的两条指令必须命中聚光灯形态");
+        assert_eq!(key.cx, 60.0);
+        assert_eq!(key.cy, 50.0);
+        assert_eq!(key.r, 30.0);
+        assert_eq!(key.color, Argb(0x64000000));
+
+        // 多一条指令（其它特效也在画）→ 恒定背景假设不成立，保守回退整窗重画。
+        base.set_layer(Layer::Normal);
+        base.fill_circle(Point::new(1.0, 1.0), 2.0, Argb(0xFFFF0000));
+        assert!(
+            Runtime::spotlight_pattern(&base, screen).is_none(),
+            "三帧混画时不得增量"
         );
     }
 }

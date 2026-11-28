@@ -237,7 +237,7 @@ pub struct Layout {
     pub cells: Vec<(ToolbarAction, Rect)>,
     /// 各组**过滤后**的长度，与 [`Self::cells`] 同序（给组间分隔线定位用）。
     ///
-    /// ★ 为什么不写成"分组表下标"再让绘制侧回头查 `GROPS`：隐藏格之后两者的下标不再
+    /// ★ 为什么不写成"分组表下标"再让绘制侧回头查 `GROUPS`：隐藏格之后两者的下标不再
     ///   一一对应，拿未过滤的组长算边界就会把线画到按钮中间。直接把过滤后的长度交出去。
     pub groups: Vec<usize>,
 }
@@ -389,7 +389,7 @@ pub fn draw(
     list.fill_round_rect(l.bar, CORNER * s, BAR_BG);
 
     // 组间分隔线：组边界下标 = 各组**过滤后**长度的前缀和（最后一组的末尾不算边界）。
-    // ★ 用 `l.groups` 而不是 `GROPS`：有按钮被模式隐藏时两者下标不再一一对应，
+    // ★ 用 `l.groups` 而不是 `GROUPS`：有按钮被模式隐藏时两者下标不再一一对应，
     //   拿未过滤的组长算边界会把线画到按钮中间。
     let mut acc = 0usize;
     for g in l.groups.iter() {

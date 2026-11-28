@@ -631,7 +631,7 @@ fn write_png(path: &Path, w: u32, h: u32, rgba: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 列出 lua 根下所有脚本（只认四类挂载点，最多两层目录）。
+/// 列出 lua 根下所有脚本（只认五个挂载点，最多两层目录；含 KeySound/scripts）。
 ///
 /// 给 `list_scripts` 用：AI 写新脚本前先看同类脚本叫什么、放哪里——比读一篇文档有效。
 pub(crate) fn list_scripts(ctx: &Ctx) -> Vec<Json> {
@@ -737,7 +737,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ),
     (
         "assets/docs/文件与目录.md",
-        "程序目录版图、读写下界、temp 与 data、AI 能动哪些文件",
+        "程序目录版图、现成参考地图（想做 X 先看哪个现成件）、读写边界、temp 与 data",
     ),
     (
         "assets/docs/脚本扩展与资源包.md",
@@ -1022,7 +1022,7 @@ mod tests {
         let scripts = dir.path().join("assets/lua/scripts/mine.lua");
         assert_eq!(ctx.locate(&scripts, None).2, Host::Composite);
         assert!(Host::Composite.hot_reload());
-        assert!(Host::Hover.hot_reload(), "m86 起五个挂载都热重载");
+        assert!(Host::Hover.hot_reload(), "五个挂载都热重载");
         assert!(Host::Click.hot_reload());
         assert!(Host::Trail.hot_reload());
         assert!(Host::KeySound.hot_reload());

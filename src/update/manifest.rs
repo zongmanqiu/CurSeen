@@ -157,7 +157,9 @@ fn outcome_from(
     let second_url = candidates.get(1).cloned().unwrap_or_default();
     // ★ 唯一的包级判据：地址最后一段必须是 `CurSeen_<版本>.zip`。
     //   挡的是"改版号忘了改地址"这类发布手误（清单说 2.1.2、地址还指着 2.1.1）。
-    let want = zip_file_name(&manifest.version);
+    // ★ 用解析后的三段式版本（`Version` 的 Display）拼包名：`Version::parse` 接受
+    //   `v2.2.0`，但真实资产名是 `CurSeen_2.2.0.zip`。直接用原始串会把合法清单判失败。
+    let want = zip_file_name(&latest.to_string());
     for u in [&first_url, &second_url] {
         if !u.is_empty() && url_file_name(u) != want {
             return Err(format!("update.json 的下载地址不是 {want}：{u}"));

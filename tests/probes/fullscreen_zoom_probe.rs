@@ -12,7 +12,7 @@
 //! 2. **倍率有没有真的驱动采样？** 几何单测只证明算式，证明不了"抓屏 + GDI 呈现"
 //!    这一整条在整屏尺寸下还活着。
 //!
-//! 判据与 `tests/pip_probe.rs` 同款：喂一块**纯品红**源图，再用生产那条路（`grab`，
+//! 判据与 `tests/probes/pip_probe.rs` 同款：喂一块**纯品红**源图，再用生产那条路（`grab`，
 //! 带 `CAPTUREBLT`）抓回来数品红占比 —— 0% 才是真的没把自己抓进来。
 
 use curseen_ui::core::config::Config;

@@ -24,9 +24,8 @@ use crate::core::config::{
 use crate::ui::card::{self, FeatureCard};
 use crate::ui::model::{HotkeyField, PanelModel};
 
-// 数值滑块行 / 滑条+输入框三件套已收拢进 `card`（2026-09-25）：`card::slider_row`
-// `card::slider_row` 现为「滑条 + 数值框」三件套唯一正本（2026-09-25 §35）——
-// 三件套（详见 card.rs 两函数的文档）。本页直接调用，不再自带本地副本。
+// 数值滑块行已收拢进 `card`（2026-09-25 §35）：`card::slider_row` 现为
+// 「滑条 + 数值框」三件套唯一正本（文档见 card.rs）。本页直接调用，不再自带本地副本。
 
 /// 一行「标签 + 下拉」（静态 `&str` 选项）。
 fn choice_row(label: &str, options: &[&str], sig: Signal<usize>, col1_w: i32) -> Element {

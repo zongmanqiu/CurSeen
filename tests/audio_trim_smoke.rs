@@ -1,6 +1,6 @@
 //! M4A（纯录音产物）在 MF 裁剪链路上的冒烟：时长读取 + 流拷贝裁剪。
 //!
-//! ★ 这是 `platform::mp4_trim` 音频-only 支持（m81 #3）的**真 MF 回归锁**：
+//! ★ 这是 `platform::mp4_trim` 音频-only 支持（#3）的**真 MF 回归锁**：
 //! `open_passthrough_reader` 对无视频流文件必须成功（`video_idx=None` 不是错误），
 //! `mp4_duration_ns` 扫音频流、`trim_ranges` 只拷音频轨——任何一处退化成"必须
 //! 有视频流"的旧行为，这条用例当场红。夹具是录音探针的真实产物（5 秒 AAC）。

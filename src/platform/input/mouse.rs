@@ -116,8 +116,8 @@ pub unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPAR
     //   吞掉（return 1）而非只不转发：标注中本来就该拦下穿透点击。
     //   三重门防误伤：`PEN_ACTIVE`（真消费过笔事件）+ 1.5s 新鲜度（笔的 Up 丢失时
     //   自动恢复放行，绝不把鼠标永久吞掉）。鼠标绘制时 `PEN_ACTIVE` 恒为 false。
-    if crate::runtime::PEN_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
-        let last = crate::runtime::PEN_LAST_MS.load(std::sync::atomic::Ordering::Relaxed);
+    if crate::core::state::PEN_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
+        let last = crate::core::state::PEN_LAST_MS.load(std::sync::atomic::Ordering::Relaxed);
         let now = crate::platform::win_util::tick_ms();
         if now.wrapping_sub(last) < 1500 {
             return match msg {

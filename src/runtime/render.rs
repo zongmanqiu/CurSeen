@@ -76,7 +76,7 @@ fn cached_image(bitmap: &Rc<RgbaBitmap>) -> Option<WImage> {
     IMG_CACHE.with(|c| {
         let mut cache = c.borrow_mut();
         if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
-            // ★ LRU 而非 FIFO（10 号报告 §11.4⑤ 指认，2026-10-02 修）：命中项必须
+            // ★ LRU 而非 FIFO（2026-10-02 外审指认并修复）：命中项必须
             //   挪到队尾再返回。否则生死由"插入先后"决定——贴图历史环（cap 10）只给
             //   4 张缓存，在用的那张若插入得早，会稳定地被 `remove(0)` 逐出、每帧
             //   白付一次 `WImage::from_rgba`（1080p ≈ 8.3MB 上传）。
@@ -243,7 +243,7 @@ fn to_blend(b: Blend) -> WBlend {
 /// `Paint` 转 windui `Paint`，渐变按 `bounds`（世界坐标）归一化映射。
 ///
 /// ★ 这里曾经把非 `Solid` 的 paint 一律回退成**不透明白色**，于是「辉光圆影」
-/// （`glow.rs` 用 `Paint::Radial` 做中心亮、边缘透明的辉光）在屏上画成一整块白圆，
+/// （trail 内置 glow 效果用 `Paint::Radial` 做中心亮、边缘透明的辉光）在屏上画成一整块白圆，
 /// 落在浅色/白色背景上完全看不见。windui 的 `render::Paint` 本就带
 /// `gradient: Option<Gradient>`，只是这个翻译层没接上。
 ///
@@ -676,6 +676,7 @@ pub fn translate_offset(draw: &DrawList, canvas: &mut dyn Canvas, scale: f32, dx
                     Some(alpha.unwrap_or(1.0) * alpha_now),
                     v,
                     None,
+                    false,
                 );
             }
             DrawCmd::TextInBox {
@@ -684,6 +685,7 @@ pub fn translate_offset(draw: &DrawList, canvas: &mut dyn Canvas, scale: f32, dx
                 size,
                 color,
                 alpha,
+                italic,
             } => {
                 // 矩形 → 中心 + 宽度上限，剩下的交给同一个居中函数。
                 let center =
@@ -697,6 +699,7 @@ pub fn translate_offset(draw: &DrawList, canvas: &mut dyn Canvas, scale: f32, dx
                     Some(alpha.unwrap_or(1.0) * alpha_now),
                     v,
                     Some(rect.w),
+                    *italic,
                 );
             }
         }
@@ -749,6 +752,7 @@ fn draw_text_centered(
     alpha: Option<f32>,
     v: View,
     fit_width: Option<f32>,
+    italic: bool,
 ) {
     let size = v.len(size);
     if size <= 0.0 {
@@ -758,7 +762,9 @@ fn draw_text_centered(
     let avail = fit_width.map(|w| (v.len(w) - TEXT_FIT_PAD * 2.0).max(1.0));
     let size = match avail {
         Some(w) => {
-            let w0 = canvas.measure_text(text, &TextStyle::new(size)).w as f32;
+            let w0 = canvas
+                .measure_text(text, &TextStyle::new(size).with_italic(italic))
+                .w as f32;
             if w0 > w && w0 > 0.0 {
                 (size * w / w0).max(size * MIN_FIT_SCALE)
             } else {
@@ -767,7 +773,7 @@ fn draw_text_centered(
         }
         None => size,
     };
-    let ts = TextStyle::new(size);
+    let ts = TextStyle::new(size).with_italic(italic);
     let m = canvas.measure_text(text, &ts);
     let lm = canvas.text_line_metrics(text, &ts);
 
@@ -814,7 +820,7 @@ mod tests {
         clear_image_cache();
     }
 
-    /// ★ LRU 而非 FIFO：命中项必须提升到队尾。回归锁（10 号报告 §11.4⑤）——旧实现
+    /// ★ LRU 而非 FIFO：命中项必须提升到队尾。回归锁（缘起 2026-10-02 外审）——旧实现
     ///   命中只 clone 返回，"在用但插入得早"的那张会被 `remove(0)` 稳定逐出、每帧重解码。
     ///   场景：A 先入缓存，B/C/D 随后挤进来；此后每帧都在用 A。A 命中提升后，
     ///   再灌一张 E 触发淘汰，被丢的必须是 B（最久未用）而不是 A。
@@ -1308,6 +1314,20 @@ mod tests {
         assert!((45..=85).contains(&v), "嵌套 0.5×0.5 该落在约 64，实得 {v}");
     }
 
+    /// 容器级不透明度必须**乘**在颜色自带的 alpha 上，而不是替换它。
+    /// 用户口径：`总透明度 × 具体颜色透明度 = 最终透明度`。
+    #[test]
+    fn push_alpha_multiplies_color_alpha() {
+        let rect = CoreRect::new(10.0, 10.0, 20.0, 20.0);
+        let mut dl = DrawList::new();
+        dl.push_alpha(0.5);
+        // 颜色自带 50% alpha（0x80）；再乘 50% → 约 25%（64/255）。
+        dl.fill_rect(rect, Argb(0x8000_0000));
+        dl.pop_alpha();
+        let v = alpha_at(&rasterize(&dl, 40, 40), 40, 20, 20);
+        assert!((45..=85).contains(&v), "0.5 × 0.5 该约为 64，实得 {v}");
+    }
+
     /// 弹出后必须**完整还原**（按剩余栈重算，不留浮点残留）；
     /// 并且 `Clear` 不受 alpha 影响（它是清屏指令，不是图元）。
     #[test]
@@ -1554,22 +1574,21 @@ mod tests {
         );
     }
 
-    /// ★★ 像素级验收：WASD 板的**鼠标左/右键必须与 W 同一行、且彼此平行**
-    /// （2026-09-26 用户报"左键和右键应该平行，和 W 同一行"）。
+    /// ★★ 像素级验收：**鼠标左/右键必须彼此平行、左在右左**（2026-09-26 用户报
+    /// "左键和右键应该平行"；原夹具 keymouse_fps 随键鼠混合布局下线，改用 mouse_1）。
     ///
-    /// 为什么必须落到像素：几何单测（`layout::tests::wasd_gaming_scheme_shape`）锁的是
-    /// 方案 JSON 里的 `pad`/`w`，而用户看到的是**画出来的键帽**。这两者之间还隔着
-    /// `VirtualKeyboardModule::draw` 的整套摆放逻辑（屏幕矩形、缩放、偏移）—— 那一段
-    /// 没人替它担保。这里拿真实模块产出真实 `DrawList`、经生产翻译层栅格化，再按
-    /// `layout_boxes` 给出的矩形去**数像素**，两段就都验到了。
+    /// 为什么必须落到像素：几何单测锁的是方案 JSON 的 `at`/`w`，而用户看到的是
+    /// **画出来的键帽**。两者之间隔着 `VirtualKeyboardModule::draw` 的整套摆放逻辑
+    /// （屏幕矩形、缩放、偏移）——那一段没人替它担保。这里拿真实模块产出真实
+    /// `DrawList`、经生产翻译层栅格化，再按 `layout_boxes` 的矩形去**数像素**，两段都验到。
     ///
     /// 判据取每颗键帽**包围盒的中心**，比"有没有墨"强得多：墨有没有是二值的，
-    /// 中心坐标才能回答"在不在这条水平线上"。
+    /// 中心坐标才能回答"平行 / 左右次序"。
     #[test]
-    fn wasd_board_paints_mouse_keys_beside_each_other_on_the_w_row() {
+    fn mouse_board_paints_left_and_right_keys_in_parallel() {
         let mut cfg = crate::core::config::Config::default();
         cfg.virtual_keyboard.enabled = true;
-        cfg.virtual_keyboard.layout = "wasd_gaming".to_string();
+        cfg.virtual_keyboard.layout = "mouse_1".to_string();
         let mut m = crate::modules::virtual_keyboard::VirtualKeyboardModule::new(&cfg);
         use crate::modules::Module;
         let screen = crate::core::geometry::ScreenRect::FALLBACK;
@@ -1578,7 +1597,7 @@ mod tests {
         // ① 真实模块 → 真实 DrawList → 生产翻译层 → 像素。
         let mut list = DrawList::new();
         m.draw(&mut list, &cfg);
-        assert!(!list.cmds().is_empty(), "游戏板该画出键帽");
+        assert!(!list.cmds().is_empty(), "鼠标板该画出键帽");
         let (w, h) = (screen.w as u32, screen.h as u32);
         let buf = rasterize(&list, w, h);
 
@@ -1588,7 +1607,7 @@ mod tests {
             let b = boxes
                 .iter()
                 .find(|b| b.key.code == code)
-                .unwrap_or_else(|| panic!("游戏板应含 {code:?}"));
+                .unwrap_or_else(|| panic!("鼠标板应含 {code:?}"));
             let r = b.rect;
             let (x0, y0) = (r.x.max(0.0) as u32, r.y.max(0.0) as u32);
             let (x1, y1) = (
@@ -1609,19 +1628,10 @@ mod tests {
             (sx / n as f32, sy / n as f32)
         };
 
-        let w_key = center(crate::core::events::KeyCode::Char('w'));
         let lmb = center(crate::core::events::KeyCode::MouseLeft);
         let rmb = center(crate::core::events::KeyCode::MouseRight);
-        let s_key = center(crate::core::events::KeyCode::Char('s'));
 
-        // ③ 判据一：W / 左键 / 右键的中心 y 落在同一条水平线上（容差 1px = 取整噪声）。
-        for (name, y) in [("左键", lmb.1), ("右键", rmb.1)] {
-            assert!(
-                (y - w_key.1).abs() <= 1.5,
-                "{name} 应与 W 同一行：{name} y={y:.1} vs W y={wy:.1}",
-                wy = w_key.1
-            );
-        }
+        // ③ 判据一：左键 / 右键的中心 y 落在同一条水平线上（彼此平行，容差 1px 取整噪声）。
         assert!(
             (lmb.1 - rmb.1).abs() <= 1.5,
             "左键与右键必须平行：{} vs {}",
@@ -1634,20 +1644,6 @@ mod tests {
             "左键应在右键左侧：左键 x={:.1} vs 右键 x={:.1}",
             lmb.0,
             rmb.0
-        );
-        // ⑤ 判据三：鼠标区在键盘区**右侧**（不是竖着排在下面）—— 旧版正是错在把左键
-        //   沉到了第二行，这里用"A/S/D 那一行"当对照。
-        assert!(
-            lmb.0 > w_key.0,
-            "鼠标区应在键盘区右侧：左键 x={:.1} vs W x={:.1}",
-            lmb.0,
-            w_key.0
-        );
-        assert!(
-            s_key.1 > w_key.1 + 1.0,
-            "S 应在 W 下面（第二行）：S y={:.1} vs W y={:.1}",
-            s_key.1,
-            w_key.1
         );
     }
 }
@@ -1674,7 +1670,7 @@ mod tests {
 mod dpi_offset_tests {
     use super::*;
     use crate::core::geometry::Point;
-    use crate::runtime::testkit::RecordingCanvas;
+    use crate::runtime::tests_kit::RecordingCanvas;
 
     /// 模拟 `run_overlay` 的坐标链，返回特效**相对光标的物理偏移**（x, y 各一）。
     ///

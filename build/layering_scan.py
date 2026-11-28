@@ -6,15 +6,26 @@
 
 分层（低 → 高）：core → platform → scripting → modules → update → app → ui → runtime
 规则：
-  1. 高层可知道低层，低层**不得**知道高层（`use crate::<目标>` 的目标层 > 本层 → 违规）。
+  1. 高层可知道低层，低层**不得**知道高层（目标层 > 本层 → 违规）。
   2. `core` 与 `modules` **禁用** `windui` / `windows` crate（可测性的根基）。
 退出码：0 = 「违规 0 处」；1 = 有违规。
 
-本脚本只做静态字符串扫描，不引第三方正则库；判断的是 `use crate::` 直引。
+本脚本只做静态字符串扫描，不引第三方正则库。规则 1 查**两种形态**：
+  - `use crate::<X>` 直引（行首判定）；
+  - **内联全限定路径** `crate::<X>::item`（2026-11-28 接入——core/image.rs 曾用签名引用
+    `platform::display::ScreenRect`、platform/input/mouse.rs 曾读 `runtime::PEN_ACTIVE`，
+    都靠内联路径逃过了行首判定；外部审计两度点名）。
+    测试区豁免（`#[cfg(test)]` 门控的 mod / impl / fn，及整文件 tests_*.rs）：
+    跨层对拍钉契约是测试的正当用法（core/config 用 runtime::snap::PIN_RING_CAP 对拍）。
 """
 import json
 import pathlib
+import re
 import sys
+
+# GBK 控制台打印「✗」会 UnicodeEncodeError（同 hygiene_scan / deploy.py 先例）。
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 # 层名 → 层序（数字越大越高层）。与《目录结构说明.md》第三节一一对应。
 LAYER_ORDER = {
@@ -36,6 +47,18 @@ SRC = ROOT_DIR / "src"
 # core 与 modules 禁用的外部 crate（裸调用，可测试性红线）。
 BARRED_CRATES = {"windui", "windows"}
 BARRED_LAYERS = {0, 3}  # core=0, modules=3
+
+# 内联全限定路径：`crate::<顶层模块>::`。只认路径段边界（后面跟 `::` 或 ` ` 或行尾），
+# 避免把 `crate::core_extra` 这类更长标识符误切出 core。
+FQ_PATH = re.compile(
+    r"crate::(core|platform|scripting|modules|update|app|ui|runtime)(?:::|\b)"
+)
+
+# `#[cfg(test)]` 判定（与 hygiene_scan 同款语义：mod 块到文件尾，impl/fn 花括号跟踪）。
+CFG_TEST_ATTR = re.compile(r"^\s*#\[cfg\(test\)\]")
+CFG_TEST_ITEM = re.compile(
+    r"^\s*(pub(\([^)]*\))?\s+)?(?:mod|impl|fn|struct|enum|trait|static|const)\b"
+)
 
 
 def file_layer(rel: str):
@@ -78,6 +101,14 @@ def scan_uses(body: str):
     return out
 
 
+def strip_line_comments(body: str) -> str:
+    """去掉 `//` 行注释（含 `//!` / `///`），用于"全限定路径"判定。
+
+    只做行注释：本仓库没有把 `windui::` 写进块注释的用法，真出现时宁可误报也不要漏报。
+    """
+    return "\n".join(line.split("//", 1)[0] for line in body.splitlines())
+
+
 def main():
     violations = []
     for p in iter_rs():
@@ -86,6 +117,7 @@ def main():
         if fl is None:
             continue  # src 根下的单文件（如 lib.rs 分支）不判
         body = p.read_text(encoding="utf-8", errors="replace")
+        lines = body.splitlines()
         for target in scan_uses(body):
             t_idx = LAYER_ORDER.get(target)
             if t_idx is None:
@@ -95,10 +127,53 @@ def main():
                     f"{rel}: `use crate::{target}` —— 低层({list(LAYER_ORDER)[fl]})"
                     f"不得引用高层({target})"
                 )
-        # core 与 modules 禁引外部 crate
+        # ── 规则 1 之形二：内联全限定路径（测试区豁免，剥行注释防文档性提及） ──
+        is_test_file = p.name == "tests.rs" or p.name.startswith("tests_")
+        if not is_test_file:
+            in_test = False
+            test_depth = None
+            pending_cfg = False
+            for i, line in enumerate(lines, 1):
+                code = line.split("//", 1)[0]  # 剥行注释：文档里提到路径不算
+                if in_test:
+                    if test_depth is not None:
+                        test_depth += code.count("{") - code.count("}")
+                        if test_depth <= 0:
+                            in_test = False
+                    continue
+                if pending_cfg:
+                    pending_cfg = False
+                    if not code.strip():
+                        pending_cfg = True
+                        continue
+                    if CFG_TEST_ITEM.match(code):
+                        in_test = True
+                        if re.match(r"^\s*(pub(\([^)]*\))?\s+)?mod\b", code):
+                            test_depth = None  # mod 块：到文件尾
+                        else:
+                            test_depth = code.count("{") - code.count("}")
+                            if test_depth <= 0:
+                                in_test = False
+                        continue
+                if CFG_TEST_ATTR.match(line):
+                    pending_cfg = True
+                    continue
+                for m in FQ_PATH.finditer(code):
+                    tgt = m.group(1)
+                    if LAYER_ORDER[tgt] > fl:
+                        violations.append(
+                            f"{rel}:{i}: 内联 `crate::{tgt}::` —— 低层"
+                            f"({list(LAYER_ORDER)[fl]})不得引用高层({tgt})"
+                        )
+
+        # core 与 modules 禁引外部 crate（**含全限定路径**：`let t = windui::render::…`）
+        # ★ 旧版只认 `use windui::`，于是 `src/modules/virtual_keyboard/tests.rs`
+        #   里那条 像素测试用全限定路径绕过了门禁多年（审计发现）。
+        #   这里先剥行注释再判：注释里提到 crate 名不该算违规。
         if fl in BARRED_LAYERS:
+            code = strip_line_comments(body)
             for word in BARRED_CRATES:
-                if f"use {word}::" in body or f"use {word};" in body:
+                if f"{word}::" in code or f"use {word};" in code:
                     violations.append(
                         f"{rel}: {list(LAYER_ORDER)[fl]} 层禁引外部 crate `{word}`"
                     )

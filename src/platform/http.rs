@@ -81,7 +81,7 @@ pub fn post_json(url: &str, headers: &[(String, String)], body: &str) -> (i64, S
 /// 流式下载到文件：先写 `<dest>.partial`，成功后再**原子改名**；任何中途失败都删掉半成品。
 /// 返回落盘字节数。
 ///
-/// 这一份是**全仓唯一的流式下载实现**（m32 从 `update/downloader` 搬来并参数化）：
+/// 这一份是**全仓唯一的流式下载实现**（从 `update/downloader` 搬来并参数化）：
 /// 更新包与脚本的 `ext:download` 都走它——分块读写（不把整包堆进内存）、
 /// `Content-Length` 校验、大小上限、失败清理，这些纪律只写一遍。
 ///
@@ -181,7 +181,7 @@ const CHUNK: usize = 64 * 1024;
 
 /// 脚本下载的默认上限（`ext:download`）：512 MiB。
 ///
-/// 面板自动更新用的是 `update::checker::MAX_BODY`（64 MB，更新包典型 1–2MB）；
+/// 面板自动更新用的是 `update::checker::MAX_BODY`（64 MB，更新包实测 27MB 量级）；
 /// 脚本要下的是"zip 素材包"这类东西，给一个更大的、但**仍然有头**的数——
 /// 没头的下载在一个常驻小工具里是失控。
 pub const SCRIPT_DOWNLOAD_MAX: u64 = 512 * 1024 * 1024;

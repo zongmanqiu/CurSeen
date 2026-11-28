@@ -25,7 +25,7 @@
 //! `MFT_OUTPUT_STREAM_PROVIDES_SAMPLES`（0x100），输出样本必须让 MFT 自己分配**
 //! （`MFT_OUTPUT_DATA_BUFFER::pSample = None`）。它偏偏**不报错**，只是下一帧
 //! `ProcessOutput` 返 `E_INVALIDARG` —— 第一次往主通路里塞这条线时，
-//! `recorder.rs` 一边设了 mgr 一边继续自己 `sample_from_texture(&nv12)`，于是每帧都失败、
+//! `recorder/util.rs` 一边设了 mgr 一边继续自己 `sample_from_texture(&nv12)`（拆分前是 `recorder.rs`），于是每帧都失败、
 //! 产物 0 字节。`SET_D3D_MANAGER` 放在类型前/后都行。
 //!
 //! 跑法：`cargo test --release --test mft_probe -- --ignored --nocapture`
@@ -193,7 +193,7 @@ unsafe fn run_case(c: &Case) -> String {
     // ★ bind 两个都要带：`D3D11_RESOURCE_MISC_GDI_COMPATIBLE` 要求纹理同时是
     //   `RENDER_TARGET`（GDI 通过它拿到 DC 去画），只给 `SHADER_RESOURCE` 时
     //   `CreateTexture2D` 直接返回 `E_INVALIDARG`（0x80070057）—— 实测本探针第一版
-    //   就崩在这儿，和 `recorder.rs` 里 `acq` 的 bind 组合一致才是对的。
+    //   就崩在这儿，和 `recorder/util.rs` 里 `acq` 的 bind 组合一致才是对的。
     let in_bind = (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32;
     let in_tex = if c.clean_input {
         make_tex(&dev, DXGI_FORMAT_B8G8R8A8_UNORM, in_bind, 0)

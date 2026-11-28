@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "style",
+  "id": "kb_double",
+  "name": "双色-深蓝",
+  "tokens": {
+    "unit": 32,
+    "scale": 1.0,
+    "fill": "#282A36FF",
+    "text": "#F8F8F2FF",
+    "border": "#00000000",
+    "side": "#44475AFF",
+    "radius": 5.0,
+    "gap": 0.0,
+    "font_size": 13.0,
+    "depth": 5.0
+  },
+  "overall": [
+    "unit",
+    "scale",
+    "depth",
+    "radius",
+    "gap",
+    "font_size",
+    "fill",
+    "text",
+    "border",
+    "press_fill",
+    "press_text"
+  ],
+  "roles": {
+    "key": {
+      "idle": {
+        "fill": "#282A36FF",
+        "text": "#F8F8F2FF",
+        "border": "#00000000",
+        "side": "#44475AFF",
+        "depth": 5
+      },
+      "pressed": {
+        "fill": "#44475AFF"
+      }
+    },
+    "key.function": {
+      "idle": {
+        "fill": "#21222CFF",
+        "text": "#F8F8F2FF",
+        "border": "#00000000",
+        "side": "#6272A4FF",
+        "depth": 5
+      },
+      "pressed": {
+        "fill": "#6272A4FF"
+      }
+    },
+    "mouse": {
+      "idle": {
+        "fill": "#282A36FF",
+        "text": "#F8F8F2FF",
+        "border": "#00000000"
+      },
+      "pressed": {
+        "fill": "#44475AFF"
+      }
+    }
+  },
+  "states": {}
+}

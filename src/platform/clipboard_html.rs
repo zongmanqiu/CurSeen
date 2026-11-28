@@ -28,7 +28,7 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GHND};
 
-/// 与 `clipboard.rs` / `clipboard_history.rs` 同款本地钉住（CF_UNICODETEXT=13，
+/// 与 `clipboard.rs` / `clipboard_history/` 同款本地钉住（CF_UNICODETEXT=13，
 /// 为一个常量开一整个 `Win32_System_Ole` feature 不值）。
 const CF_UNICODETEXT: u32 = 13;
 
@@ -46,6 +46,7 @@ pub fn html_format() -> u32 {
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
+        // SAFETY: `wide` 是本作用域内的 Vec，nul 结尾，指针在其生命周期内有效。
         unsafe { RegisterClipboardFormatW(PCWSTR(wide.as_ptr())) }
     })
 }
@@ -62,6 +63,7 @@ impl Drop for Unlocker {
 
 /// "HTML Format" 现在可用吗（不打开剪贴板的廉价探测，捕获过滤用）。
 pub fn available() -> bool {
+    // SAFETY: 无指针参数，纯格式号查询，不涉及内存越界。
     unsafe { IsClipboardFormatAvailable(html_format()).is_ok() }
 }
 
@@ -85,6 +87,9 @@ pub fn read() -> Option<Vec<u8>> {
         if size == 0 {
             return None;
         }
+        // SAFETY: `ptr` 由 GlobalLock(hg) 成功返回（null 已挡），`size` 是 GlobalSize(hg)
+        // 的字节数，整块在 _guard_mem(Unlocker) 析构前保持锁定可读；此处只读、不写，
+        // 与任何写入不重叠。
         let raw = std::slice::from_raw_parts(ptr.cast::<u8>(), size);
         // ★ 全局块按分配粒度向上取整，尾部可能有一串 0 填充 —— 它不属于内容，
         //   存下来粘贴回也无害，但会让"同内容再复制"的哈希对不上。截到双 NUL 后。

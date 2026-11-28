@@ -93,16 +93,16 @@ end
 可用参数类型：`int`（整数滑块）、`float`（小数滑块）、`bool`（开关）、`color`（颜色选择器）、
 `choice`（下拉）。
 
-### 颜色的透明度：`alpha = true`
+### 颜色的透明度：默认开启
 
-颜色参数默认**不带透明度**（恒 6 位 `#RRGGBB`）——这类脚本要么另有一条「不透明度」
-参数，要么本来就不该半透明。要让取色器长出透明度条，在 schema 里显式声明：
+颜色参数默认**带透明度**（8 位 `#RRGGBBAA`）。要让某个颜色恒为 6 位，在 schema 里写
+`alpha = false`：
 
 ```lua
-{ key = "color", label = "颜色", type = "color", alpha = true, default = "#00E5CC" },
+{ key = "color", label = "颜色", type = "color", alpha = false, default = "#00E5CC" },
 ```
 
-- 声明后落盘是 8 位 `#RRGGBBAA`（**alpha 在末尾**，与 `Argb::parse_hex` 同口径），
+- 默认落盘是 8 位 `#RRGGBBAA`（**alpha 在末尾**，与 `Argb::parse_hex` 同口径）；`alpha = false` 时是 6 位，
   `local r, g, b, a = hex_to_rgb(params.color)` 拿到 alpha（0–255）。
   （别写成 `#AARRGGBB`，否则 `default = "#FF000040"` 会被读成不透明深蓝。）
 - ★ **两种透明度不许并存**：脚本要么用颜色里的 alpha，要么用独立的「不透明度」参数。

@@ -10,7 +10,7 @@
 //! # ★★ `--test-threads=1` 不是可选项
 //!
 //! DXGI Desktop Duplication **同一时刻只容得下一份**（实测见
-//! `platform::recorder::DuplHolder` 的文档注释）：手上有旧的再建新的必然得
+//! `platform/recorder/capture.rs` 的 duplicate 重建序）：手上有旧的再建新的必然得
 //! `0x80070057`，而且它**不会把先前的挤掉**。cargo 默认并行跑测试，于是三个录制用例
 //! 互相抢同一份复制对象：实测 GIF 那个赢了、两个 MP4 用例双双挂在
 //! `建立桌面复制被拒：同一时刻只容一份桌面复制` —— 看着像"录屏坏了"，
@@ -40,7 +40,7 @@ use std::time::Duration;
 use curseen_ui::platform::recorder::{self, RecOptions};
 use curseen_ui::platform::screenshot;
 
-// 失效重建那条真机探针要直接握 DXGI 接口（`recorder` 没把 `DuplHolder` 的内部暴露出来，
+// 失效重建那条真机探针要直接握 DXGI 接口（`recorder` 没把自己握的 DXGI 接口暴露出来，
 // 而这里要验的正是"驱动认不认这个顺序"，不是 Rust 侧的记账）。
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D11::*;
@@ -208,7 +208,7 @@ fn record_writes_a_real_gif() {
 
 /// ★★★ 真机验证「失效重建」这条路的顺序约束。
 ///
-/// `DuplHolder::replace` 的门禁是纯逻辑（假对象记账），它钉得住"先放后建"，但证明不了
+/// "先放后建"重建序的门禁是纯逻辑（假对象记账），它钉得住顺序，但证明不了
 /// **真驱动也这么判**。这条用例直接对 DXGI 走一遍失效重建会走的那个序列：
 ///
 /// ```text
@@ -229,7 +229,7 @@ fn rebuilding_a_duplication_needs_the_old_one_gone_first() {
         D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
     };
 
-    /// "同一时刻只容一份"的两种实际返回值（与 `recorder.rs` 里的判据同源）。
+    /// "同一时刻只容一份"的两种实际返回值（与 `recorder/capture.rs` 里的判据同源）。
     const FATAL: [windows::core::HRESULT; 2] = [
         windows::core::HRESULT(0x887A_0007u32 as i32),
         windows::core::HRESULT(0x8007_0057u32 as i32),
@@ -286,12 +286,12 @@ fn rebuilding_a_duplication_needs_the_old_one_gone_first() {
 
         // ── 3. 放掉第一份后再建：必须成功（这就是 `replace` 走的顺序）──
         // 持有一帧不放再丢弃是驱动记账的一部分，所以连 `ReleaseFrame` 一起走掉 ——
-        // 与 `DuplHolder::replace` 里做的事逐字对应。
+        // 与 `recorder/capture.rs` 重建序里做的事逐字对应。
         let _ = first.ReleaseFrame();
         drop(first);
         let third = output
             .DuplicateOutput(&device)
-            .expect("先释放旧的之后必须能重建 —— 这正是 DuplHolder::replace 依赖的前提");
+            .expect("先释放旧的之后必须能重建 —— 这正是重建序依赖的前提");
         let desc = third.GetDesc();
         println!("重建成功: {}x{}", desc.ModeDesc.Width, desc.ModeDesc.Height);
         assert!(
@@ -322,7 +322,7 @@ unsafe fn pick_first_output(adapter: &IDXGIAdapter) -> Option<IDXGIOutput1> {
 /// `mdat`、**没有 `moov`**，任何播放器都打不开；而界面照样弹"录制完成"。
 ///
 /// 真现场靠硬件抽风，没法按需复现，所以用 `CURSEEN_REC_FAULT_AFTER=N` 在第 N 帧后
-/// 注入一次错误（见 `recorder.rs` 里那段注释）。这条测试同时钉两件事：
+/// 注入一次错误（见 `recorder/capture.rs` 里那段注释）。这条测试同时钉两件事：
 ///   1. 产物仍有 `moov` + H264 轨（= `SinkFinisher` 生效，短片能播）；
 ///   2. 结论**不能**是 `is_clean()` —— 否则界面又把"中断"说成"完成"。
 #[test]
@@ -683,7 +683,7 @@ fn release_frame_from_another_thread_wakes_a_blocked_acquire() {
     use windows::Win32::Graphics::Dxgi::*;
 
     // DXGI 对象是 free-threaded，跨线程调用本身合法；windows-rs 的包装不 Send，
-    // 这里手工标注（与 `recorder.rs` 里 `SendSink` 同一套路）。
+    // 这里手工标注（与旧 `recorder.rs` 时代的 Send 包装同一套路，该包装已随单文件方案退役）。
     struct SendDup(IDXGIOutputDuplication);
     unsafe impl Send for SendDup {}
     unsafe impl Sync for SendDup {}
@@ -749,7 +749,7 @@ fn release_frame_from_another_thread_wakes_a_blocked_acquire() {
 ///
 /// 这条用例定的是"卡死 / `ACCESS_LOST` 之后还有没有别的自愈路子"，结论是**没有**：
 /// 换一台全新的 D3D 设备照样 `0x80070057`。所以唯一的路就是"先释放、再新建"
-/// （`recorder.rs` 里 `DuplHolder::replace` 做的事），别再设想"卡死了换设备重连"。
+/// （`recorder/capture.rs` 重建序做的事），别再设想"卡死了换设备重连"。
 ///
 /// 与 `rebuilding_a_duplication_needs_the_old_one_gone_first` 的分工：那条只钉
 /// "同设备上先放后建能成"，本条钉的是**换设备也不成**（防止有人把自愈方案改成换设备）。
@@ -766,7 +766,7 @@ fn a_second_duplication_needs_the_old_one_released() {
     use windows::Win32::Graphics::Direct3D11::*;
     use windows::Win32::Graphics::Dxgi::*;
 
-    /// 建一台独立的 D3D11 设备（与 `recorder.rs` 里录制用的同款参数）。
+    /// 建一台独立的 D3D11 设备（与 `recorder/capture.rs` 里录制用的同款参数）。
     unsafe fn fresh_device() -> (ID3D11Device, Option<ID3D11DeviceContext>) {
         let levels = [
             D3D_FEATURE_LEVEL_11_1,
@@ -830,14 +830,14 @@ fn a_second_duplication_needs_the_old_one_released() {
         );
         // ★★★ 本条用例存在的理由：换设备**救不了**。限制是"同一时刻全进程只容一份
         //   桌面复制"，不是"每台设备一份"。所以"卡死了换台设备重连采集"这条路不存在，
-        //   唯一的自愈是先释放旧的（见步骤 4 与 `DuplHolder::replace`）。
+        //   唯一的自愈是先释放旧的（见步骤 4 与 `recorder/capture.rs` 的重建序）。
         assert!(
             dup_new.is_err(),
             "换设备竟然建成了 —— 那'换设备自愈'是条路，值得改走它（并重审本用例的结论）"
         );
 
         // ★ 决定性实验：把第一个复制对象**释放掉**之后，同一台设备上还能不能建？
-        //   能建 ⇒ `recorder.rs` 里 `DXGI_ERROR_ACCESS_LOST` 的重建顺序（先建新的、成功后
+        //   能建 ⇒ `recorder/capture.rs` 里 `DXGI_ERROR_ACCESS_LOST` 的重建顺序（先建新的、成功后
         //         替换旧的）就是**确凿的 bug**：旧对象还活着时 `DuplicateOutput` 必然
         //         0x80070057，于是"桌面切换 / 模式变化"这种天天发生的事件 = 录制直接报错终止。
         //   不能建 ⇒ 对象被内核长期持有，释放无用，卡死后只能等或换输出。

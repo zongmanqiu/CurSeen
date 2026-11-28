@@ -133,7 +133,7 @@
 | `unzip` | 方法 | `ext:unzip(zip_path: string, dest_dir: string) -> int \| nil, err` | 把 ZIP 解到 `dest_dir`（不存在就建），返回**文件**数（目录不算）。只认 stored / deflate；**路径逃逸一律拒**（`..`、绝对路径、盘符、符号链接），CRC 不符 / 加密条目 / 超限（单条目 256 MB、整包 2 GiB）也拒，且不留半成品。暂不支持 ZIP64。 |
 | `input` | 方法 | `ext:input(title: string, default?: string) -> string \| nil` | 开同一扇宿主文本窗的**输入**档（多行，Enter 换行；进窗即全选，提交只走「确定」按钮）。确定 = 返回输入文本；取消 / `Esc` / 关窗 = 返回 `nil`。★ 只有 `run` 模型（`image` / `keysound`，跑在工作线程）能等到回答：`draw` 模型逐帧跑在 UI 线程，在那里阻塞会自锁，所以那种调用只开窗、立即返回 `nil`。 |
 | `chat_window` | 方法 | `ext:chat_window(url: string, model: string, key: string, sys: string)` | 原生 **AI 对话窗**：顶部多轮对话区、中部「清除 / 发送」、底部输入框；`Ctrl+Enter` 发送、`Esc` 关窗，等待回复时标题栏读秒。HTTP 在该窗自己的线程里跑，界面全程不卡。会话保存在 `<程序目录>/data/ai_chat/history.json`，**关窗/重启后自动恢复**，点「清除」才清空（只存 user/assistant 消息，不存 API Key）。★ 阻塞到关窗，只适合从 `run` 模型（工作线程）调用（官方「AI 写脚本」包就是这么用的）；`url` / `model` / `key` / `sys` 原样交给窗口，宿主不校验也不保存。 |
-| `proc` | 方法 | `ext:proc(opts: table) -> table \| nil, err` | **外置工具通道**（m10）：起一个进程、等它跑完、把输出交回脚本。`opts = { exe, args?, cwd?, timeout_ms?, ansi? }`，返回 `{ code, stdout, stderr, timed_out, truncated, elapsed_ms }`（`code` 在被超时杀掉时是 `nil`；`elapsed_ms` 是**整次调用**的墙钟，含起进程与加载 dll——那才是用户感到的延迟）。★ `exe` 只准写**脚本自己目录（含子目录）里的相对路径 + `.exe`**：绝对路径、`..`、`.dll` / `.bat` 一律拒绝并给中文原因。`args` 是**数组**，逐个交给子进程，不拼命令行（路径里有空格与引号都不用脚本操心）。`ansi = true` 按系统码页（中文系统 = GBK）解输出，默认按 UTF-8——猜错的表现就是"锟斤拷 / 鏂囧瓧"，所以这条只能由认识那个工具的脚本来声明。`timeout_ms` 默认 30 s、上限 120 s（超时宿主一定杀掉并收尸）。工作目录默认 = exe 所在目录（工具按相对路径找自己的模型 / dll）。阻塞在脚本自己的线程上，UI 零等待。★ 只能在 `run` 模型里调（`draw` 在 UI 线程上调用会被拒绝，理由同 `ext:http`）。 |
+| `proc` | 方法 | `ext:proc(opts: table) -> table \| nil, err` | **外置工具通道**：起一个进程、等它跑完、把输出交回脚本。`opts = { exe, args?, cwd?, timeout_ms?, ansi? }`，返回 `{ code, stdout, stderr, timed_out, truncated, elapsed_ms }`（`code` 在被超时杀掉时是 `nil`；`elapsed_ms` 是**整次调用**的墙钟，含起进程与加载 dll——那才是用户感到的延迟）。★ `exe` 只准写**脚本自己目录（含子目录）里的相对路径 + `.exe`**：绝对路径、`..`、`.dll` / `.bat` 一律拒绝并给中文原因。`args` 是**数组**，逐个交给子进程，不拼命令行（路径里有空格与引号都不用脚本操心）。`ansi = true` 按系统码页（中文系统 = GBK）解输出，默认按 UTF-8——猜错的表现就是"锟斤拷 / 鏂囧瓧"，所以这条只能由认识那个工具的脚本来声明。`timeout_ms` 默认 30 s、上限 120 s（超时宿主一定杀掉并收尸）。工作目录默认 = exe 所在目录（工具按相对路径找自己的模型 / dll）。阻塞在脚本自己的线程上，UI 零等待。★ 只能在 `run` 模型里调（`draw` 在 UI 线程上调用会被拒绝，理由同 `ext:http`）。 |
 | `script_dir` | 方法 | `ext:script_dir() -> string` | 脚本自己所在目录的**绝对**路径。要给外置工具拼绝对路径时用它（多数工具只认绝对路径）。 |
 | `tmpdir` | 方法 | `ext:tmpdir() -> string` | 宿主专属的临时目录（绝对路径，取用时已建好）。`ext:proc` 路线的标准用法：`img:save(ext:tmpdir() .. "\\in.png")` → 把绝对路径交给工具。 |
 | `data_dir` | 方法 | `ext:data_dir() -> string` | 本脚本自己的**持久数据目录**：`<程序目录>/data/lua/<脚本 id>/`（绝对路径，按需创建）。缓存/历史/上次选择放这里；不在 `assets/` 下，写它不会触发目录监听，也不会被 `temp/` 清理。**用户可见设置仍写 `config.json` 的 `lua_ext.params[id]`，不要拿这里代替设置。** |
@@ -141,9 +141,9 @@
 | `save_file` | 方法 | `ext:save_file(name?: string, ext?: string, start_dir?: string) -> string \| nil` | 原生「另存为」。`ext` 会被收成**前导一段**字母数字（转小写、≤8 字，畸形或缺省 = `txt`），所以 `"p.n"` 是 `p` 而不是 `pn`。返回的路径可能指向已存在的文件——覆盖确认由系统在对话框里问，脚本不必再自查存在性。取消 = `nil`。 |
 | `open_temp` | 方法 | `ext:open_temp(bytes: string, ext: string) -> string \| nil, err` | 把字节写成 `ext:tmpdir()` 里的临时文件，并用**系统默认程序**打开；成功返回路径。`ext` 只允许光栅图片（`png/jpg/jpeg/gif/bmp/webp/tif/tiff/ico`），其余一律拒——二维码内容不可信，不能借 `.exe`/`.lnk`/`.url` 变成一次执行。写盘回读长度；打开失败时文件仍在，原因里带路径。 |
 | `open_url` | 方法 | `ext:open_url(url: string) -> true \| nil, err` | 用系统默认浏览器打开网址。**只允许 `http` / `https`**；`file:`、`javascript:`、自定义协议与含空白/控制字符的串一律拒。由调用方决定是否把它做成开关（默认不要自动打开）。 |
-| `read_file` | 方法 | `ext:read_file(path: string) -> string \| nil, err` | 读**任意路径**的字节（m14「回程」）。与 `ctx.fs:read` 的分工就在"任意路径"上：那个限脚本目录（防手滑的纪律），这个不限——外部工具的产物落在哪儿都取回来。返回 Lua 二进制安全字符串，**字节原样、不猜编码**。超过 64 MiB 一律**拒**而不是截断（被剪掉的字节当图片/JSON 用，症状是"这文件坏了"）。取消/失败分得清：文件不存在、是目录、超限 ⇒ `nil, 原因`。 |
+| `read_file` | 方法 | `ext:read_file(path: string) -> string \| nil, err` | 读**任意路径**的字节（「回程」）。与 `ctx.fs:read` 的分工就在"任意路径"上：那个限脚本目录（防手滑的纪律），这个不限——外部工具的产物落在哪儿都取回来。返回 Lua 二进制安全字符串，**字节原样、不猜编码**。超过 64 MiB 一律**拒**而不是截断（被剪掉的字节当图片/JSON 用，症状是"这文件坏了"）。取消/失败分得清：文件不存在、是目录、超限 ⇒ `nil, 原因`。 |
 | `write_file` | 方法 | `ext:write_file(path: string, data: string) -> true \| nil, err` | 写文件（任意路径，父目录自动建）。★ 写完**回读核长度**：`fs::write` 报 Ok 不等于盘上就是这些字节（占位云盘、同步杀软是这条路上唯一会骗人的一环），对不上就报原因——同 `ext:clip_set` 一条纪律，不报"写好了"。 |
-| `load_image` | 方法 | `ext:load_image(path: string) -> ExtImage \| nil, err` | 把文件读成图片对象。有了它，"外部工具改了张图"才真接得回脚本：`ext:proc` → `ext:load_image` → 像素 / `png_base64` / 再喂下一个工具。★ **按原尺寸解**（m21）：走 WIC，格式支持面以**这台机器上 WIC 装了哪些解码器**为准（PNG / JPEG / BMP / GIF / TIFF 通常都有，WebP 要看系统；"本机能不能解"以实测为准，别假设"常见格式都行"）。三条拒绝面各给一句人话：文件不存在 / 0 字节 · 超过 128 MB（与剪贴板缩略图同一个上限）· 整张超过 64 百万像素（BGRA 是 4 字节/像素，再大就该先缩）。格式不认识 / 缺解码器 / 文件坏掉，WIC 只报同一个失败，所以原因里如实写"三种之一"。读回来的 **α 原样保留**（不是截图那条"α 一律刷成 255"的语义，见 `core::backdrop::shot_to_bitmap_alpha`）。 |
+| `load_image` | 方法 | `ext:load_image(path: string) -> ExtImage \| nil, err` | 把文件读成图片对象。有了它，"外部工具改了张图"才真接得回脚本：`ext:proc` → `ext:load_image` → 像素 / `png_base64` / 再喂下一个工具。★ **按原尺寸解**：走 WIC，格式支持面以**这台机器上 WIC 装了哪些解码器**为准（PNG / JPEG / BMP / GIF / TIFF 通常都有，WebP 要看系统；"本机能不能解"以实测为准，别假设"常见格式都行"）。三条拒绝面各给一句人话：文件不存在 / 0 字节 · 超过 128 MB（与剪贴板缩略图同一个上限）· 整张超过 64 百万像素（BGRA 是 4 字节/像素，再大就该先缩）。格式不认识 / 缺解码器 / 文件坏掉，WIC 只报同一个失败，所以原因里如实写"三种之一"。读回来的 **α 原样保留**（不是截图那条"α 一律刷成 255"的语义，见 `core::backdrop::shot_to_bitmap_alpha`）。 |
 | `set_image` | 方法 | `ext:set_image(源) -> true \| nil, err` | 把**眼前这张贴图**换成另一张图（源 = `ExtImage`，或一个图片文件路径——与 `ext:load_image` 同一条读图路）。★ 语义与右键「旋转 / 镜像」**同一条缝**，因此行为一致：只换**视图**——不写盘，也不改「恢复原图」与贴图环用的那份**出厂原图**；新图宽高不同会带着窗口一起重算（图 × 当前缩放 + 2px 描边，左上角不动）。改坏了有退路：像素一旦与出厂那份不同，贴图右键就出现**「恢复原图」**，换回的正是钉进来那一刻那张。脚本侧不需要自己留原图。没有贴图上下文（脚本页里直接跑、热键触发时没选中窗）⇒ `nil, 原因`，**不猜是哪一张**。逐帧脚本里排到下一次派发才生效，第二返回值会这么说明。 |
 | `clip_get` | 方法 | `ext:clip_get() -> string \| nil` | 读剪贴板里的文本（识别结果去别处粘贴前可以先看一眼）。没有文本 = `nil`。 |
 | `clip_image` | 方法 | `ext:clip_image() -> ExtImage \| nil` | 剪贴板里的**位图**（CF_DIB，32/24bpp，自下而上/自上而下都认）。让"截图 → 分析"不必先钉成贴图：截图工具（Win+Shift+S / QQ 截图）放进剪贴板之后，直接 `ext:clip_image()` → 取色板 / 对比度体检 / `img:crop` → `img:save`。★ 没有图像 = `nil`（与 `clip_get` 没有文本同一条纪律；读失败也归到 `nil`——底层不区分，这里不假装分得清）。★ α 一律按**抓屏语义**刷成 255：DIB 的第四字节不可信，别指望它带透明（带透明的图请用 `ext:load_image`）。 |
@@ -159,7 +159,7 @@
 |---|---|---|---|
 | `w` / `h` | 只读字段 | `img.w -> int` / `img.h -> int` | 位图宽 / 高。 |
 | `png_base64` | 方法 | `img:png_base64() -> string` | 编码为 base64 PNG 文本（在线接口用）。 |
-| `save` | 方法 | `img:save(path: string, quality?: int)` | 按**扩展名**写文件（m25）：`.png` 无损（给它传 `quality` 会报错），`.jpg` / `.jpeg` 有损（`quality` 1–100，默认 90，**透明像素合成到白底**——JPEG 没有 α 通道）。别的扩展名一律拒绝并点名这两种；配合 `ext:save_file(名字, "jpg")` 先让用户选落点。父目录自动创建；失败**抛错**，原因里点名阶段。 |
+| `save` | 方法 | `img:save(path: string, quality?: int)` | 按**扩展名**写文件：`.png` 无损（给它传 `quality` 会报错），`.jpg` / `.jpeg` 有损（`quality` 1–100，默认 90，**透明像素合成到白底**——JPEG 没有 α 通道）。别的扩展名一律拒绝并点名这两种；配合 `ext:save_file(名字, "jpg")` 先让用户选落点。父目录自动创建；失败**抛错**，原因里点名阶段。 |
 | `pixel` | 方法 | `img:pixel(x, y) -> r, g, b, a` | 逐点取 RGBA（4 个 int）。越界（负 / 超宽高）返回**全 nil**，脚本自行判断。 |
 | `bytes` | 方法 | `img:bytes() -> string` | 原始 RGBA 缓冲（二进制安全字符串，长度 = w×h×4，行优先）。批量采样比逐点 `pixel` 快一个量级。 |
 | `crop` | 方法 | `img:crop(x, y, w, h) -> ExtImage \| nil, err` | 裁出子矩形（**像素坐标，相对本图左上角**）。★ 越界**不钳制**：一律 `nil, 原因` 并点名是哪个角出的界——悄悄裁一半的症状是"它有时候少一块"，比一句"我算错了"难查得多。 |
@@ -221,11 +221,11 @@
 | `effect_name` | string | 特效三目录扫描取显示名；缺失回退文件名 | 特效显示名；`name` 优先，二者互为别名。 |
 | `name` | string | 统一框架脚本取显示名，缺省文件名 | 显示名；复制到任何目录都先读它。 |
 | `description` | string | 统一框架 | 一句话说明（可选）。 |
-| `kind` | string | 包卡下拉 | `cursor` / `trail` / `click` / `hover` / `other`；官方目录以目录为准，包卡用它标类别。 |
+| `kind` | string | 包卡下拉 | `cursor` / `trail` / `click` / `hover` / `scroll` / `hold`；官方目录以目录为准，包卡用它标类别，未知值显示「其他」。 |
 | `category` | string | 脚本页卡片排序 | 可选分组：`mouse` / `picture` / `text` / `ai`。有值的卡片先按固定组顺序排；**没有声明的老脚本排在最后**、组内仍按原 id。只影响排序，不改显示名，也不改 id。 |
 | `role` | string | 注册表 | `image` / `effect` / `keysound` / `composite`；缺省推演见 §8。 |
 | `menu` | string | 统一框架 | 贴图右键「脚本」子菜单文本；`nil` 表示只出现在脚本页。 |
-| `requires` | string[] | 注册表读、菜单过滤用（`ExtSchema::available`） | 这个脚本要用的**外置文件**（相对脚本目录）。缺任何一个 ⇒ **不进**贴图右键「脚本」（m13）。路径解析与 `ctx.fs`、`ext:proc` 共用**同一条路径判据**：绝对路径 / `..` 一律算不满足，不顺着找。空 = 不依赖任何东西（没声明的老脚本永远可见）。 |
+| `requires` | string[] | 注册表读、菜单过滤用（`ExtSchema::available`） | 这个脚本要用的**外置文件**（相对脚本目录）。缺任何一个 ⇒ **不进**贴图右键「脚本」。路径解析与 `ctx.fs`、`ext:proc` 共用**同一条路径判据**：绝对路径 / `..` 一律算不满足，不顺着找。空 = 不依赖任何东西（没声明的老脚本永远可见）。 |
 | `hide_cursor` | bool | 引擎读取全局 | 脚本声明隐藏系统**箭头**时设 `true`（I 形/手形/缩放提示保留）；不存在 / 非布尔 → `false`。必须在 `load_script` 之后读取（顶层赋值在执行期写入 globals）。 |
 
 ---
@@ -235,7 +235,7 @@
 这些**不是** Rust 预定义函数，而是宿主在合适时机反向调用脚本里定义的全局函数。
 所有 `params` 参数都是 `schema()` 声明的参数表。★ **默认值合并不看脚本、看宿主**：
 只有脚本页 / 工具台触发的 `image` 角色 `run` 模型（`ext_runner::run_ext_sync` →
-`merged_params`，m17）会在交棒前把 `schema()` 的 `default` 补进 `params`，声明过的键
+`merged_params`）会在交棒前把 `schema()` 的 `default` 补进 `params`，声明过的键
 一定存在；**击键音效的 `run(ctx, params)`（`modules/key_sound.rs` → `scripting/runtime.rs`）
 与四个回调宿主（拖尾 / 悬浮标 / 点击效果 / 复合）吃的都是裸配置**，缺键时脚本侧必须写
 `params.x or 默认` 兜底。工具台 `--lua-check` / `--lua-trace` / MCP `params` 也只收显式值、
@@ -274,7 +274,7 @@
 | `type` | string | 参数类型（见下表）。未知 / 缺省 → `"float"`。 |
 | `min` / `max` | number | 滑块 / 数值范围（bool / choice / sound / folder / str / file / hotkey 忽略）。缺省 0 / 1。 |
 | `step` | number | 滑块步进（仅 UI）。缺省 0.01。 |
-| `default` | number / string / bool | 默认值；缺失时按类型给兜底。★ **只有 `image` 角色 `run` 模型会在交棒那一刻合并**（`ext_runner::merged_params`），其余宿主吃裸配置，见 §8。界面的初值与脚本拿到的默认值是**同一个来源**（`ParamDef::value_or_default`，由 `ui/model.rs` 那格对拍钉住）。存的值类型与声明不符 ⇒ 回退默认值并记一行日志。`int` 档交的是**整数**（Lua 里 `math.type` 为 `integer`），不是浮点。 |
+| `default` | number / string / bool | 默认值；缺失时按类型给兜底。★ **只有 `image` 角色 `run` 模型会在交棒那一刻合并**（`ext_runner::merged_params`），其余宿主吃裸配置，见 §8。界面的初值与脚本拿到的默认值是**同一个来源**（`ParamDef::value_or_default`，由 `src/ui/model/` 那格对拍钉住）。存的值类型与声明不符 ⇒ 回退默认值并记一行日志。`int` 档交的是**整数**（Lua 里 `math.type` 为 `integer`），不是浮点。 |
 | `choices` | table(array) | `choice` 类型的候选项字符串（也是存进配置、喂给脚本的稳定值，勿改）。 |
 | `labels` | table(array) | `choice` 各选项界面显示名（可选，与 `choices` 一一对应；长度不符则整份丢弃）。 |
 | `group` | string | 分组名（UI 分组标题，可选）。 |
@@ -303,7 +303,7 @@
 | `assets/lua/ClickFx/` | `effect` | `"clickfx"` | 绘图回调 | 见 §8；`on_press`/`on_click` / `on_mouse_up` / `step` / `draw`，出生时补发一次 `on_move` |
 | `assets/lua/scripts/`（含在线包 `<id>/` 目录） | 缺 `role` 且无 `menu` → **`composite`** | `"panel"` | 绘图回调 + `play_sound` | 见 §8；另转发 `on_mouse_up` / `on_wheel` |
 | 贴图动作脚本 | 有 `menu` 无 `role` → `image` | —（走 `run`） | `run(ctx, params)` | `run` |
-| `assets/lua/KeySound/` | `keysound` | —（走 `run`） | `run(ctx, params)` | `run` |
+| `assets/lua/KeySound/` | 必须显式写 `role = "keysound"`（该目录不参与缺省推演） | —（走 `run`） | `run(ctx, params)` | `run` |
 | 其它目录散件 | 无 `role` 且无 `menu` 又不在上述目录 → **告警并跳过** | — | — | — |
 
 ---
