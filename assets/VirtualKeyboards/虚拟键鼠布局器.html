@@ -153,7 +153,7 @@ textarea{font:14px var(--mono);width:100%;min-height:150px;border:1px solid var(
   <div class="panel">
     <h2>布局</h2>
     <div class="row"><label>名称</label><input type="text" id="docName" value="我的布局"></div>
-    <div class="row"><label>ID</label><input type="text" id="docId" value="my_layout"></div>
+    <div class="row"><label>ID</label><input type="text" id="docId" value="my_layout" title="文件名 + 配置键；显示名请用上面的「名称」。可用字母/数字/_/-，字母不限大小写，也支持中文"></div>
     <div class="row"><label>画布宽</label><input type="number" id="docW" value="18" step="0.5"></div>
     <div class="row"><label>画布高</label><input type="number" id="docH" value="9" step="0.5"></div>
     <h3>选中零件</h3>
@@ -1043,7 +1043,7 @@ function buildDoc(){
 function validateDoc(d){
   const errs=[],warns=[],keys=(d.rows||[]).flatMap(r=>r.keys||[]),seen=new Map();
   const known=new Set(Object.values(PARTS).map(p=>p.code).filter(c=>!!c));
-  if(!/^[a-z0-9_]+$/.test(d.id||''))errs.push('id 只允许小写字母/数字/下划线：'+d.id);
+  if(!/^[\p{L}\p{N}][\p{L}\p{N}_-]*$/u.test(d.id||''))errs.push('id 只能含字母/数字/下划线/短横线（字母不限大小写，可用中文），且不能以 _ 或 - 开头：'+d.id);
   keys.forEach((k,i)=>{
     if(!k.code||!String(k.code).trim()){errs.push('第 '+(i+1)+' 个键缺少 code');return;}
     seen.set(k.code,(seen.get(k.code)||0)+1);

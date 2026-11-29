@@ -154,6 +154,36 @@ python build/hygiene_scan.py      # 期望输出：「违规 0 处」
 `OUT_SCALE` 只保留首帧兜底与面板初值，不许进渲染路径。判据见
 `viewport_frame_is_filled_and_not_clipped`。
 
+### ★ `assets/` 资产热更新：监听只有一条，分发必须手动接
+
+**监听是通用的，分发不是。** 整个 `assets/` 只有一条递归监听
+（`dir_watch::watch_dir(asset_dir(""), "assets")`，见 `runtime/overlay/eventloop.rs`）：
+任何增删改只置一个全局脏标记，250ms 对账里由
+`Runtime::refresh_assets_if_changed()` 统一重扫。**不要**给某个子目录另起一条
+`watch_dir`——标记本来就是全局的，多一条监听只是多一个争用点。
+
+**新增一类"从磁盘扫出来"的资产（新目录、新脚本类型、新音效/图片），必须在
+`refresh_assets_if_changed` 里加对应的重载或清缓存调用。** 只加扫描、不加这一步，
+表现就是"文件改了、运行中的程序没反应，重启才生效"。
+
+现行覆盖（2026-11-29 核对）：
+
+| 资产 | 重载入口 |
+|---|---|
+| 虚拟键盘 布局 / 风格 / 皮肤图 / 地图图 | `vk.invalidate_asset_cache()`（catalog + 皮肤位图缓存） |
+| `lua/MouseTrail` | `trail.reload_assets()` → `effect.reload_script()` |
+| `lua/HoverDot`（`.lua` / `.png` / `.gif`） | 同上 → `hover.reload_scripts()` |
+| `lua/ClickFx`（含常驻实例） | 同上 → `click_fx` / `persistent_fx` |
+| `lua/scripts`（复合脚本包） | 同上 → `companions.ensure_fresh()` |
+| `lua/KeySound`、`Sounds/*.wav` | `PanelModel::reload_asset_lists()`（面板开着时） |
+| `KeyDisplay/keynames.ini` | 自身 mtime 检测（按键时重读），不走这条 |
+
+不参与的：`cache/`（运行时数据）、`docs/`（打开时读）、`icons/` 与 `images/`
+（`include_bytes!` 编译期嵌入，改文件必须重编译）。
+
+**自检**：改完一类资产，不重启程序，改磁盘上的文件，应当在一个对账周期
+（≈250ms）后看到效果；看不到，就是漏了上面那一步。
+
 ---
 
 ## 六、编码纪律

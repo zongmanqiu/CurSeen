@@ -26,7 +26,7 @@ pub fn migrate_skin_style_rename(settings: &mut VirtualKeyboardSettings) -> bool
     const OLD: &str = "ddnet";
     const NEW: &str = "skin-ddnet";
     /// 2026-11-25 二次口径：皮肤-ddnet 只随包 5 件 CC0/CC BY SVG——tee.png（游戏自带
-    /// 示例）与用户临时图 J_JuShiFu_XJ.png 退役；风格声明图改为 froghat.svg（见
+    /// 示例）与用户临时图 J_JuShiFu_XJ.png 退役；风格声明图改为 kitty_twintri.svg（见
     /// skin-ddnet.style.json），引用退役图的旧覆盖直接删除回落声明默认图。
     const RETIRED_IMAGES: [&str; 2] = ["tee.png", "J_JuShiFu_XJ.png"];
     let mut changed = false;
@@ -40,7 +40,7 @@ pub fn migrate_skin_style_rename(settings: &mut VirtualKeyboardSettings) -> bool
         }
         changed = true;
     }
-    // 退役皮肤图：**直接删除覆盖**（2026-11-25 面板对账判决：改指新默认 froghat.svg
+    // 退役皮肤图：**直接删除覆盖**（2026-11-25 面板对账判决：改指新默认 kitty_twintri.svg
     // 与风格声明同值，覆盖会被对账当"回到默认"删掉——不如迁移时就删，回落声明默认图；
     // 含 ddnet 旧键一步搬过来的情况；幂等：删过一次后旧图名不复存在，再次调用零改动）。
     if let Some(ov) = settings.style_overrides.get_mut(NEW) {

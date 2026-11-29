@@ -1,9 +1,9 @@
 {
-  "version": "2.3.2",
+  "version": "2.3.3",
   "published": "2026-11-29",
-  "notes": "### 变更\n\n- **布局器「方案」下拉只留按键类三套**（ANSI 104 / ANSI 60 / 游戏）：鼠标件用左侧零件库「＋ 整只鼠标」一键添加即可，三套成品鼠标布局不再占方案位；三套鼠标件的几何模板仍随工具内嵌，随包布局文件照旧（面板里可直接选，单元测试与探针也仍在用）。\n\n### 修复\n\n- **浏览器源「放大就糊 / 缩放大了缺一块」**：2.3.1 让帧尺寸跟着页面视口走，但内容的绘制倍率还写死在 2×——帧 1920 时键盘只画到「包围盒×2」（出厂 ansi_104 ≈ 1484px），右边一条全透明；把「缩放」拉大、或来源框变小，内容又超出帧被裁。现在倍率由**实际帧尺寸反解**（帧宽 ÷ 包围盒宽），画布与文字引擎同一份：来源框多大就铺多满，页面上恒为 1:1、不再二次缩放，1920 上限内每个像素都是真画出来的。上限仍由来源框（直播姬 1920×1920）与 4 M px 帧面积决定；要更大的键盘只能换 OBS / 独立窗口 + 窗口捕获。\n- **浏览器源里键帽的下/右框线被填色盖掉**：圆角 0 的描边是压在键帽中线上的 4 个矩形，帧倍率非整数（浏览器源 1.7×）时下边被像素吸附进框内，后画的填色又把它盖成一条暗线——放大后「最底部少一点点、看不到底部框线」。改为先填底、后压描边；1× 下两者本来就相邻，桌面观感不变（`vk_border_probe` 1× 90 条判据仍全过）。",
+  "notes": "### 变更\n\n- **布局器 id 放宽**：id 仍是文件名与配置键，但字母不再限小写、可用中文；只拦路径分隔符、空白与 `_`/`-` 开头。下拉显示的字仍是「名称」（`name`），可以用任意文案。两个文件同 id 仍判冲突、两份都不加载——限制的目的从来不是大小写，而是文件系统安全与唯一性。\n- **皮肤-ddnet 默认键帽图改为 `kitty_twintri.svg`**（原 `froghat.svg` 仍随包，可在「皮肤图」下拉选回）。\n\n### 修复\n\n- **首次启动桌面倒计时横幅默认开**：`GeneralSettings` 的 `derive(Default)` 给出 `false`，而 serde 读「缺该键的旧配置」用 `default_true` 给出 `true`——同一份出厂口径两副面孔。现在 `Config::default()`（无 config.json 的首次启动）与旧配置缺键都得到 `true`。",
   "urls": {
-    "gitee": "https://gitee.com/qiuzongman/curseen/releases/download/2.3.2/CurSeen_2.3.2.zip",
-    "github": "https://github.com/zongmanqiu/CurSeen/releases/download/2.3.2/CurSeen_2.3.2.zip"
+    "gitee": "https://gitee.com/qiuzongman/curseen/releases/download/2.3.3/CurSeen_2.3.3.zip",
+    "github": "https://github.com/zongmanqiu/CurSeen/releases/download/2.3.3/CurSeen_2.3.3.zip"
   }
 }

@@ -1103,7 +1103,7 @@ mod skin_tint_tests {
         );
         assert_ne!(
             idle.parts[0].0.rgba, pressed.parts[0].0.rgba,
-            "froghat 是彩色图案，120° 色相旋转必须改变像素"
+            "默认皮肤图是彩色图案，120° 色相旋转必须改变像素"
         );
     }
 

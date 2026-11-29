@@ -774,7 +774,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// 退役皮肤图（tee.png / J_JuShiFu_XJ.png）的覆盖删除（回落风格声明的默认图 froghat.svg）：
+    /// 退役皮肤图（tee.png / J_JuShiFu_XJ.png）的覆盖删除（回落风格声明的默认图 kitty_twintri.svg）：
     /// ddnet 旧键搬运与换图一步到位；已迁到 skin-ddnet 的存量键也补换（幂等）。
     #[test]
     fn migrate_skin_style_rename_remaps_retired_images() {
@@ -792,7 +792,7 @@ mod tests {
         assert_eq!(
             s.style_overrides["skin-ddnet"].get("roles.key.idle.image"),
             None,
-            "退役图覆盖应删除，回落风格声明的默认图 froghat.svg"
+            "退役图覆盖应删除，回落风格声明的默认图 kitty_twintri.svg"
         );
         assert!(!super::migrate_skin_style_rename(&mut s), "幂等");
 

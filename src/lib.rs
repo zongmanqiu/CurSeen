@@ -64,6 +64,17 @@ pub fn run() {
     // 虚拟键盘 2.2 → 2.3：旧单文件方案的控件值迁到风格覆盖。
     let vk_root = crate::core::paths::asset_dir("VirtualKeyboards");
     let catalog = crate::modules::virtual_keyboard::registry::load_catalog(&vk_root);
+    // ★ 资产诊断必须开口说话：坏文件、id 冲突过去只在面板里汇总成一句
+    //   "n 个资源未加载"（面板没开就彻底静默）。启动日志里给出具体文件名与原因。
+    for diag in &catalog.diagnostics {
+        log::warn!(
+            "虚拟键盘资产未加载：[{}] {} ← {}：{}",
+            diag.kind,
+            diag.id,
+            diag.source,
+            diag.message
+        );
+    }
     if crate::modules::virtual_keyboard::vk_config::migrate_skin_style_rename(
         &mut config.virtual_keyboard,
     ) | crate::modules::virtual_keyboard::vk_config::migrate_style(

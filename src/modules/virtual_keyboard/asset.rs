@@ -616,16 +616,16 @@ fn check_id(origin: &str, id: &str, errors: &mut Vec<AssetError>) {
         });
         return;
     };
-    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+    if !first.is_alphanumeric() {
         errors.push(AssetError::Invalid {
             origin: origin.to_string(),
-            message: format!("id `{id}` 必须以小写字母或数字开头"),
+            message: format!("id `{id}` 必须以字母或数字开头"),
         });
     }
-    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-') {
+    if !chars.all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
         errors.push(AssetError::Invalid {
             origin: origin.to_string(),
-            message: format!("id `{id}` 只能含小写字母、数字、`_`、`-`"),
+            message: format!("id `{id}` 只能含字母、数字、`_`、`-`（字母不限大小写，可用中文）"),
         });
     }
 }
@@ -1425,5 +1425,23 @@ mod tests {
             };
             assert!(rejected, "{label} 应被解析或校验拒绝");
         }
+    }
+
+    /// id = 文件名 + 配置键：允许大写与中文（2026-11-29 用户口径），
+    /// 但仍不许路径分隔符、空白与 `_`/`-` 开头（这些会真的弄坏文件名/路径）。
+    #[test]
+    fn id_allows_uppercase_and_cjk_but_not_path_chars() {
+        let ok = |id: &str| {
+            let mut errs = Vec::new();
+            check_id(id, id, &mut errs);
+            errs.is_empty()
+        };
+        assert!(ok("WASD_游戏"));
+        assert!(ok("wasd-2"));
+        assert!(ok("A"));
+        assert!(!ok("a/b"));
+        assert!(!ok("a b"));
+        assert!(!ok("_a"));
+        assert!(!ok("-a"));
     }
 }

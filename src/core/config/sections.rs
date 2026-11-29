@@ -828,7 +828,7 @@ impl ParamValue {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GeneralSettings {
     /// 工作文件夹自动清理阈值（**天**；0 = 永不，出厂默认）。
     ///
@@ -853,6 +853,19 @@ pub struct GeneralSettings {
     /// 三个录制功能共用这一个开关 —— 提示函数也只有唯一一个入口（见 `draw_countdown_banner`）。
     #[serde(default = "default_true")]
     pub show_countdown: bool,
+}
+
+impl Default for GeneralSettings {
+    /// ★ 必须与 serde 的字段默认值逐项一致（`show_countdown` 出厂开）。
+    ///   只用 `#[derive(Default)]` 会让 `Config::default()`（首次启动、无 config.json）
+    ///   得到 `false`，而读一份缺键的旧配置却得到 `true`——同一份出厂口径两副面孔。
+    fn default() -> Self {
+        Self {
+            temp_cleanup_days: 0,
+            admin_launch: false,
+            show_countdown: true,
+        }
+    }
 }
 
 // 直播捕获窗的抠图底色：**出厂黑**（2026-11-17 用户拍板：给颜色选择器，默认黑，

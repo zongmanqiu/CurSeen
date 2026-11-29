@@ -81,10 +81,11 @@ R('loadPreset("ansi_60")');
   ok('选择器不可用时落回下载并说明原因', dl === 1 && /已下载 .*请自己放进下方目录/.test(el('status').textContent), el('status').textContent);
   delete sb.window.showSaveFilePicker; sb.document.createElement = realCreate;
 
-  // id 只许 [a-z0-9_]（validateDoc 拦），所以建议名不可能带 Windows 非法字符——不留洗名字的分支
+  // id 允许字母/数字/_/-，字母不限大小写、也支持中文；只拦路径分隔符等非法字符
+  ok('大写/中文 id 合法', R(`validateDoc({schema:1,kind:'layout',id:'WASD_游戏',name:'x',rows:[{keys:[{code:'a',w:1,h:1,at:[0,0]}]}]}).errs.length`) === 0);
   R(`S.doc.id='a/b:c*d';S.custom=true;`);
   await vm.runInContext(`$('btnExport').onclick()`, sb);
-  ok('非法 id 先被校验拦住，压根到不了文件名', /已阻止保存/.test(el('status').textContent) && /id 只允许/.test(el('status').textContent), el('status').textContent);
+  ok('非法 id 先被校验拦住，压根到不了文件名', /已阻止保存/.test(el('status').textContent) && /id 只能/.test(el('status').textContent), el('status').textContent);
   ok('代码里没有洗文件名的死分支', !/safeName/.test(html));
 
   // 校验仍然阻断保存

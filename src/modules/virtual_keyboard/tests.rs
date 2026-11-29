@@ -837,7 +837,7 @@ fn global_hue_tints_legend_and_skin_pixels() {
     );
     let b0 = plain.images().first().expect("皮肤-ddnet 应产出皮肤位图");
     let b1 = tinted.images().first().expect("皮肤-ddnet 应产出皮肤位图");
-    // froghat.svg 是彩色图，HSV 旋转会改像素——这里钉住色相确实传到了皮肤
+    // 默认皮肤图是彩色图，HSV 旋转会改像素——这里钉住色相确实传到了皮肤
     // 合成路径（不同角度落不同缓存条目）；彩色像素的真实旋转由 skin.rs 单测覆盖。
     assert!(!std::rc::Rc::ptr_eq(b0, b1), "整体色相应进入皮肤合成缓存键");
 }

@@ -2085,6 +2085,16 @@ mod tests {
         assert_eq!(cfg.trail, TrailSettings::default());
     }
 
+    /// 桌面倒计时横幅出厂开：`Config::default()`（首次启动 / 无配置文件）与
+    /// 读一份缺该键的旧配置必须是同一个值。曾经 `derive(Default)` 给出 false，
+    /// 只有 serde 的 `default_true` 给 true——两条路两个答案。
+    #[test]
+    fn general_defaults_show_countdown() {
+        assert!(GeneralSettings::default().show_countdown);
+        let cfg: Config = serde_json::from_str(r#"{ "general": {} }"#).unwrap();
+        assert!(cfg.general.show_countdown);
+    }
+
     #[test]
     fn unknown_field_ignored() {
         let json = r#"{ "future_field": 123, "general": {} }"#;
