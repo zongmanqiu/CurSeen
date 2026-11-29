@@ -822,10 +822,16 @@ impl Module for VirtualKeyboardModule {
                     inner_rect.w,
                     inner_rect.h,
                 );
-                list.stroke_round_rect(stroke_rect, radius, stroke_w, style.border);
+                // ★ 先填底、后压描边（2026-11-29）：整数倍率下两者正好相邻，顺序无关；
+                //   非整数倍率（浏览器源 1.7×）下，半径 0 的 4 矩形描边会被像素吸附成
+                //   压在框内的一行，后画的填色把下/右那条盖成一条暗线（用户实测「底部
+                //   框线看不见」）。描边放最后，任何倍率下都不会被填色盖掉。
+                //   填色仍走内衬：铺满整颗 rect 会让描边压在半透明填色上发暗（1× 时
+                //   左/上、下/右还会一亮一暗），风格观感会变。
                 if style.fill.a() > 0 {
                     list.fill_round_rect(inner, cap_fill_radius(radius), style.fill);
                 }
+                list.stroke_round_rect(stroke_rect, radius, stroke_w, style.border);
             }
 
             if !b.label.is_empty() {

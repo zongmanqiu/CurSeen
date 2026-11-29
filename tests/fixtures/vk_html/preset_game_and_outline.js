@@ -44,8 +44,8 @@ const R = s => vm.runInContext(s, sb);
 let fails = 0;
 const ok = (l, c, x) => { console.log((c ? 'OK   ' : 'FAIL ') + l + (x ? ' ' + x : '')); if (!c) fails++; };
 
-// 1. 下拉里确实有第六项
-ok('方案下拉含 6 项且带「游戏」', R('Object.keys(PRESETS).length') === 6 && R('PRESETS.game.label') === '游戏',
+// 1. 下拉只列按键类三套（鼠标件走零件库整只添加，不再占方案位）
+ok('方案下拉含 3 项且带「游戏」', R('Object.keys(PRESETS).length') === 3 && R('PRESETS.game.label') === '游戏',
   R('Object.entries(PRESETS).map(([k,v])=>k+":"+v.label).join(" | ")'));
 ok('PRESETS.game.doc 与官方文件同一份（逐字节）',
   R('JSON.stringify(PRESETS.game.doc)') === fs.readFileSync(GAME_LAYOUT, 'utf8').replace(/\r/g, '').trim()
@@ -72,7 +72,7 @@ ok('backdrop 与 indicator 照旧导出', R('(()=>{const d=buildDoc();return !!d
 R('loadPreset("game");draw();');
 ok('载入含机身的布局 → 线稿开', R('S.doc.outline') === true);
 R('loadPreset("mouse_1")');
-ok('鼠标·1 仍走线稿（旧文件带 outline:true 的日子已过）', R('S.doc.outline') === true);
+ok('整只鼠标模板仍走线稿（旧文件带 outline:true 的日子已过）', R('S.doc.outline') === true);
 R('loadPreset("ansi_104")');
 ok('纯键盘布局 → 线稿关', R('S.doc.outline') === false);
 R('loadPreset("ansi_60");addFullMouse("mouse_2");');

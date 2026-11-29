@@ -145,6 +145,15 @@ python build/hygiene_scan.py      # 期望输出：「违规 0 处」
 `App::single_instance` 用的是同一个 `APP_ID`（不一致会导致本进程把自己判成二次实例、
 窗口永不出现）。理由见 `src/lib.rs` 常量注释。
 
+### ★ 浏览器源：帧倍率必须由帧尺寸反解
+
+`runtime/layer/web_out.rs` 的帧尺寸跟着页面上报的视口走，绘制倍率**必须**由实际帧尺寸
+反解（`frame_scale` = min(帧宽/包围盒宽, 帧高/包围盒高)），并同时喂给画布
+（`make_canvas`）与文字引擎（`set_scale`）。写成常数（旧 `OUT_SCALE = 2.0`）会得到
+「帧大只填一角、帧小裁边」；只给画布不给文字则是「键帽放大了、字没放大」。
+`OUT_SCALE` 只保留首帧兜底与面板初值，不许进渲染路径。判据见
+`viewport_frame_is_filled_and_not_clipped`。
+
 ---
 
 ## 六、编码纪律

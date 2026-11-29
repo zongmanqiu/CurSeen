@@ -349,8 +349,11 @@ fn unpremultiply(buf: &mut [u8]) {
     }
 }
 
-/// 输出倍率：2×（物理像素）——直播画面里往往要放大 2 倍以上，1× 放大会糊。
-/// 代价：缓冲区 4 倍（742×198 → 1484×396 ≈ 2.35 MB/帧），本机回环扛得住。
+/// 还没有页面连过时的兜底倍率：2×（物理像素）。
+///
+/// ★ 只用于「面板先有个数可显示」和「首帧还没拿到视口」这两处；**实际出帧的倍率
+///   一律由 [`frame_scale`] 从帧尺寸反解**。把它当常数落进渲染路径，就是 2.3.1
+///   的缺陷（帧跟视口走、内容不跟）。
 const OUT_SCALE: f32 = 2.0;
 
 /// 当前键盘该输出多大的帧（像素）。
@@ -407,6 +410,16 @@ fn frame_px_in(bw: f32, bh: f32, box_size: Option<(u32, u32)>) -> (u32, u32) {
     (w as u32, h as u32)
 }
 
+/// 帧像素 → 内容倍率：**必须由实际帧尺寸反解**，不能写成常数。
+///
+/// ★ 2026-11-29（2.3.2）：2.3.1 让帧跟着视口走，倍率却留在写死的 2×——帧 1920 时
+///   内容只画到 `2×包围盒`（出厂 ansi_104 ≈ 1484），右边一条全透明；倍率一旦小于 2
+///   （把「缩放」拉大，或来源框变小），内容又超出帧被裁。帧与内容必须同源：
+///   宽/高各算一次取小值，四舍五入留的 1px 余量落在帧边（宁可留一条透明，不可裁边）。
+fn frame_scale(w: u32, h: u32, bw: f32, bh: f32) -> f32 {
+    (w as f32 / bw).min(h as f32 / bh)
+}
+
 /// 从 `/frames?...&w=1920&h=520&t=...` 里取视口像素；缺项/越界一律当没报。
 fn parse_box(query: &str) -> Option<(u32, u32)> {
     let mut w = None;
@@ -430,28 +443,30 @@ fn parse_box(query: &str) -> Option<(u32, u32)> {
     }
 }
 
-/// 把一份 `DrawList` 按「世界物理坐标 − 包围盒原点」渲进 RGBA 缓冲，输出 2×。
+/// 把一份 `DrawList` 按「世界物理坐标 − 包围盒原点」渲进 RGBA 缓冲。
 ///
-/// ★ 倍率有**两个来源**，必须同时给对（B16/B18 两次真机各踩一半）：
-///   - 图元（键帽）：画布 `make_canvas(.., OUT_SCALE)`；
-///   - **文字**：引擎 `set_scale(OUT_SCALE)`——画布的 scale 不作用到文字，漏了这一行
+/// ★ 倍率必须由调用方给（[`frame_scale`] 从**实际帧尺寸**反解），并且**两条路同时给对**
+///   （B16/B18 两次真机各踩一半）：
+///   - 图元（键帽）：画布 `make_canvas(.., scale)`；
+///   - **文字**：引擎 `set_scale(scale)`——画布的 scale 不作用到文字，漏了这一行
 ///     就是"键帽放大了、字还是原大小"，字还钉在键帽左上角，看起来像整体偏移
 ///     （2026-11-17 真机第二次反馈）。`translate_offset` 保持 1:1，坐标都交给这两处。
-///   - 少给 = 缩在角落/字不放大；两边都乘 = 4×。
+///   - 写成常数（旧版 2.0）= 帧一大就只填一角、帧一小就裁边；两边都乘 = 倍率平方。
 fn render_into(
     list: &crate::core::draw::DrawList,
     engine: &mut windui::text::DWriteEngine,
     buf: &mut [u8],
-    w: u32,
-    h: u32,
-    bx: f32,
-    by: f32,
+    size: (u32, u32),
+    origin: (f32, f32),
+    scale: f32,
 ) {
     use windui::render::{DibTarget, RenderTarget};
+    let (w, h) = size;
+    let (bx, by) = origin;
     let mut target = DibTarget::new(buf, w, h);
     use windui::text::TextEngine as _;
-    engine.set_scale(OUT_SCALE);
-    let mut canvas = target.make_canvas(engine, OUT_SCALE);
+    engine.set_scale(scale);
+    let mut canvas = target.make_canvas(engine, scale);
     crate::runtime::render::translate_offset(list, &mut *canvas, 1.0, -bx, -by);
 }
 
@@ -468,11 +483,21 @@ pub(crate) fn publish_from(rt: &Runtime) -> Option<(u32, u32)> {
         return None;
     };
     let (w, h) = frame_px_in(bw, bh, rt.web_frames.box_size());
+    // ★ 倍率与帧同源：帧可能是「视口容器」或「包围盒×2」，两者算出来的倍率不同；
+    //   渲染路径必须用前者反解，否则内容与帧脱钩（2.3.1 的缺陷）。
+    let scale = frame_scale(w, h, bw, bh);
     let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
     {
         let mut slot = rt.web_text.borrow_mut();
         let engine = slot.get_or_insert_with(windui::text::DWriteEngine::new);
-        render_into(&rt.live_draw_list, engine, &mut buf, w, h, bx, by);
+        render_into(
+            &rt.live_draw_list,
+            engine,
+            &mut buf,
+            (w, h),
+            (bx, by),
+            scale,
+        );
     }
     unpremultiply(&mut buf);
     let changed = rt.web_last_size.get() != (w, h);
@@ -531,6 +556,36 @@ mod tests {
     use super::*;
     use crate::core::config::{Config, LiveMode};
 
+    /// 帧内非透明像素的包围盒 `(x0, y0, x1, y1)`；整帧透明返回 `None`。
+    fn ink_box(f: &Frame) -> Option<(usize, usize, usize, usize)> {
+        let (w, h) = (f.w as usize, f.h as usize);
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);
+        let mut any = false;
+        for y in 0..h {
+            for x in 0..w {
+                if f.data[(y * w + x) * 4 + 3] != 0 {
+                    any = true;
+                    x0 = x0.min(x);
+                    x1 = x1.max(x);
+                    y0 = y0.min(y);
+                    y1 = y1.max(y);
+                }
+            }
+        }
+        any.then_some((x0, y0, x1, y1))
+    }
+
+    /// 内容包围盒占帧的比例（宽, 高）。写死倍率时它会明显小于 1。
+    fn coverage(f: &Frame) -> (f32, f32) {
+        let Some((x0, y0, x1, y1)) = ink_box(f) else {
+            return (0.0, 0.0);
+        };
+        (
+            (x1 + 1 - x0) as f32 / f.w as f32,
+            (y1 + 1 - y0) as f32 / f.h as f32,
+        )
+    }
+
     /// ★ 回归（B16，2026-11-17 真机）：推给浏览器的帧里，键帽必须**铺满整帧**。
     ///
     /// 真机现象是"键盘只占画面左上角一小块、其余透明"——根因是帧按 2× 分配、绘制却按
@@ -549,20 +604,7 @@ mod tests {
             .web_frames
             .wait_new(0, Duration::from_millis(1))
             .expect("发布后应立刻能取到帧");
-        let (w, h) = (f.w as usize, f.h as usize);
-        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);
-        for y in 0..h {
-            for x in 0..w {
-                if f.data[(y * w + x) * 4 + 3] != 0 {
-                    x0 = x0.min(x);
-                    x1 = x1.max(x);
-                    y0 = y0.min(y);
-                    y1 = y1.max(y);
-                }
-            }
-        }
-        let cov_w = (x1 + 1 - x0) as f32 / w as f32;
-        let cov_h = (y1 + 1 - y0) as f32 / h as f32;
+        let (cov_w, cov_h) = coverage(&f);
         assert!(
             cov_w > 0.95 && cov_h > 0.95,
             "键帽必须铺满整帧，实际覆盖率 {cov_w:.2}×{cov_h:.2}（宽×高）——\
@@ -631,6 +673,47 @@ mod tests {
         assert!(f2.w < f.w, "视口减半后帧必须跟着变小：{} → {}", f.w, f2.w);
     }
 
+    /// ★ 2026-11-29（2.3.2）：帧按视口出之后，**内容倍率也必须跟着视口**。
+    ///
+    /// 2.3.1 只改了帧尺寸、渲染仍写死 2×：视口 1920 时键盘只画到 `2×包围盒`（出厂
+    /// ansi_104 ≈ 1484，右边 436px 全透明）；视口更小时内容反而超出帧、右边被裁。
+    /// 判据两条：① 覆盖率 > 0.95；② 最右列/最下行必须全透明——包围盒自带 3px 余量，
+    /// 一旦裁边这两条就会被键帽填满。
+    #[test]
+    fn viewport_frame_is_filled_and_not_clipped() {
+        let mut rt = Runtime::new(Config::default());
+        rt.config.virtual_keyboard.enabled = true;
+        rt.config.live.mode = LiveMode::Browser;
+        rt.frame();
+        rt.render();
+
+        // 大视口（倍率 > 2）、小视口（倍率 < 2）、方形视口（高受限）各来一次。
+        for (vw, vh) in [(1920u32, 1080u32), (960, 540), (1280, 1280)] {
+            rt.web_frames.set_box(vw, vh);
+            publish_from(&rt);
+            let (_, f) = rt
+                .web_frames
+                .wait_new(0, Duration::from_millis(1))
+                .expect("发布后应能取到帧");
+            let (cov_w, cov_h) = coverage(&f);
+            assert!(
+                cov_w > 0.95 && cov_h > 0.95,
+                "视口 {vw}×{vh}：内容必须铺满帧，实际 {cov_w:.2}×{cov_h:.2}（帧 {}×{}）",
+                f.w,
+                f.h
+            );
+            let (w, h) = (f.w as usize, f.h as usize);
+            assert!(
+                (0..h).all(|y| f.data[(y * w + w - 1) * 4 + 3] == 0),
+                "视口 {vw}×{vh}：最右列必须留透明余量，内容被裁边了"
+            );
+            assert!(
+                (0..w).all(|x| f.data[((h - 1) * w + x) * 4 + 3] == 0),
+                "视口 {vw}×{vh}：最下行必须留透明余量，内容被裁边了"
+            );
+        }
+    }
+
     /// 视口报到 4K 也不能把每帧缓冲撑爆：面积上限 4 M px（≈16 MB/帧）。
     #[test]
     fn huge_viewport_is_capped() {
@@ -681,7 +764,7 @@ mod tests {
         let (w, h) = (320u32, 160u32);
         let mut two_x = vec![0u8; (w * h * 4) as usize];
         let mut eng = windui::text::DWriteEngine::new();
-        render_into(&list, &mut eng, &mut two_x, w, h, 0.0, 0.0);
+        render_into(&list, &mut eng, &mut two_x, (w, h), (0.0, 0.0), 2.0);
         let h2 = ink_height(&two_x, w, h);
 
         // 1× 对照：与修复前的写法等价（画布 1×、引擎 1×）。
@@ -749,6 +832,48 @@ mod tests {
         assert!(
             std::net::TcpStream::connect(("127.0.0.1", srv.port())).is_ok(),
             "顺延后的端口必须真能连上"
+        );
+    }
+
+    /// ★ 2026-11-29（2.3.2）：半径 0 的键帽在**非整数倍率**下，下/右描边会被像素吸附
+    /// 到框内、再被后画的填色盖成一条暗线——用户实测「浏览器源最底部少一点点，看不到
+    /// 底部框线」。1× 时吸附后描边与内衬正好相邻，所以桌面看不出来；帧倍率 1.7× 才暴露。
+    ///
+    /// 判据：取最后一个墨迹行（y1），数「描边色」像素——正常应接近通长；被盖住时只剩
+    /// 竖边那几十个。再加一条顶部对照，防止夹具/分类色写错导致空跑。
+    #[test]
+    fn bottom_border_stays_visible_at_fractional_scale() {
+        let mut rt = Runtime::new(Config::default());
+        rt.config.virtual_keyboard.enabled = true;
+        rt.config.live.mode = LiveMode::Browser;
+        rt.frame();
+        rt.render();
+        // 1600 宽 / 742 包围盒 ≈ 2.16×：非整数倍率是触发条件。
+        rt.web_frames.set_box(1600, 1000);
+        publish_from(&rt);
+        let (_, f) = rt
+            .web_frames
+            .wait_new(0, Duration::from_millis(1))
+            .expect("发布后应能取到帧");
+        let w = f.w as usize;
+        let (_, y0, _, y1) = ink_box(&f).expect("应有墨迹");
+        let cyan = |y: usize| {
+            (0..w)
+                .filter(|&x| {
+                    let i = (y * w + x) * 4;
+                    f.data[i] < 40 && f.data[i + 1] > 120 && f.data[i + 2] > 120
+                })
+                .count()
+        };
+        let (top, bottom) = (cyan(y0), cyan(y1));
+        assert!(
+            top as f32 > w as f32 * 0.5,
+            "顶部对照不成立（{top}/{w}）——分类色或夹具不对，本条用例无效"
+        );
+        assert!(
+            bottom as f32 > w as f32 * 0.5,
+            "底边描边必须是一条通长亮线，实测只有 {bottom}/{w} 个描边像素——\
+             被后画的填色盖住了？（描边要画在内衬之后）"
         );
     }
 

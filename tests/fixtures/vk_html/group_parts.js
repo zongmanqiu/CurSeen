@@ -40,7 +40,7 @@ const selectGroup = () => R(`(()=>{const i=S.items.findIndex(x=>x.grp&&S.groups[
 R(`loadPreset('mouse_1')`);
 const g1 = R(`(()=>{const i=S.items.findIndex(x=>x.grp&&S.groups[x.grp]);return i<0?null:{grp:S.items[i].grp,n:groupItems(S.items[i].grp).length,
   names:groupItems(S.items[i].grp).map(o=>o.it.name),b:groupBounds(S.items[i].grp)};})()`);
-ok('方案下拉「鼠标·1」自动成组', !!g1 && g1.n >= 8, JSON.stringify(g1 && { n: g1.n, names: g1.names }));
+ok('整只鼠标模板载入自动成组', !!g1 && g1.n >= 8, JSON.stringify(g1 && { n: g1.n, names: g1.names }));
 ok('组名取自预设 id', g1 && R(`S.groups['${g1.grp}'].name`) === '鼠标 1', g1 && R(`S.groups['${g1.grp}'].name`));
 ok('组元数据不再存倍率', g1 && R(`S.groups['${g1.grp}'].scale`) === undefined);
 R(`loadPreset('ansi_104')`);
@@ -109,13 +109,13 @@ if (typeof pd === 'function') {
 
 // 7) 导出把新尺寸写进 JSON（indicator / backdrop / 键 w h）
 R(`loadPreset('mouse_1');var j=S.items.findIndex(x=>x.grp&&S.groups[x.grp]);S.multi=[];S.sel=j;renderProps();var G3=S.items[j].grp;var W0=groupBounds(G3).w;
-   var BD0=PRESETS.mouse_1.doc.backdrop.w,IND0=PRESETS.mouse_1.doc.indicator.size;
+   var BD0=MOUSE_WHOLE.mouse_1.doc.backdrop.w,IND0=MOUSE_WHOLE.mouse_1.doc.indicator.size;
    $('gW').onchange({target:{value:String(W0*2)}});`);
 const exp = R(`(()=>{const d=buildDoc();return {bd:d.backdrop&&d.backdrop.w,ind:d.indicator&&d.indicator.size,
   ws:(d.rows||[]).flatMap(r=>r.keys).map(k=>k.w),BD0:BD0,IND0:IND0};})()`);
 ok('导出 backdrop.w = 原值 ×2', near(exp.bd, exp.BD0 * 2, 2e-2), exp.BD0 + ' -> ' + exp.bd);
 ok('导出 indicator.size = 原值 ×2', near(exp.ind, exp.IND0 * 2, 2e-2), exp.IND0 + ' -> ' + exp.ind);
-ok('导出鼠标键 w 全部翻倍', exp.ws.every(w => w > 0) && near(Math.max(...exp.ws), R(`Math.max(...PRESETS.mouse_1.doc.rows[0].keys.map(k=>k.w))*2`), 2e-2), exp.ws.join(','));
+ok('导出鼠标键 w 全部翻倍', exp.ws.every(w => w > 0) && near(Math.max(...exp.ws), R(`Math.max(...MOUSE_WHOLE.mouse_1.doc.rows[0].keys.map(k=>k.w))*2`), 2e-2), exp.ws.join(','));
 ok('导出仍不含组概念（官方扁平 JSON）', !('groups' in JSON.parse(R('JSON.stringify(buildDoc())'))));
 
 // 8) 源码残留扫描

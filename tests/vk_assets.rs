@@ -1033,55 +1033,78 @@ fn control_default_equals_rendered_value() {
     assert!(checked > 100, "控件行数异常（{checked}），判据可能失效");
 }
 
-/// 布局器内嵌的 `PRESETS` 必须与随包 `layouts/*.layout.json` **逐字段全等**。
+/// 布局器内嵌的方案 / 整只鼠标模板必须与随包 `layouts/*.layout.json` **逐字段全等**。
 ///
-/// 动机： 把六个方案重新内嵌进 HTML，两条路径（布局器预览 / 运行时资产）描述同一批
+/// 动机： 把官方方案重新内嵌进 HTML，两条路径（布局器预览 / 运行时资产）描述同一批
 /// 布局；当时只有一次性 `temp/m106_presets_check.js` 在比，`temp/` 属一次性区，漂了没人抓
 /// 。这里把比对落成常驻门禁：改了磁盘布局忘了重新内嵌，或反过来，当场红。
+///
+/// 2026-11-29 起分成两份数据：
+/// - `PRESETS` = **方案下拉**里的起步模板，只列按键类三套（104 / 60 / 游戏）；
+/// - `MOUSE_WHOLE` = 零件库「＋ 整只鼠标」与 `loadPreset` 用的三套鼠标模板，不进下拉
+///   （整只鼠标一键添加，不需要三套成品布局占位）。
+///
+/// 两份都必须与磁盘布局同源；磁盘上多出来的布局不要求出现在下拉里。
 #[test]
 fn layouter_embedded_presets_match_official_layouts() {
     let html_path = asset_dir().join("虚拟键鼠布局器.html");
     let html =
         fs::read_to_string(&html_path).unwrap_or_else(|e| panic!("读 {html_path:?} 失败：{e}"));
-    let begin = html
-        .find("const PRESETS=")
-        .map(|i| i + "const PRESETS=".len())
-        .unwrap_or_else(|| panic!("{html_path:?} 里找不到 const PRESETS="));
-    let end = html[begin..]
-        .find("// __PRESETS_END__")
-        .map(|i| begin + i)
-        .unwrap_or_else(|| panic!("{html_path:?} 里找不到 __PRESETS_END__ 标记"));
-    let raw = html[begin..end].trim().trim_end_matches(';').trim();
-    let presets: serde_json::Value =
-        serde_json::from_str(raw).unwrap_or_else(|e| panic!("内嵌 PRESETS 不是合法 JSON：{e}"));
+    let presets = embedded_json(&html, "const PRESETS=", "// __PRESETS_END__", &html_path);
+    let presets = presets.as_object().expect("PRESETS 必须是对象");
+    let mut ids: Vec<&str> = presets.keys().map(String::as_str).collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids.join(","),
+        "ansi_104,ansi_60,game",
+        "方案下拉只列按键类三套（鼠标件由零件库整只添加），实得 {ids:?}"
+    );
+
+    let whole = embedded_json(
+        &html,
+        "const MOUSE_WHOLE=",
+        "// __MOUSE_WHOLE_END__",
+        &html_path,
+    );
+    let whole = whole.as_object().expect("MOUSE_WHOLE 必须是对象");
+    let mut whole_ids: Vec<&str> = whole.keys().map(String::as_str).collect();
+    whole_ids.sort_unstable();
+    assert_eq!(
+        whole_ids.join(","),
+        "mouse_1,mouse_2,mouse_3",
+        "整只鼠标模板应为三套，实得 {whole_ids:?}"
+    );
 
     let dir = asset_dir().join("layouts");
-    let mut checked = 0usize;
-    for (id, entry) in presets.as_object().expect("PRESETS 必须是对象") {
-        let disk_path = dir.join(format!("{id}.layout.json"));
-        let disk = fs::read_to_string(&disk_path)
-            .unwrap_or_else(|e| panic!("内嵌预设 {id} 在磁盘上没有对应文件 {disk_path:?}：{e}"));
-        let disk: serde_json::Value = serde_json::from_str(&disk).expect("磁盘布局 JSON");
-        assert_eq!(
-            &entry["doc"], &disk,
-            "{id}：布局器内嵌预设与 {disk_path:?} 不一致（改磁盘后要重新内嵌，或反之）"
-        );
-        assert_eq!(
-            entry["label"].as_str(),
-            disk["name"].as_str(),
-            "{id}：下拉 label 必须取磁盘布局自己的 name"
-        );
-        checked += 1;
+    for (kind, entries) in [("方案预设", presets), ("整只鼠标模板", whole)] {
+        for (id, entry) in entries {
+            let disk_path = dir.join(format!("{id}.layout.json"));
+            let disk = fs::read_to_string(&disk_path)
+                .unwrap_or_else(|e| panic!("{kind} {id} 在磁盘上没有对应文件 {disk_path:?}：{e}"));
+            let disk: serde_json::Value = serde_json::from_str(&disk).expect("磁盘布局 JSON");
+            assert_eq!(
+                &entry["doc"], &disk,
+                "{kind} {id}：布局器内嵌数据与 {disk_path:?} 不一致（改磁盘后要重新内嵌，或反之）"
+            );
+            assert_eq!(
+                entry["label"].as_str(),
+                disk["name"].as_str(),
+                "{kind} {id}：内嵌 label 必须取磁盘布局自己的 name"
+            );
+        }
     }
-    let disk_count = fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().to_string_lossy().ends_with(".layout.json"))
-        .count();
-    assert_eq!(
-        checked, disk_count,
-        "内嵌预设 {checked} 项 ≠ 磁盘布局 {disk_count} 项（新增/删除方案时两边都要动）"
-    );
-    assert_eq!(checked, 6, "官方方案应为 6 套，实得 {checked}");
+}
+
+/// 从布局器 HTML 里取出 `const <名字>=` 到结束标记之间的 JSON。
+fn embedded_json(html: &str, start: &str, end_marker: &str, path: &Path) -> serde_json::Value {
+    let begin = html
+        .find(start)
+        .map(|i| i + start.len())
+        .unwrap_or_else(|| panic!("{path:?} 里找不到 {start}"));
+    let end = html[begin..]
+        .find(end_marker)
+        .map(|i| begin + i)
+        .unwrap_or_else(|| panic!("{path:?} 里找不到 {end_marker} 标记"));
+    let raw = html[begin..end].trim().trim_end_matches(';').trim();
+    serde_json::from_str(raw).unwrap_or_else(|e| panic!("{path:?} 里的 {start} 不是合法 JSON：{e}"))
 }
