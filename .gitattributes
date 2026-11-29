@@ -21,6 +21,14 @@ Cargo.lock text eol=lf
 *.py    text eol=lf
 *.lua   text eol=lf
 
+# 随包 HTML / JS：必须 LF。地图与皮肤工具里有靠行尾反斜杠续行的着色器源码，
+# 多一个 CR（`\r\r\n`，工具二次转换的典型产物）就会让整个 <script> 块语法错、
+# 块内变量全部未定义（2026-11-29 修过：`tw is not defined`，见踩坑 §17.40）。
+# 钉死 LF，clone / checkout / 打包都不会再被转成 CRLF。
+*.html text eol=lf
+*.js   text eol=lf
+*.css  text eol=lf
+
 # Docs: LF.
 *.md   text eol=lf
 *.txt  text eol=lf

@@ -551,7 +551,7 @@ dependencies = [
 
 [[package]]
 name = "curseen-ui"
-version = "2.3.3"
+version = "2.3.4"
 dependencies = [
  "chrono",
  "env_logger",

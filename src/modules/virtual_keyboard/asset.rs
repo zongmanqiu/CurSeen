@@ -518,6 +518,11 @@ struct AssetProbe {
 
 /// 解析一份 v2 资产。没有 `kind` 时返回 [`AssetError::LegacyFormat`]。
 pub fn parse_asset(text: &str, origin: &str) -> Result<AssetDoc, AssetError> {
+    // ★ 剥 UTF-8 BOM（EF BB BF）。Windows 记事本 / PowerShell `Set-Content -Encoding UTF8`
+    //   都默认写 BOM，而 serde_json 会在第 1 行第 1 列直接报 "expected value"——
+    //   用户看到的是"文件明明有效，布局/风格却不出现"，且诊断只有一句看不懂的解析错误。
+    //   解析层统一不认 BOM，别让保存工具的默认行为决定资产能不能加载。
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let probe: AssetProbe = serde_json::from_str(text).map_err(|e| AssetError::Parse {
         origin: origin.to_string(),
         message: e.to_string(),
@@ -1443,5 +1448,14 @@ mod tests {
         assert!(!ok("a b"));
         assert!(!ok("_a"));
         assert!(!ok("-a"));
+    }
+
+    /// ★ 记事本 / PowerShell 默认写 UTF-8 BOM（EF BB BF）。serde 会在第 1 行第 1 列
+    ///   直接报 "expected value"——用户看到的是"文件有效却不出现"。解析层必须剥掉。
+    #[test]
+    fn utf8_bom_is_stripped_before_parse() {
+        let text = format!("\u{feff}{}", layout_json(""));
+        let doc = parse_asset(&text, "bom.layout.json").expect("带 BOM 的布局必须能解析");
+        assert_eq!(doc.id(), "test_layout");
     }
 }

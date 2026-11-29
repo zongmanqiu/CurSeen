@@ -1,9 +1,9 @@
 {
-  "version": "2.3.3",
+  "version": "2.3.4",
   "published": "2026-11-29",
-  "notes": "### 变更\n\n- **布局器 id 放宽**：id 仍是文件名与配置键，但字母不再限小写、可用中文；只拦路径分隔符、空白与 `_`/`-` 开头。下拉显示的字仍是「名称」（`name`），可以用任意文案。两个文件同 id 仍判冲突、两份都不加载——限制的目的从来不是大小写，而是文件系统安全与唯一性。\n- **皮肤-ddnet 默认键帽图改为 `kitty_twintri.svg`**（原 `froghat.svg` 仍随包，可在「皮肤图」下拉选回）。\n\n### 修复\n\n- **首次启动桌面倒计时横幅默认开**：`GeneralSettings` 的 `derive(Default)` 给出 `false`，而 serde 读「缺该键的旧配置」用 `default_true` 给出 `true`——同一份出厂口径两副面孔。现在 `Config::default()`（无 config.json 的首次启动）与旧配置缺键都得到 `true`。",
+  "notes": "### 修复\n\n- **地图工具能列出地图却选不了（报 `失败：tw is not defined`）**：两个 ddnet 工具页的换行被写成了 `CR CR LF`（每行多一个回车）。地图页里那段 WebGL 着色器源码靠行尾反斜杠续行，而 JS 只吃**一个**行终止符，多出来的回车落进字符串字面量，第二个 `<script>` 块整体语法错、从未执行——`tw` 自然不存在，调用处才报「未定义」。换行已全部改回 LF（地图页 6443 处、皮肤页 925 处），三个脚本块逐个语法检查通过。\n- **用记事本 / PowerShell 存的布局与风格文件不加载**：这两者写 UTF-8 时默认加 BOM（`EF BB BF`），而 JSON 解析器不接受 BOM，第 1 行第 1 列就失败，面板里只留一句看不懂的「expected value」。现在资产解析入口统一先剥 BOM，布局、风格、自包含方案三条路一次覆盖——**保存工具用什么默认编码，都不该决定资产能不能用**。",
   "urls": {
-    "gitee": "https://gitee.com/qiuzongman/curseen/releases/download/2.3.3/CurSeen_2.3.3.zip",
-    "github": "https://github.com/zongmanqiu/CurSeen/releases/download/2.3.3/CurSeen_2.3.3.zip"
+    "gitee": "https://gitee.com/qiuzongman/curseen/releases/download/2.3.4/CurSeen_2.3.4.zip",
+    "github": "https://github.com/zongmanqiu/CurSeen/releases/download/2.3.4/CurSeen_2.3.4.zip"
   }
 }
