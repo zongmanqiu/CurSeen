@@ -2,10 +2,10 @@
 //!
 //! 用户改 ini 就能改每个键位在弹窗里显示的文字。本模块负责三件事：
 //! ① **VK ↔ 规范键名**对照表——ini 的键名用规范 ID 而不是显示名，因为显示名有重名
-//!    （主键盘 `0` 与小键盘 `0`、OEM `-` 与小键盘 `-`、"←" 同时是 Backspace 和方向键），
-//!    按显示名配置会有歧义；
+//! （主键盘 `0` 与小键盘 `0`、OEM `-` 与小键盘 `-`、"←" 同时是 Backspace 和方向键），
+//! 按显示名配置会有歧义；
 //! ② 一个 ~50 行的 ini 解析器（`键名 = 文本`，行首 `;`/`#` 注释，`[节]` 忽略；
-//!    这个解析量不值得引第三方 ini 库——克制引库是项目公约）；
+//! 这个解析量不值得引第三方 ini 库——克制引库是项目公约）；
 //! ③ **按键频率**的 mtime 热重载（改 ini 保存后按一次键即生效，无需重启；不占每帧开销）。
 //!
 //! 语义：
@@ -291,7 +291,7 @@ mod tests {
             }
         }
         // ② 真不变量：同一条规范 ID 允许对应多个 VK（Win = 0x5B|0x5C），
-        //    但它们在内置 keymap 里的显示名必须一致——否则一条 ini 行改出两种结果。
+        // 但它们在内置 keymap 里的显示名必须一致——否则一条 ini 行改出两种结果。
         let mut by_id: HashMap<&str, &str> = HashMap::new();
         for vk in 0x00..=0xFFu16 {
             if let Some(info) = keymap::lookup_vk(vk) {
@@ -306,7 +306,7 @@ mod tests {
             }
         }
         // ③ 全量对账：keymap 里的每个内置显示名都恰好由一条规范 ID 承载
-        //    （防"两个 ID 写进了 ini 却只有一半生效"的漂移）。
+        // （防"两个 ID 写进了 ini 却只有一半生效"的漂移）。
         assert_eq!(
             by_id.len(),
             100,
@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn shipped_ini_covers_every_key_with_nonempty_values() {
         // ★ "要做好按键对应定义"的硬门禁：出厂 ini 必须覆盖**全部**规范键名且值非空。
-        //   判据从盘上真文件读（不是从编译期内嵌常量），ini 被人删行/删值会直接红。
+        // 判据从盘上真文件读（不是从编译期内嵌常量），ini 被人删行/删值会直接红。
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("assets")
             .join("KeyDisplay")
@@ -383,7 +383,7 @@ mod tests {
                 assert!(!value.trim().is_empty(), "出厂 ini 里 {id} 的值是空的");
             }
         }
-        // ④ 鼠标 9 条也必须全量在册（2026-09-22 追加：鼠标键位同样可自定义）。
+        // ④ 鼠标 9 条也必须全量在册（追加：鼠标键位同样可自定义）。
         for (id, builtin) in MOUSE_IDENTS {
             let value = map
                 .get(id)
@@ -397,7 +397,7 @@ mod tests {
 
     #[test]
     fn old_ini_without_mouse_entries_falls_back_to_builtins() {
-        // 兼容性：只有键盘条目的旧 ini（§12.9 首版）在新程序里照常加载——
+        // 兼容性：只有键盘条目的旧 ini在新程序里照常加载——
         // 鼠标没有覆盖 → 回退内置名，不报错、不丢功能。
         let path = temp_ini("old");
         std::fs::write(&path, "Space = 空格\n").unwrap();

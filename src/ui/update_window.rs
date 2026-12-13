@@ -44,6 +44,7 @@ fn content(
     let urls = urls.clone();
     let text = Element::text_input(body, "")
         .multiline()
+        .read_only()
         .wrap(true)
         .font_size(tokens::FONT_MD)
         .frameless()
@@ -54,9 +55,17 @@ fn content(
         .width_match();
 
     let update = Element::button("更新").on_click(move |ctx| {
-        ctx.request_close();
-        if let Err(e) = crate::update::task::start_download(&sender, &urls) {
-            log::warn!("发起更新下载失败：{e}");
+        // 先确认后台任务已受理再关窗：失败时保留说明窗，避免窗口消失且没有任何提示。
+        match crate::update::task::start_download(&sender, &urls) {
+            Ok(()) => ctx.request_close(),
+            Err(e) => {
+                log::warn!("发起更新下载失败：{e}");
+                crate::platform::win_util::text_result_box(
+                    0,
+                    "无法开始更新",
+                    &format!("{e}\r\n\r\n请稍后从「关于」页重试。"),
+                );
+            }
         }
     });
     let cancel = Element::button("取消")
@@ -74,9 +83,9 @@ fn content(
         )
         .child(
             // ★ 说明区**自己就是滚动容器**（多行文本框内部滚），外面不许再套
-            //   `Element::scroll()`：外层滚动按无界高度测量子节点，文本框拿不到确定
-            //   高度，会缩成一小块、余下全留白，外层还多出一条滚动条（真机现象）。
-            //   形状与脚本文本窗的信息档一致（`ui::script_dialog::content_tree`）。
+            // `Element::scroll()`：外层滚动按无界高度测量子节点，文本框拿不到确定
+            // 高度，会缩成一小块、余下全留白，外层还多出一条滚动条（真机现象）。
+            // 形状与脚本文本窗的信息档一致（`ui::script_dialog::content_tree`）。
             text,
         )
         .child(
@@ -104,7 +113,7 @@ mod tests {
         &all[..cut]
     }
 
-    /// ★ 回归（2026-10-31 真机）：说明窗的正文只占一小块、余下大片空白，还多出一条
+    /// ★ 回归（真机）：说明窗的正文只占一小块、余下大片空白，还多出一条
     /// 垂直滚动条。原因是在多行文本框外面又套了一层 `Element::scroll()`：外层按无界
     /// 高度测量子节点，文本框拿不到确定高度就缩成一小块，剩余空间成了外层滚动视口。
     /// 判据两条：源码里不许再有外层滚动容器；真实排版下文本区必须吃满剩余高度与宽度。
@@ -138,7 +147,7 @@ mod tests {
             .collect();
         assert_eq!(kids.len(), 3, "应为「标题 + 文本区 + 按钮行」三段");
         // ★ 文本区必须是**文本框本身**（叶子），外面包一层滚动容器正是这次的缺陷：
-        //   容器自己铺满、把文本框压成一小块，还多出一条外层滚动条。
+        // 容器自己铺满、把文本框压成一小块，还多出一条外层滚动条。
         let area_node = tree.get(node.children[1]).expect("文本区节点");
         assert!(
             area_node.children.is_empty(),

@@ -1,4 +1,4 @@
-//! ★ 四类鼠标特效宿主共用的**唯一脚本实例核心**（2026-09-27 用户口径：
+//! ★ 四类鼠标特效宿主共用的**唯一脚本实例核心**（用户口径：
 //! 「鼠标拖尾、悬浮标、点击效果，本质上都是鼠标效果，本来就是同一套系统」）。
 //!
 //! 此前拖尾（`LuaEffect`）、悬浮标（`HoverDotInstance`）、点击效果（`ScriptedClick`）
@@ -19,8 +19,8 @@
 //! | 点击效果 | 脚本写了 `on_move` → **常驻**（采样流喂 `on_move`）；只写 `on_press` → 每次按下生成一个实例（`MAX_AGE_S` 兜底） | 实时指针 | 转发 / 出生 = 按下 |
 //! | 独立卡片 | 常驻，另收 `on_key`/`on_mouse_down` | 实时指针 | `on_mouse_down` |
 //!
-//! ★ 生命周期跟随脚本能力（2026-09-28 用户口径：「脚本声明自己要调用什么能力，
-//!   生命周期就该由它决定」）——文件夹只决定 UI 归属，不影响底层行为。
+//! ★ 生命周期跟随脚本能力（用户口径：「脚本声明自己要调用什么能力，
+//! 生命周期就该由它决定」）——文件夹只决定 UI 归属，不影响底层行为。
 //!
 //! 于是**同一个脚本放哪个文件夹效果都一样**：事件流、`dt` 刻度（固定步长 `FIXED_DT`
 //! 秒）、环境变量（`cursor_*`/`origin_*`/`host`/`wall_ms`）完全一致；脚本用 `origin_*`
@@ -307,7 +307,7 @@ impl FxCore {
         self.elapsed
     }
 
-    /// 脚本是否实现了 `on_move`（**轨迹语义判据**，2026-09-28 用户口径：
+    /// 脚本是否实现了 `on_move`（**轨迹语义判据**，用户口径：
     /// 「生命周期应该由脚本声明自己要调用什么能力来决定」）。
     ///
     /// 实现了 `on_move` = 脚本靠采样流累积内容（累积池），宿主必须给**常驻待遇**：
@@ -575,7 +575,7 @@ end
     /// 四个挂载点共用的临时 lua 根：`root/<dir>/probe.lua` 写的都是同一份字节。
     ///
     /// **脚本实现了几种鼠标语义，就该被调用几种，且四类宿主都得派发全套**
-    /// （用户口径 2026-09-28：「一个脚本要能调用我们绝大部分功能」）。
+    /// （用户口径：「一个脚本要能调用我们绝大部分功能」）。
     ///
     /// 三种鼠标功能本来就都是 Lua 写的——**差别只在脚本实现了哪个回调**：
     /// `on_move` = 拖尾语义、`on_press` = 点击语义、常驻产出 = 悬浮标语义。
@@ -670,8 +670,8 @@ end
     }
 
     /// ★ 这才是用户诉求的真实形状——**移动的是文件，不是宿主配置**。早先的
-    ///   `same_script_draws_identically_under_all_hosts` 只换了 `host` 字符串，
-    ///   证明不了"文件丢进目录就被扫到、被正确的宿主驱动"这一段。
+    /// `same_script_draws_identically_under_all_hosts` 只换了 `host` 字符串，
+    /// 证明不了"文件丢进目录就被扫到、被正确的宿主驱动"这一段。
     fn mount_points(body: &str, dirs: &[&str]) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!(
             "curseen_mounts_{}_{:x}",
@@ -687,7 +687,7 @@ end
         root
     }
 
-    /// **同一个鼠标脚本丢进任何目录都该有效果**（用户口径 2026-09-28）。
+    /// **同一个鼠标脚本丢进任何目录都该有效果**（用户口径）。
     ///
     /// 矩阵 = 四个挂载点 × 各自宿主，每格都必须产出绘制指令：
     /// `MouseTrail/`→拖尾、`HoverDot/`→悬浮标、`ClickFx/`→点击效果、`scripts/`→复合常驻。
@@ -715,7 +715,6 @@ end
             w: screen.0,
             h: screen.1,
         };
-        let mut rng = crate::core::math::Rng::new(7);
 
         // ① 拖尾宿主从 `MouseTrail/` 加载
         let mut trail =
@@ -725,7 +724,6 @@ end
         for i in 0..4 {
             let elapsed = (i as f32 + 1.0) / 60.0;
             let ctx = &mut super::super::effects::EffectCtx {
-                rng: &mut rng,
                 screen: rect,
                 elapsed,
                 spawn_batch: 1,
@@ -740,7 +738,6 @@ end
                 ctx,
             );
             let ctx = &mut super::super::effects::EffectCtx {
-                rng: &mut rng,
                 screen: rect,
                 elapsed,
                 spawn_batch: 0,
@@ -805,7 +802,7 @@ end
     /// 反例：**贴图右键菜单脚本**（`role = "image"`，只有 `run(ctx, params)`）
     /// 丢进 `MouseTrail/` —— 不许有任何鼠标效果。
     ///
-    /// 用户口径（2026-09-28）："贴图右键菜单脚本放进鼠标拖尾里不应该有效果"。
+    /// 用户口径："贴图右键菜单脚本放进鼠标拖尾里不应该有效果"。
     /// 两条判据缺一不可：① 加载了也不画；② **鼠标下拉压根不列出它**——
     /// 只做 ① 的话用户会看到一个"选了没反应"的条目，比看不见更糟。
     #[test]
@@ -830,7 +827,6 @@ function run(ctx, params) return true end
             super::super::effects::lua_effect::LuaEffect::new(&root.join("MouseTrail"), "probe")
                 .expect("脚本合法应加载成功");
         let mut list = DrawList::new();
-        let mut rng = crate::core::math::Rng::new(9);
         let rect = crate::core::geometry::Rect {
             x: 0.0,
             y: 0.0,
@@ -838,7 +834,6 @@ function run(ctx, params) return true end
             h: 1080.0,
         };
         let ctx = &mut super::super::effects::EffectCtx {
-            rng: &mut rng,
             screen: rect,
             elapsed: 0.1,
             spawn_batch: 1,
@@ -869,7 +864,7 @@ function run(ctx, params) return true end
         assert!(FxCore::load(&dir, "nope", "trail").is_err());
     }
 
-    /// ★ 回归锁（2026-09-28 新增「随机文字」）：本目录**唯一用文字**的特效。
+    /// ★ 回归锁（新增「随机文字」）：本目录**唯一用文字**的特效。
     ///
     /// 它走 `ctx:text_centered`（锚点 = 文字几何中心）——居中由渲染层按真实排版度量做，
     /// 模块层拿不到字体，自己算会偏半个字。本测试钉死三件事：① 脚本能加载并产出
@@ -908,7 +903,7 @@ function run(ctx, params) return true end
         }
     }
 
-    /// ★ 回归锁（2026-09-28 用户报告「悬浮标实心圆设置了不透明度没效果」）：
+    /// ★ 回归锁（用户报告「悬浮标实心圆设置了不透明度没效果」）：
     /// 真实 `HoverDot/solid.lua` + 8 位色跑全链——schema 声明 `alpha = true`、
     /// 脚本 `hex_to_rgb` 取第 4 值、`ctx:circle` 画进指令——`#FF000040` 的
     /// alpha 0x40 必须原样落在 Fill 颜色里（内层 u32 是 0xAARRGGBB）。

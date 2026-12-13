@@ -1,13 +1,13 @@
 //! 钩子线程的生命周期管理。
 //!
 //! 线程模型：
-//!   · 一个专门的 std::thread，启动后立即 SetThreadPriority(TIME_CRITICAL)
-//!   · 装 WH_KEYBOARD_LL（必须：全局快捷键的唯一入口）
-//!   · WH_MOUSE_LL **按需装卸**：只有确实有鼠标消费者时才装，见
-//!     [`set_mouse_hook_enabled`]。低级鼠标钩子即使什么都不做，系统也会把每一次
-//!     鼠标事件派发进来；全关时装着它，就是用户看到的"我没开鼠标功能它却在跑"。
-//!   · 跑标准 GetMessageW 循环（低钩子必须在装载线程泵消息才会被调用）
-//!   · 收到 WM_APP+3（停止信号）→ UnhookWindowsHookEx → PostQuitMessage → 线程结束
+//! · 一个专门的 std::thread，启动后立即 SetThreadPriority(TIME_CRITICAL)
+//! · 装 WH_KEYBOARD_LL（必须：全局快捷键的唯一入口）
+//! · WH_MOUSE_LL **按需装卸**：只有确实有鼠标消费者时才装，见
+//! [`set_mouse_hook_enabled`]。低级鼠标钩子即使什么都不做，系统也会把每一次
+//! 鼠标事件派发进来；全关时装着它，就是用户看到的"我没开鼠标功能它却在跑"。
+//! · 跑标准 GetMessageW 循环（低钩子必须在装载线程泵消息才会被调用）
+//! · 收到 WM_APP+3（停止信号）→ UnhookWindowsHookEx → PostQuitMessage → 线程结束
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc;
@@ -42,6 +42,12 @@ static MOUSE_HOOK: AtomicIsize = AtomicIsize::new(0);
 static HOOK_TID: AtomicU32 = AtomicU32::new(0);
 /// 鼠标钩子**期望**状态。UI 线程每帧对账写这里，线程启动时据此补装。
 static MOUSE_HOOK_WANTED: AtomicBool = AtomicBool::new(false);
+/// 钩子线程**彻底退出**信号（H1）：消息循环结束后置位。`stop()` 限时等它，
+/// 而不是无限 `join`——钩子线程若卡在某个回调里，无限 join 会让进程退不干净、
+/// 全局钩子继续装着，系统每次输入都要等钩子超时（表现为全系统键鼠卡顿）。
+static HOOK_EXITED: AtomicBool = AtomicBool::new(false);
+/// `stop()` 最多等钩子线程退出的时间。超时即放弃 join（进程退出时 OS 自动回收）。
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// 停止信号消息
 const WM_STOP_HOOKS: u32 = WM_APP + 3;
@@ -111,6 +117,15 @@ impl InputHook {
         let (ready_tx, ready_rx) = mpsc::channel::<Result<u32>>();
 
         let handle = thread::spawn(move || {
+            // RAII：无论正常退出还是早退，线程结束前都置退出信号（H1）。
+            struct ExitGuard;
+            impl Drop for ExitGuard {
+                fn drop(&mut self) {
+                    HOOK_EXITED.store(true, Ordering::Release);
+                }
+            }
+            let _exit_guard = ExitGuard;
+            HOOK_EXITED.store(false, Ordering::Release);
             unsafe {
                 let h = GetCurrentThread();
                 let _ = SetThreadPriority(h, THREAD_PRIORITY_TIME_CRITICAL);
@@ -198,7 +213,12 @@ impl InputHook {
         }
     }
 
-    /// 停止捕获并 join 线程（幂等）。
+    /// 停止捕获并**限时**等线程退出（幂等，H1）。
+    ///
+    /// ★ 过去无条件 `join`：钩子线程若卡在某个全局钩子回调里（回调有系统级时间预算，
+    /// 极端情况会挂住），`join` 永久等待 → 应用退不干净、全局钩子仍装着 → 全系统
+    /// 键鼠每次输入都要等钩子超时。现在最多等 [`STOP_WAIT`]（3s），超时就放弃 join：
+    /// 进程退出时 OS 会自动回收线程并卸载它的钩子，不会留下系统级残骸。
     pub fn stop(&mut self) {
         if let Some(th) = self.thread.take() {
             unsafe {
@@ -209,7 +229,17 @@ impl InputHook {
                     LPARAM(0),
                 );
             }
-            let _ = th.join();
+            let deadline = std::time::Instant::now() + STOP_WAIT;
+            while !HOOK_EXITED.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if HOOK_EXITED.load(Ordering::Acquire) {
+                let _ = th.join(); // 已确认退出，join 只是收尸，不会挂
+            } else {
+                // 超时放弃：drop JoinHandle = detach，OS 在进程退出时回收。
+                log::warn!("钩子线程 3s 内未退出，放弃等待（进程退出时由系统回收）");
+                drop(th);
+            }
         }
     }
 }

@@ -131,10 +131,10 @@ pub enum HotkeyField {
     Rect,
     Ellipse,
     Text,
-    /// ★ 序号贴纸（2026-10-01 新增，出厂**留空**）：切到「序号」工具，点一下盖一个
-    ///   带编号的圈。留空 = 停用（与其余各键的"空串即停用"同口径）。
+    /// ★ 序号贴纸（新增，出厂**留空**）：切到「序号」工具，点一下盖一个
+    /// 带编号的圈。留空 = 停用（与其余各键的"空串即停用"同口径）。
     Stamp,
-    /// 马赛克（2026-09-28 新增，出厂 `0`）。
+    /// 马赛克（新增，出厂 `0`）。
     Mosaic,
     Eraser,
     /// 截图与贴图。
@@ -145,7 +145,7 @@ pub enum HotkeyField {
     PinClip,
     /// ★ 长截图快捷键（开始 / 结束一键开关；空串 = 停用）。受「截图与贴图」卡总开关管辖。
     ShotScroll,
-    /// ★ 宽截图（向右滚，2026-10-01）。
+    /// ★ 宽截图（向右滚）。
     ShotScrollWide,
     /// 视频录制（开始 / 停止一键开关）。
     Record,
@@ -157,19 +157,19 @@ pub enum HotkeyField {
     RecordRegion,
     /// ★ MP4 时间裁剪快捷键（打开最近一次录像的裁剪窗；空串 = 停用）。
     RecordTrim,
-    /// ★ 纯录音快捷键（M4A，开始 / 停止一键开关， #3；空串 = 停用）。
+    /// ★ 纯录音快捷键（M4A，开始 / 停止一键开关，#3；空串 = 停用）。
     RecordAudio,
     /// 计时器开始 / 停止一键开关。
     Timer,
     /// 全屏放大开始 / 停止一键开关。
     FullscreenZoom,
-    /// 画中画放大开始 / 停止一键开关（2026-09-26 新增，出厂留空）。
+    /// 画中画放大开始 / 停止一键开关（新增，出厂留空）。
     PipToggle,
     /// 呼出便签（空串 = 停用）。
     Sticky,
     /// 呼出剪贴板历史面板（空串 = 停用）。
     Clipboard,
-    /// 显示/隐藏控制面板（空串 = 停用）。2026-09-25 起并入快捷键捕获体系：设置页的
+    /// 显示/隐藏控制面板（空串 = 停用）。 起并入快捷键捕获体系：设置页的
     /// 「快捷键」集合要求所有快捷键同一形状（点击捕获框），面板快捷键不再用文本框特例——
     /// 捕获期间信号先被清空、经 `apply_to` 落到配置后，旧面板快捷键当帧起就不再触发，
     /// 不会出现"捕获时按旧键把面板藏了"的竞态。
@@ -203,17 +203,17 @@ impl HotkeyField {
     }
 }
 
-/// 脚本热键的捕获目标（2026-09-29，`type = "hotkey"` 参数）。
+/// 脚本热键的捕获目标（`type = "hotkey"` 参数）。
 ///
 /// 与固定字段那套（[`HotkeyField`] + `hotkey_capture`）并行：固定字段的回写信号是
 /// 编译期一一对应的 `hk_*`，而脚本参数的 sig 是运行期随单元重建的——捕获态里
 /// 直接带上目标信号，`Runtime::try_capture_hotkey` 据此写回。
 ///
 /// ★ 判等只带 sig 一个字段：windui `Signal` 自带 `PartialEq`（槽位 + 代次），同一
-///   参数单元的 sig 两份句柄必等——互斥清理据此跳过"正在写新值的自己"。
-///   参数单元整批重建（换脚本/重开面板）后旧 sig 槽位回收、代次递增，旧捕获态
-///   的句柄不会再与任何新单元相等，往里 set 是无害空操作；捕获态本身随面板模型
-///   生命周期走（面板关闭即整模型销毁），不会跨面板残留。
+/// 参数单元的 sig 两份句柄必等——互斥清理据此跳过"正在写新值的自己"。
+/// 参数单元整批重建（换脚本/重开面板）后旧 sig 槽位回收、代次递增，旧捕获态
+/// 的句柄不会再与任何新单元相等，往里 set 是无害空操作；捕获态本身随面板模型
+/// 生命周期走（面板关闭即整模型销毁），不会跨面板残留。
 #[derive(Clone, PartialEq)]
 pub struct ScriptHotkeyCap {
     /// 回写目标信号（捕获完成后写入规范化按键串）。
@@ -242,7 +242,7 @@ fn keep_configured_device(devices: &mut Vec<String>, configured: &str) {
 /// 把"当前默认设备"从下拉列表里剔掉，列表只留**可显式钉死**的其它设备。
 ///
 /// ★ 必须排在 [`keep_configured_device`] **之后**：配置里钉的若正好是当前默认，
-///   先剔再补会把刚补进去的那台又留下，等于白做。
+/// 先剔再补会把刚补进去的那台又留下，等于白做。
 ///
 /// 剔掉之后，[`source_index`] 对"配置里就是那台默认设备"会自然落回
 /// [`AUDIO_SRC_DEFAULT`]（找不到 → `unwrap_or`）—— 这正是想要的：界面显示「默认 (…)」，
@@ -310,12 +310,12 @@ pub struct LuaExtSelector {
 /// 每脚本一张卡（不再有下拉/运行按钮）：`expanded` 持久化到 `config.ui.expanded["lua.<id>"]`，
 /// 参数写回 `config.lua_ext.params[id]`。
 ///
-/// ★ 标题开关 2026-09-27 起**所有 role 都有**（用户口径：`scripts/` 下每个脚本都要能
+/// ★ 标题开关起**所有 role 都有**（用户口径：`scripts/` 下每个脚本都要能
 /// 开关）。语义随 role 走，但控件形状一致：
 /// - `composite`：开关 = **运行**（常驻实例，写 `composite_active`）；
 /// - `image`：开关 = **贴图右键「脚本」里这一条是否出现**（写 `image_active`）。
 ///
-/// 两种都是"勾了就有可见/可运行的效果"，不是装饰——这是 2026-09-26 那句"没有副作用
+/// 两种都是"勾了就有可见/可运行的效果"，不是装饰——这是那句"没有副作用
 /// 就不许画控件"的同一把尺子，只是结论翻了个面：给手动动作配一个只管入口的开关，
 /// 正是用户要的开关。
 ///
@@ -344,7 +344,7 @@ impl LuaExtCard {
         format!("lua.{}", self.id)
     }
 
-    /// 这张卡是否属于「脚本开关」集合卡与脚本页的**共同收录范围**（2026-09-28）：
+    /// 这张卡是否属于「脚本开关」集合卡与脚本页的**共同收录范围**：
     /// 只收 `scripts/` 目录，且排除 `keysound`（键盘页「击键音效」卡专属）。
     /// MouseTrail/HoverDot/ClickFx 下的特效脚本由鼠标页三个专属下拉承接，同样不在内。
     ///
@@ -430,6 +430,12 @@ pub const TEMP_CLEANUP_DAYS: [u32; 4] = [0, 7, 30, 180];
 /// 「自动清理」下拉的显示名（与 [`TEMP_CLEANUP_DAYS`] 同序）。
 pub const TEMP_CLEANUP_LABELS: [&str; 4] = ["永不", "7天之前", "30天之前", "180天之前"];
 
+/// 键盘桌宠 6 种官方眼状态（DDNet 0.6 图集第 3 行第 2..7 列）。
+/// UI 下拉显示名 / `config.keyboard_pet.expression` 字符串互转共用，与
+/// `modules::keyboard_pet` 的 `ORDER` 同序。
+pub const KBPET_EYE_STATES: [&str; 6] = ["normal", "happy", "surprise", "angry", "pain", "dead"];
+pub const KBPET_EYE_LABELS: [&str; 6] = ["普通", "开心", "惊讶", "愤怒", "痛苦", "闭眼"];
+
 /// 面板全部控件的信号集合。
 #[derive(Clone)]
 pub struct PanelModel {
@@ -440,24 +446,34 @@ pub struct PanelModel {
     /// 自动清理下拉下标（指向 [`TEMP_CLEANUP_DAYS`]；0 = 永不）。
     pub temp_cleanup: Signal<usize>,
 
-    // ── 虚拟键盘 · 直播捕获（B6 / B15，UI 挂在键盘页 vk 卡「直播捕获」子卡）──
+    // ── 虚拟键盘 · 直播捕获（UI 挂在键盘页 vk 卡「直播捕获」子卡）──
     /// 键盘画在哪（写 `config.live.mode`）：0 桌面 / 1 独立窗口 / 2 浏览器源。
     /// ★ 三选一而不是三个开关：同一份键盘只出现在一个表面上，互斥关系由这一格承担。
     pub live_mode: Signal<usize>,
     /// 抠图底色（写 `config.live.bg`，alpha 一律钉 255——窗口捕获不吃透明）。
     pub live_bg: Signal<Color>,
     /// 浏览器源**实际**地址（「复制地址」按钮读它）。★ 必须是信号：首选端口被占时
-    /// 服务会顺延（`web_out` 的端口回退），起始值只是配置里的首选，服务起来后由
+    /// 服务会顺延（`web_out` 的端口回退），始值只是配置里的首选，服务起来后由
     /// 运行时回灌真实地址。**必须带 `http://`**——直播姬会自动补 https，补成 https
-    /// 后页面直接加载失败（2026-11-17 真机实测）。
+    /// 后页面直接加载失败（真机实测）。
     pub live_url: Signal<String>,
     /// 浏览器源帧尺寸（只读展示，如 `1484 × 396`）。**这一格的数字就是直播软件里
     /// 「浏览器源」该填的宽高**——填对了键盘正好铺满，不用自己量。随键盘方案/键帽尺寸
     /// 实时更新（帧尺寸一变，发布路径回灌这里）。
     pub live_out_size: Signal<String>,
 
+    // ── 键盘桌宠 · 直播捕获（独立于虚拟键盘那一套，可两路同时开）──
+    /// 桌宠画在哪（写 `config.pet_live.mode`）：0 桌面 / 1 独立窗口 / 2 浏览器源。
+    pub pet_live_mode: Signal<usize>,
+    /// 桌宠抠图底色（写 `config.pet_live.bg`）。
+    pub pet_live_bg: Signal<Color>,
+    /// 桌宠浏览器源的实际地址（端口顺延后回灌）。
+    pub pet_live_url: Signal<String>,
+    /// 桌宠浏览器源的帧尺寸（只读展示）。
+    pub pet_live_out_size: Signal<String>,
+
     // ── 设置页 · 录制提示 ──
-    /// ★ 录制倒计时桌面横幅（录屏/GIF/录音共用一个开关，2026-11-16 用户拍板：
+    /// ★ 录制倒计时桌面横幅（录屏/GIF/录音共用一个开关，用户拍板：
     /// 提示文案全功能统一「即将开始 N」+ 可关）。写 `config.general.show_countdown`。
     pub show_countdown: Signal<bool>,
 
@@ -507,7 +523,7 @@ pub struct PanelModel {
     pub sound_choices: Signal<Vec<String>>,
     /// ★ 五键**共享音量**（0..=100，滑条装比例、配置装真实量纲）。
     ///
-    /// 2026-09-25 单卡化：每键音量是过度细分（1.0 本就是全局音量），收成一行；
+    /// 单卡化：每键音量是过度细分（1.0 本就是全局音量），收成一行；
     /// `apply_to` 把它写进五键绑定 + `trail.sound_volume`（保持 legacy 字段同步，
     /// 不再 stale）。初值取「第一个启用键的音量」，全关时取 `trail.sound_volume`。
     pub sound_volume: Signal<f32>,
@@ -530,7 +546,7 @@ pub struct PanelModel {
     ///
     /// ★ **每张卡一个独立信号**。这里绝不能写成 `[signal(v); N]`——数组重复语法
     /// 只求值一次，N 张卡会共用同一个句柄，表现就是"点一个全部展开"（真实事故）。
-    /// 出厂默认见 `core::config::default_card_expanded`（2026-09-25 晚起一律收起）。
+    /// 出厂默认见 `core::config::default_card_expanded`（一律收起）。
     pub card_expanded: BTreeMap<&'static str, Signal<bool>>,
     /// `card_expanded` 查不到时的兜底信号。正常路径不会走到（`CARD_IDS` 全量播种），
     /// 存一个真信号只是为了让 [`PanelModel::expand`] 不必返回 `Option`（本项目禁 panic）。
@@ -538,7 +554,7 @@ pub struct PanelModel {
 
     // ── 击键回显 ──
     pub placement: Signal<usize>,
-    /// ☆ 2026-09-21 收敛：四根偏移→两根（水平/垂直，与画中画放大同型）。
+    /// ☆ 收敛：四根偏移→两根（水平/垂直，与画中画放大同型）。
     /// 字段保留全部四个（落盘结构不动，老配置自然兼容）：
     /// 水平偏移驱动 left/right 中被方位选中的那根，垂直驱动 top/bottom 中的那根；
     /// 另一侧恒为 0。面板上只露两根。
@@ -546,7 +562,7 @@ pub struct PanelModel {
     pub offset_bottom: Signal<f32>,
     pub offset_left: Signal<f32>,
     pub offset_right: Signal<f32>,
-    /// 镜像文本（2026-09-25 §35 全滑条三件套）：与左边的滑条信号绑同一份配置，
+    /// 镜像文本：与左边的滑条信号绑同一份配置，
     /// 在 `apply_to` 经 [`slider_pair_sync`] 对账。下方各滑条字段同款，不再重复注释。
     pub offset_left_text: Signal<String>,
     pub offset_bottom_text: Signal<String>,
@@ -593,7 +609,7 @@ pub struct PanelModel {
     pub hk_mosaic: Signal<String>,
     /// 序号贴纸键（= 屏幕页「快捷键」子卡那一行标签「序号」，空串 = 停用）。
     ///
-    /// ★ 2026-10-01 新增：序号工具此前只有工具栏图标一个入口。
+    /// ★ 新增：序号工具此前只有工具栏图标一个入口。
     pub hk_stamp: Signal<String>,
     /// 截图键（= 屏幕页那一行标签「截图」，空串 = 停用）。
     pub hk_shot: Signal<String>,
@@ -619,23 +635,44 @@ pub struct PanelModel {
     /// MP4 时间裁剪快捷键（打开最近一次录像的裁剪窗；空串 = 停用）。
     pub hk_record_trim: Signal<String>,
     /// 纯录音快捷键（M4A 一键开关；空串 = 停用，且这是唯一闸门——不受视频录制卡
-    /// 总开关管辖，2026-11-16 晚实测拍板）。
+    /// 总开关管辖，实测拍板）。
     pub hk_record_audio: Signal<String>,
-    /// 计时器**快捷键**（**开始 / 停止**一键开关；空串 = 停用）。2026-09-27 起出厂留空。
+    /// 计时器**快捷键**（**开始 / 停止**一键开关；空串 = 停用）。 起出厂留空。
     ///
     /// 与录屏快捷键同款语义：没有独立的总开关，**快捷键为空串即停用**。理由见
     /// `ui::pages::capture` 的模块文档（原 pages::record 已并入）——"勾了开关但快捷键是空的"是一种只能骗用户点的死态。
     pub hk_timer: Signal<String>,
-    /// 全屏放大的启停快捷键（2026-09-26 起出厂留空，用户自配；Esc 脱身不依赖它）。
+    /// 全屏放大的启停快捷键（出厂留空，用户自配；Esc 脱身不依赖它）。
     pub hk_fullscreen_zoom: Signal<String>,
-    /// 画中画放大的启停快捷键（2026-09-26 新增，出厂留空）。
+    /// 画中画放大的启停快捷键（新增，出厂留空）。
     pub hk_pip_toggle: Signal<String>,
-    // （放大镜倍率的 Ctrl+Win+滚轮 是内置快捷键，无信号、无配置——见
-    //  `platform::input::mouse` 的 WM_MOUSEWHEEL 注释。）
+    // （放大镜倍率的 Ctrl+Win+滚轮是内置快捷键，无信号、无配置——见
+    // `platform::input::mouse` 的 WM_MOUSEWHEEL 注释。）
 
     // ── 屏幕页 · 截图与贴图 ──
     /// 贴图历史环容量（下标 → `PIN_CAP_VALUES`）。
     pub pin_cap: Signal<usize>,
+    /// ★ 截图自动加边框档位（用户口径，下标 → `BORDER_MODE_VALUES`）：
+    /// `无 / 单层 / 双层`。选了档位后每次截图完成，产物四周烘 1px/层实色边框进像素
+    /// （另存 / 复制 / 贴图都带着）。背景：白底截图贴白底文档边界消失——这是可读性
+    /// 功能，不是美化；双层一深一浅，任何背景色下至少有一层能和背景拉开（与贴图窗
+    /// 两层描边同一结论）。撕边 / 阴影两案已评估为锦上添花，不做。
+    pub shot_border_mode: Signal<usize>,
+    /// 边框第一层（紧贴图片）颜色，出厂纯黑。取色器回写走 `color_hex`（不透明 6 位、
+    /// 带透明 8 位；与 `hex_to_color` 严格互逆，"打开面板什么都不动"不能被判成改过）。
+    pub shot_border_color: Signal<Color>,
+    /// 边框第二层（外围）颜色，出厂纯白；仅"双层"档使用。
+    pub shot_border_color_outer: Signal<Color>,
+
+    // ── 屏幕页 · GIF录制 ──
+    /// ★ GIF 边框线档位（用户口径，下标 → `BORDER_MODE_VALUES`）。
+    /// **GIF 独立配置**（`gif.border_*`），不与「截图与贴图」卡的边框联动——模块自治：
+    /// "我们只是复用那些 UI 和函数，而不是让截图控制 gif"。出厂"无"。
+    pub gif_border_mode: Signal<usize>,
+    /// GIF 边框第一层（紧贴画面）颜色，出厂纯黑。
+    pub gif_border_color: Signal<Color>,
+    /// GIF 边框第二层（外围）颜色，出厂纯白；仅"双层"档使用。
+    pub gif_border_color_outer: Signal<Color>,
 
     // ── 屏幕页 · 视频录制 ──
     /// 帧率档下标（指向 `RECORD_FPS_LABELS`）。
@@ -651,7 +688,7 @@ pub struct PanelModel {
     pub rec_cursor: Signal<bool>,
     /// 麦克风来源**三态**下标：0=关闭，1=跟随系统默认，2..= `rec_mic_devices[i - 2]`。
     ///
-    /// 与系统声音的来源合成一个下拉（用户口径 2026-09-19）：原来"开关 + 来源"两行说的是
+    /// 与系统声音的来源合成一个下拉（用户口径）：原来"开关 + 来源"两行说的是
     /// 同一件事，且"选着设备却把开关关了"是一种能存进配置的矛盾态。
     pub rec_mic_source: Signal<usize>,
     /// 系统声音来源三态下标，偏移同 [`Self::rec_mic_source`]。
@@ -737,11 +774,98 @@ pub struct PanelModel {
     /// 全屏避让（全局 `Config::overlay`；前台全屏应用时覆盖层让位，取消勾选则压上去）。
     pub vk_fullscreen_avoid: Signal<bool>,
 
+    // ── 键盘桌宠（PNG 图层式形象，独立模块 `modules::keyboard_pet`）──
+    /// 功能开关（父卡标题行）。
+    pub keyboard_pet_enabled: Signal<bool>,
+    /// 可选形象：扫描 `assets/KeyboardPet/skins/` 下的 PNG（换形象 = 换文件名）。
+    /// 信号化以便目录监听重扫后原地替换（见 [`PanelModel::reload_asset_lists`]）。
+    pub keyboard_pet_skin_names: Signal<Vec<String>>,
+    /// 当前形象在 [`PanelModel::keyboard_pet_skin_names`] 里的下标。
+    pub keyboard_pet_skin: Signal<usize>,
+    /// 桌宠布局条目快照（`assets/KeyboardPet/layouts/`，与虚拟键盘解耦）。
+    /// 下拉显示名走 [`PanelModel::keyboard_pet_layout_names`] 信号，配置 id 从这份取。
+    pub pet_schemes: Vec<SchemeEntry>,
+    /// 键盘布局选项 + 当前下标（来源 `assets/KeyboardPet/layouts/`）。
+    pub keyboard_pet_layout_names: Signal<Vec<String>>,
+    pub keyboard_pet_layout: Signal<usize>,
+    /// 3D旋转：X 俯仰 / Y 偏航 / Z 平面旋转（度，-180~180；人物与键盘整场景一起转，
+    /// 卡名因此是「3D旋转」而非「键盘视角」）。
+    pub keyboard_pet_rot_x: Signal<f32>,
+    pub keyboard_pet_rot_x_text: Signal<String>,
+    pub keyboard_pet_rot_y: Signal<f32>,
+    pub keyboard_pet_rot_y_text: Signal<String>,
+    pub keyboard_pet_rot_z: Signal<f32>,
+    pub keyboard_pet_rot_z_text: Signal<String>,
+    /// 行为方案选项 + 当前下标（只调"什么条件下执行什么动作"）。
+    /// 选项直接来自 `behaviors/` 下的文件名；随包默认即 `default.json`。
+    pub keyboard_pet_behavior_names: Signal<Vec<String>>,
+    pub keyboard_pet_behavior: Signal<usize>,
+    /// 三类可独立替换的 DDNet 图集（与皮肤/布局/行为同属「组合方案」）：
+    /// 武器 game.png、头顶 emoticons.png、粒子 particles.png。
+    /// 选项直接来自各自目录下的文件名，随包默认即 `<kind>/default.png`。
+    pub keyboard_pet_weapon_sheet_names: Signal<Vec<String>>,
+    pub keyboard_pet_weapon_sheet: Signal<usize>,
+    pub keyboard_pet_emote_sheet_names: Signal<Vec<String>>,
+    pub keyboard_pet_emote_sheet: Signal<usize>,
+    pub keyboard_pet_particle_sheet_names: Signal<Vec<String>>,
+    pub keyboard_pet_particle_sheet: Signal<usize>,
+    /// 形象整体色相旋转（-180~180 度），写 config、烘进位图。
+    pub keyboard_pet_hue: Signal<f32>,
+    /// 游戏官方表情开关（emoticons.png：唤醒/连击/撞墙/睡眠头顶浮起）。
+    pub keyboard_pet_emotes: Signal<bool>,
+    /// 常驻眼睛表情下拉索引（6 种官方眼：normal/happy/surprise/angry/pain/dead），
+    /// 绑 config.keyboard_pet.expression。事件联动的临时表情仍会压过它、到点回落。
+    pub keyboard_pet_expression: Signal<usize>,
+    pub keyboard_pet_hue_text: Signal<String>,
+    /// 键盘风格卡片：键帽/按下/描边/底板颜色 + 圆角/字号比例（空 hex = 内建默认）。
+    pub keyboard_pet_key_fill: Signal<Color>,
+    pub keyboard_pet_key_pressed: Signal<Color>,
+    pub keyboard_pet_key_border: Signal<Color>,
+    /// 键帽文字颜色（空 = 内建默认，面板里用全透明表示）。
+    pub keyboard_pet_key_text: Signal<Color>,
+    pub keyboard_pet_frame_fill: Signal<Color>,
+    pub keyboard_pet_key_radius: Signal<f32>,
+    pub keyboard_pet_key_radius_text: Signal<String>,
+    pub keyboard_pet_key_font: Signal<f32>,
+    pub keyboard_pet_key_font_text: Signal<String>,
+    /// 键盘风格 6 项里的气泡三项：颜色 / 文字大小（屏幕 px）/ 文字颜色。
+    pub keyboard_pet_bubble_fill: Signal<Color>,
+    pub keyboard_pet_bubble_font: Signal<f32>,
+    pub keyboard_pet_bubble_font_text: Signal<String>,
+    pub keyboard_pet_bubble_text: Signal<Color>,
+    /// 气泡描边色（空 = 内建半透明深灰）。
+    pub keyboard_pet_bubble_border: Signal<Color>,
+    /// Q 弹速率（0 = 关闭，1~10 速度倍率，5.0 出厂）+ 文本框（slider_row 三件套）。
+    pub keyboard_pet_jelly_speed: Signal<f32>,
+    pub keyboard_pet_jelly_speed_text: Signal<String>,
+    /// 人物比例（0.5~5.0，1.0 出厂）：放「形象调整」，只缩放 tee（含手）不改键盘。
+    pub keyboard_pet_pet_scale: Signal<f32>,
+    pub keyboard_pet_pet_scale_text: Signal<String>,
+    /// 活动宽度（人物宽度，1~10，出厂 3）：人物离中央的单侧活动范围。
+    pub keyboard_pet_activity_width: Signal<f32>,
+    pub keyboard_pet_activity_width_text: Signal<String>,
+    /// 走动等待（秒，5~30，出厂 5）：最后一次键鼠活动后多久才起身走动。
+    pub keyboard_pet_wander_wait: Signal<f32>,
+    pub keyboard_pet_wander_wait_text: Signal<String>,
+    /// 键盘比例（0.5~5.0，1.0 出厂）：放「键盘风格」，只缩放键盘板（含鼠标件）。
+    pub keyboard_pet_key_size: Signal<f32>,
+    pub keyboard_pet_key_size_text: Signal<String>,
+    /// 人物与键盘距离（人物高度 %，-50~100，0 = 出厂贴合；负值键盘叠到脚上）。
+    pub keyboard_pet_kb_gap: Signal<f32>,
+    pub keyboard_pet_kb_gap_text: Signal<String>,
+    /// 水平/垂直偏移（占屏幕宽/高的百分比，-25~25）。
+    pub keyboard_pet_offset_x: Signal<f32>,
+    pub keyboard_pet_offset_x_text: Signal<String>,
+    pub keyboard_pet_offset_y: Signal<f32>,
+    pub keyboard_pet_offset_y_text: Signal<String>,
+    /// 贴哪个角（`PLACEMENTS` 下标，与击键回显同一套取值）。
+    pub keyboard_pet_placement: Signal<usize>,
+
     // ── 快捷键捕获态（纯 UI 状态，不落盘）──
     /// 当前正在捕获的快捷键字段；`None` = 没有框在捕获。点击某个快捷键框把它设成 `Some(field)`
     /// （同时清空该框对应信号），`Runtime::frame()` 拦截到下一个按键就写回信号并清零。
     pub hotkey_capture: Signal<Option<HotkeyField>>,
-    /// 脚本热键捕获态（2026-09-29）：`type = "hotkey"` 参数的捕获框点下后置 Some，
+    /// 脚本热键捕获态：`type = "hotkey"` 参数的捕获框点下后置 Some，
     /// `Runtime::try_capture_hotkey` 拦到按键写回 [`ScriptHotkeyCap::sig`] 并清零。
     /// 与 `hotkey_capture` 互斥使用（同一时刻至多一个捕获框在等键）。
     pub script_hotkey_cap: Signal<Option<ScriptHotkeyCap>>,
@@ -751,6 +875,13 @@ pub struct PanelModel {
     /// 新信号，页码必须活在配置里才能跨开关/跨进程存活；由 `panel::build` 用它做导航
     /// 与内容切换，`apply_to` 每帧 diff 回配置，随防抖落盘。
     pub page: Signal<usize>,
+    /// ★ **已经访问过的页**（下标集合）：面板内容区按页惰性建树用——没访问过的页**一棵
+    /// 节点都不建**（省下面板的大头内存），访问过的页**留在树上**（滚动位置、搜索词、
+    /// 展开态都还在，来回切页不丢状态）。
+    ///
+    /// ★ 它是**纯界面状态**、不落盘：面板每次打开都是新的一套（与"滚动位置重置"同口径）。
+    /// 初值 = 打开面板时所在的那一页（那一页必须当场就有内容）。
+    pub visited_pages: Signal<Vec<usize>>,
     /// 击键回显卡片开关（唯一开关 → `key_display.enabled`）。
     pub enabled_key: Signal<bool>,
     /// 屏幕标注卡片开关（唯一开关 → `drawing.enabled`）。
@@ -772,14 +903,14 @@ pub struct PanelModel {
     pub note_font_sz_text: Signal<String>,
     /// 打开控制面板的快捷键（空串 = 停用）。
     pub panel_hotkey: Signal<String>,
-    // ── 计时器（docs/DESIGN.md §1 #15）──
+    // ── 计时器──
     /// 计时器模式下标：0 正计时 / 1 倒计时（→ `global.timer.mode`）。
-    /// 2026-09-25 起绑在卡片**标题栏**下拉（功能级选择器，与击键回显的模式同款先例）；
+    /// 起绑在卡片**标题栏**下拉（功能级选择器，与击键回显的模式同款先例）；
     /// 番茄钟同日整体删除（用户口径），老配置残留 `"pomodoro"` 在这里落回 0 正计时。
     pub timer_mode: Signal<usize>,
     /// 倒计时时长（秒，→ `global.timer.duration_sec`；只对倒计时生效，正计时没有终点）。
     pub timer_duration: Signal<f32>,
-    /// 时长输入框的镜像文本（2026-09-25）：滑条之外的第二入口，补"1–3600 秒量程下
+    /// 时长输入框的镜像文本：滑条之外的第二入口，补"1–3600 秒量程下
     /// 1px ≈ 18s 点不到精确秒"的精度短板。与 `timer_duration` 绑同一份配置，两边在
     /// [`Self::apply_to`] 对账（谁与配置偏离谁赢）——这里只存字符串原样，前导零等
     /// 打字中间态不被回写打架。
@@ -858,8 +989,8 @@ pub struct PanelModel {
     pub ksound_params: Signal<Vec<EffectParamCell>>,
     /// 上一次生效的脚本 id（检测"换了脚本"→ 重建参数单元）。
     last_ksound_script: Rc<RefCell<String>>,
-    // （「音效文件夹 / 音效文件」两行与其信号已删——2026-09-25 起统一为脚本参数里的
-    //   `file` 浏览按钮，浏览即引用：程序目录内记便携相对路径，外部记绝对路径。）
+    // （「音效文件夹 / 音效文件」两行与其信号已删—— 起统一为脚本参数里的
+    // `file` 浏览按钮，浏览即引用：程序目录内记便携相对路径，外部记绝对路径。）
 }
 
 /// 击键音效的参数单元 = 脚本 schema × 该脚本已存的参数 × 素材目录扫描结果。
@@ -881,7 +1012,7 @@ fn ks_build_cells(
 
 /// 击键音效的参数候选：出厂素材目录（`assets/Sounds`）里的文件名列表（值 = 显示名 = 文件名）。
 ///
-/// ★ 2026-09-25 二次改版：浏览即引用、无中转目录，`ctx.sounds` 恒指出厂素材——
+/// ★ 二次改版：浏览即引用、无中转目录，`ctx.sounds` 恒指出厂素材——
 /// 所以这里不再吃参数，直接扫出厂目录。
 fn ks_sound_choices() -> Vec<(String, String)> {
     crate::modules::key_sound::wav_filenames(&crate::core::paths::sounds_dir().to_string_lossy())
@@ -893,11 +1024,11 @@ fn ks_sound_choices() -> Vec<(String, String)> {
 /// 扫 `assets/lua` 构建脚本页的全部卡片（单脚本卡 + 包卡），按 id 排序。
 ///
 /// ★ 从 [`PanelModel::from_config`] 里抽出来：**面板打开时**调一次，目录监听
-///   再调一次（见 [`PanelModel::reload_lua_cards`]； 已删「刷新」按钮）——两处必须是同一份构建，
-///   否则"刷新出来的东西"和"重启后看到的"会悄悄不一样。
+/// 再调一次（见 [`PanelModel::reload_lua_cards`]；已删「刷新」按钮）——两处必须是同一份构建，
+/// 否则"刷新出来的东西"和"重启后看到的"会悄悄不一样。
 pub(crate) fn build_lua_cards(cfg: &Config, dir: &std::path::Path) -> Vec<LuaExtCard> {
     // ── Lua 扩展页签：扫描 `assets/lua`。
-    //   `scripts/<Pack>/` 下的直接 `.lua` 聚合成**一张包卡**；其余脚本仍一脚本一卡。
+    // `scripts/<Pack>/` 下的直接 `.lua` 聚合成**一张包卡**；其余脚本仍一脚本一卡。
     let mut lua_ext_catalog = crate::scripting::registry_ext::LuaExtRegistry::new(dir);
     lua_ext_catalog.scan();
     let mut lua_cards: Vec<LuaExtCard> = Vec::new();

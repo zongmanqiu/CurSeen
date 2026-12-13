@@ -17,6 +17,34 @@ pub struct ScriptingEngine {
     /// 这类子目录脚本），未加载过脚本时回落到 `scripts_dir`。
     /// ★ 用 `RefCell`：`load_script` 是 `&self`，全链路十来个调用方不值得为它改签名。
     fs_base: std::cell::RefCell<PathBuf>,
+    /// `virtual_screen()` 的秒级缓存：内含 GetSystemMetrics 系统调用，
+    /// 结果只在插拔显示器/改分辨率时变化，旧实现进了**每个特效实例的每帧路径**
+    /// （N 实例 × 60fps 就是每秒 N×60 次系统调用；第四轮审查报告 ）。显示布局的
+    /// 响应延迟从 1 帧容忍到 1 秒，对脚本绘制无实际影响。
+    screen_cache: std::cell::Cell<Option<(std::time::Instant, (i32, i32))>>,
+    /// update_env 的上次注入值（增量 set：值没变就跳过 mlua 的表查找与类型转换）。
+    env_last: std::cell::RefCell<EnvLast>,
+    /// 最近一次注入的本地时区偏移（分钟）；每次 set_wall_ms 刷新，不跨 DST 长期缓存。
+    tz_offset_min: std::cell::Cell<Option<i32>>,
+}
+
+/// [`ScriptingEngine::update_env`] 的上次注入值（增量 set 判据）。
+/// 字段口径与注入的全局一一对应；`mouse_x/y` 与 `cursor_x/y` 同值，随 cursor 一起记。
+///
+/// ★ `injected`：增量判据拿"上次记的值"比"这次的值"，而新建引擎的 VM 里那些全局是
+/// `api_effect::register_effect_api` 播的**种子值**，与本结构的 `Default` 是**两份清单**
+/// （现已知的不同处：种子的 `screen_w/h` 是 1920×1080，默认是 0×0）。没有这位旗标，
+/// 首帧只要传入值恰好等于默认值就会被判"没变化"而跳过 set，VM 里留下的是**另一份清单**
+/// 的值——两处各写一遍正是本项目反复踩的漏项温床。首帧无条件全量注入，耦合就此解除。
+#[derive(Default)]
+struct EnvLast {
+    injected: bool,
+    cursor: (f32, f32),
+    origin: (f32, f32),
+    elapsed: f32,
+    screen: (f32, f32),
+    vs: (i32, i32),
+    host: String,
 }
 
 impl ScriptingEngine {
@@ -31,6 +59,9 @@ impl ScriptingEngine {
             lua,
             scripts_dir: scripts_dir.to_path_buf(),
             fs_base: std::cell::RefCell::new(scripts_dir.to_path_buf()),
+            screen_cache: std::cell::Cell::new(None),
+            env_last: std::cell::RefCell::new(EnvLast::default()),
+            tz_offset_min: std::cell::Cell::new(None),
         };
 
         engine.register_api()?;
@@ -46,7 +77,6 @@ impl ScriptingEngine {
     fn register_api(&self) -> mlua::Result<()> {
         api_draw::register_draw_api(&self.lua)?;
         api_effect::register_effect_api(&self.lua)?;
-        // 扩展脚本 API（`ext` userdata，冒号调用）。给 `assets/lua` 的动作脚本用。
         self.lua
             .globals()
             .set("ext", self.lua.create_userdata(api_ext::ExtApi)?)?;
@@ -63,14 +93,18 @@ impl ScriptingEngine {
         // 顶层脚本绑 `scripts_dir`。文档口径「相对脚本所在目录」由此成立。
         if let Some(dir) = path.parent() {
             *self.fs_base.borrow_mut() = dir.to_path_buf();
-            // 同一个目录再交给 `ext:proc`／`ext:script_dir`：外部程序只准从这个目录
-            // 起。两处必须是**同一个来源**，所以在这里一次性记下，不让 api_ext 自己再猜。
+            // 身份写进**当前 VM 的 globals**，而不是线程全局：同线程多个 VM 并存时
+            // 不会被最后加载的脚本覆盖。
+            let globals = self.lua.globals();
+            globals.set("__curseen_script_dir", dir.to_string_lossy().to_string())?;
+            globals.set("__curseen_script_id", script_name)?;
+            // 保留线程级身份供不走 ScriptingEngine 的一次性测试/宿主使用。
             super::api_ext::set_script_dir(dir);
             super::api_ext::set_script_id(script_name);
         }
         // ★ chunk 名必须给：不给的话 Lua 的 traceback 只有 `[C]` 和我们的 Rust 调用点
-        //   （`engine.rs:71: in function 'draw'`），**不含脚本自己的行号**——写脚本的人
-        //   （包括外部 AI）拿到"第 0 帧 draw 出错"却不知道该改哪一行。`@` 前缀 = 文件名。
+        // （`engine.rs:71: in function 'draw'`），**不含脚本自己的行号**——写脚本的人
+        // （包括外部 AI）拿到"第 0 帧 draw 出错"却不知道该改哪一行。`@` 前缀 = 文件名。
         self.lua
             .load(&code)
             .set_name(format!("@{}", path.display()))
@@ -80,12 +114,12 @@ impl ScriptingEngine {
     /// 更新 Lua 端环境变量（每帧调用）。
     ///
     /// ★★ 四类宿主（拖尾 / 悬浮标 / 点击效果 / 独立卡片）**共用这一处注入**，字段语义
-    ///    对所有宿主完全一致——这是"同一份脚本放哪都能跑"的地基。任何宿主想加字段，
-    ///    改这里一处即可，不许各自 `globals().set` 私自分叉。
+    /// 对所有宿主完全一致——这是"同一份脚本放哪都能跑"的地基。任何宿主想加字段，
+    /// 改这里一处即可，不许各自 `globals().set` 私自分叉。
     ///
     /// - `cursor`：指针当前位置。点击效果里没有实时指针，填**按下点**。
     /// - `origin`：本次实例的**出生点**（拖尾首个采样点 / 点击按下点 / 悬浮标当前位置）。
-    ///   脚本想在"出生处"画东西时直接用它，不必自己靠 `on_press` 记。
+    /// 脚本想在"出生处"画东西时直接用它，不必自己靠 `on_press` 记。
     /// - `host`：`"trail"` / `"hover"` / `"clickfx"` / `"panel"`，脚本需要分支时读它。
     ///
     /// `mouse_x` / `mouse_y` 保留为 `cursor_*` 的**别名**（老脚本零改动）。注意语义变化：
@@ -98,32 +132,101 @@ impl ScriptingEngine {
         screen: (f32, f32),
         host: &str,
     ) -> mlua::Result<()> {
+        // ★ 增量注入：旧实现每帧每实例 12 次无条件 globals.set，
+        // 而 mlua 的 set 自带表查找与类型转换——静止光标/未变的 host/不变的桌面
+        // 原点每帧白付。先判差（借用即放），再做 set，
+        // 最后记账：set 可能触发 globals 的 __newindex 元方法跑 Lua，
+        // 不许在持 borrow 状态下执行。
+        let dirty = {
+            let l = self.env_last.borrow();
+            // ★ 首帧无条件全量注入（见 `EnvLast::injected`）：VM 里那些全局的初值来自
+            // `api_effect` 的种子表，与本结构的 `Default` 是两份清单——增量判据一旦
+            // 拿"默认值"当"已注入值"，两处清单有任何一项对不上，脚本就会拿到
+            // 另一份清单的值。首帧全量注入把这层耦合彻底断开。
+            let first = !l.injected;
+            (
+                first || l.cursor != cursor,
+                first || l.origin != origin,
+                first || l.elapsed != elapsed,
+                first || l.screen != screen,
+                first || l.host != host,
+            )
+        };
+        let (c_d, o_d, e_d, s_d, h_d) = dirty;
+
+        // 虚拟桌面原点：秒级缓存（见 screen_cache 字段注释）。
+        let vs = match self.screen_cache.get() {
+            Some((at, v)) if at.elapsed().as_secs() < 1 => v,
+            _ => {
+                let r = crate::platform::display::virtual_screen();
+                self.screen_cache
+                    .set(Some((std::time::Instant::now(), (r.x, r.y))));
+                (r.x, r.y)
+            }
+        };
+        let vs_d = {
+            let l = self.env_last.borrow();
+            !l.injected || l.vs != vs
+        };
+
         let globals = self.lua.globals();
-        globals.set("cursor_x", cursor.0)?;
-        globals.set("cursor_y", cursor.1)?;
-        globals.set("origin_x", origin.0)?;
-        globals.set("origin_y", origin.1)?;
-        // 别名：老脚本读 mouse_x/mouse_y 不受影响。
-        globals.set("mouse_x", cursor.0)?;
-        globals.set("mouse_y", cursor.1)?;
-        globals.set("elapsed", elapsed)?;
-        globals.set("screen_w", screen.0)?;
-        globals.set("screen_h", screen.1)?;
-        // 虚拟桌面原点：`screen_w/h` 只是包围盒尺寸，原点可能为负（副屏在主屏左侧/
-        // 上方）。整屏暗罩、星空、镜像中心都需要它，否则会整体平移一个原点。
-        let vs = crate::platform::display::virtual_screen();
-        globals.set("screen_x", vs.x as f32)?;
-        globals.set("screen_y", vs.y as f32)?;
-        globals.set("host", host)?;
+        if c_d {
+            globals.set("cursor_x", cursor.0)?;
+            globals.set("cursor_y", cursor.1)?;
+            // 别名：老脚本读 mouse_x/mouse_y 不受影响。
+            globals.set("mouse_x", cursor.0)?;
+            globals.set("mouse_y", cursor.1)?;
+        }
+        if o_d {
+            globals.set("origin_x", origin.0)?;
+            globals.set("origin_y", origin.1)?;
+        }
+        if e_d {
+            globals.set("elapsed", elapsed)?;
+        }
+        if s_d {
+            globals.set("screen_w", screen.0)?;
+            globals.set("screen_h", screen.1)?;
+        }
+        if vs_d {
+            globals.set("screen_x", vs.0 as f32)?;
+            globals.set("screen_y", vs.1 as f32)?;
+        }
+        if h_d {
+            globals.set("host", host)?;
+        }
+
+        let mut l = self.env_last.borrow_mut();
+        // ★ 旗标要在记账最前面置真：`injected` 只描述"这台 VM 已被全量注入过"，
+        // 与下面每一项是否变化无关（漏了它，每次调用都被当首帧 → 增量注入失效）。
+        l.injected = true;
+        if c_d {
+            l.cursor = cursor;
+        }
+        if o_d {
+            l.origin = origin;
+        }
+        if e_d {
+            l.elapsed = elapsed;
+        }
+        if s_d {
+            l.screen = screen;
+        }
+        if vs_d {
+            l.vs = vs;
+        }
+        if h_d {
+            l.host = host.to_string();
+        }
         Ok(())
     }
 
     /// 注入**真实墙钟**毫秒（全局 `wall_ms`）。
     ///
     /// ★ 与 `elapsed` 的区别（别混用）：`elapsed` 是逐帧 capped 时间的累加值——覆盖层
-    ///   休眠 / 光标静止不出帧时它**不推进**；`wall_ms` 是真实世界流逝的毫秒，中间睡了
-    ///   3 秒，它就 +3000。所以"距上次某事件过了多久"这类判据（静止检测、超时淡出）
-    ///   只能用 `wall_ms`，`elapsed` 只适合做逐帧动画的相位。
+    /// 休眠 / 光标静止不出帧时它**不推进**；`wall_ms` 是真实世界流逝的毫秒，中间睡了
+    /// 3 秒，它就 +3000。所以"距上次某事件过了多久"这类判据（静止检测、超时淡出）
+    /// 只能用 `wall_ms`，`elapsed` 只适合做逐帧动画的相位。
     ///
     /// 单独一个方法而不是塞进 `update_env`：后者有 6 个调用点（拖尾/点击效果都不需要
     /// 墙钟），加参数会白白波及它们。
@@ -135,7 +238,9 @@ impl ScriptingEngine {
         // `unix_ms` / `tz_offset_min` 给需要自己算时区的脚本。
         let now = chrono::Local::now();
         let unix_ms = now.timestamp_millis();
+        // 不永久缓存：实行夏令时的地区跨切换日后，偏移会变化；VM 可能连续复用很久。
         let tz_offset_min = now.offset().local_minus_utc() / 60;
+        self.tz_offset_min.set(Some(tz_offset_min));
         g.set("unix_ms", unix_ms)?;
         g.set("tz_offset_min", tz_offset_min)?;
         g.set("local_ms", unix_ms + i64::from(tz_offset_min) * 60_000)
@@ -208,9 +313,9 @@ impl ScriptingEngine {
             match v {
                 Json::Number(n) => {
                     // ★ 先按整数试：这里过去是 `as_f64()` 优先，所以配置与 schema 里的整数
-                    //   到脚本手里**永远**是浮点（`tostring` 出 `60.0`，`("%d"):format(...)`
-                    //   只是"恰好整得尽"才没炸）。 的对拍格第一跑就在这儿翻红。
-                    //   整数交整数、浮点交浮点：`type="int"` 的脚本这才拿到它声明的那一档。
+                    // 到脚本手里**永远**是浮点（`tostring` 出 `60.0`，`("%d"):format(...)`
+                    // 只是"恰好整得尽"才没炸）。 的对拍格第一跑就在这儿翻红。
+                    // 整数交整数、浮点交浮点：`type="int"` 的脚本这才拿到它声明的那一档。
                     if let Some(i) = n.as_i64() {
                         tbl.set(k.as_str(), i)?;
                     } else if let Some(f) = n.as_f64() {
@@ -227,7 +332,7 @@ impl ScriptingEngine {
 
     /// 调用 Lua 端 init() 函数。
     ///
-    /// ★ `init` 是**可选**回调（2026-09-30）：只写 `schema` + `run` 的一次性 / 开窗脚本
+    /// ★ `init` 是**可选**回调：只写 `schema` + `run` 的一次性 / 开窗脚本
     /// （如 `scripts/AI/ai_chat`）勾了卡片开关也会进来当常驻实例，宿主照旧逐帧分发回调；
     /// 缺这个函数是"它不关心"，不是脚本坏了 —— 旧实现用 `?` 把它当错误，于是日志刷
     /// `[复合脚本回调出错：error converting Lua nil to function]`。
@@ -278,9 +383,9 @@ impl ScriptingEngine {
     /// 调用 Lua 端按下回调 `on_press(x, y, t, params)`（点击效果 / 拖尾 / 独立卡片共用）。
     ///
     /// ★ 四类宿主统一走这一个入口：**指针按下**时触发一次。脚本写 `on_press`（新口径）
-    ///   或 `on_click`（老口径）都认——先找 `on_press`，找不到才回退 `on_click`，
-    ///   所以既有的 11 个点击脚本一行都不用改。两个都没有则静默跳过（纯绘制类脚本很正常，
-    ///   不是错误）。
+    /// 或 `on_click`（老口径）都认——先找 `on_press`，找不到才回退 `on_click`，
+    /// 所以既有的 11 个点击脚本一行都不用改。两个都没有则静默跳过（纯绘制类脚本很正常，
+    /// 不是错误）。
     pub fn call_on_press(
         &self,
         x: f32,
@@ -319,8 +424,8 @@ impl ScriptingEngine {
         globals.set("_params", tbl.clone())?;
         let f: mlua::Function = match globals.get("on_mouse_down") {
             Ok(f) => f,
-            // ★ 统一契约（2026-10-26）：包卡/复合宿主也接受老口径 `on_press`。
-            //   子脚本写 `on_press(x,y,t)` 时，复制到官方点击目录、放进包卡都能跑。
+            // ★ 统一契约：包卡/复合宿主也接受老口径 `on_press`。
+            // 子脚本写 `on_press(x,y,t)` 时，复制到官方点击目录、放进包卡都能跑。
             Err(_) => return self.call_on_press(x, y, t, params),
         };
         f.call((button, x, y, tbl))
@@ -388,9 +493,9 @@ impl ScriptingEngine {
     /// 同时写进 `_params` 全局（兼容读全局的老脚本）并作为 `draw` 的第二参数传入。
     ///
     /// ★ 返回值即脚本的**续帧请求**（悬浮标用，见 `modules::trail::hover_dot`）：
-    ///   · 数字 n > 0 = "n 毫秒后再来一帧"（淡出动画靠它跑完，不受鼠标动不动影响）；
-    ///   · 不返回 / 0 / 负数 / 其它类型 = 不需要额外帧（静止时零功耗，既有语义不变）。
-    ///   老脚本不返回任何值 → `Nil`，落回"不请求"，完全兼容。
+    /// · 数字 n > 0 = "n 毫秒后再来一帧"（淡出动画靠它跑完，不受鼠标动不动影响）；
+    /// · 不返回 / 0 / 负数 / 其它类型 = 不需要额外帧（静止时零功耗，既有语义不变）。
+    /// 老脚本不返回任何值 → `Nil`，落回"不请求"，完全兼容。
     pub fn call_draw(&self, params: &HashMap<String, Json>) -> mlua::Result<mlua::Value> {
         let globals = self.lua.globals();
         let tbl = self.build_params(params)?;
@@ -423,7 +528,7 @@ impl ScriptingEngine {
     /// 用它统一承载）。
     ///
     /// ★ 不写全局 `ctx`：`api_draw` 的绘图脚本用全局 `ctx`（DrawList userdata），run 类脚本
-    ///   的 ctx 只是传给 `run` 的第一个实参，两者互不干扰。
+    /// 的 ctx 只是传给 `run` 的第一个实参，两者互不干扰。
     pub fn call_run_ctx(
         &self,
         role: &str,
@@ -478,6 +583,74 @@ impl ScriptingEngine {
 mod tests {
     use super::*;
 
+    /// ★★ 首帧注入不得依赖"注册种子 == 本结构默认值"这份耦合（复核补）。
+    /// 红证口径：`api_effect` 把 `screen_w/h` 播成 1920×1080，而 `EnvLast::default()`
+    /// 是 0×0；若增量判据在没有 `injected` 旗标的工作，首帧传入 screen=(0,0) 会被判
+    /// "没变化"而跳过，VM 里留下的却是注册值 1920——即"注入源说的不是宿主看到的"。
+    /// 断言取**等于本次传入值**（不是 merely 非 nil），所以短路旗标必红（已实测）。
+    #[test]
+    fn first_update_env_injects_its_own_values_not_the_registration_seeds() {
+        let dir =
+            std::env::temp_dir().join(format!("curseen_engine_env_first_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let eng = ScriptingEngine::new(&dir).unwrap();
+        // 一组"看着就像默认值"的首帧参数，只有 host 必须是合法宿主名。
+        eng.update_env((0.0, 0.0), (0.0, 0.0), 0.0, (0.0, 0.0), "trail")
+            .unwrap();
+        let g = eng.lua().globals();
+        let want: [(&str, f32); 9] = [
+            ("screen_w", 0.0),
+            ("screen_h", 0.0),
+            ("cursor_x", 0.0),
+            ("cursor_y", 0.0),
+            ("mouse_x", 0.0),
+            ("mouse_y", 0.0),
+            ("origin_x", 0.0),
+            ("origin_y", 0.0),
+            ("elapsed", 0.0),
+        ];
+        for (name, v) in want {
+            assert_eq!(
+                g.get::<f32>(name).unwrap_or(f32::NAN),
+                v,
+                "{name} 首帧必须等于本次注入值（拿不到/留注册种子都算失败）"
+            );
+        }
+        assert_eq!(g.get::<String>("host").unwrap_or_default(), "trail");
+        // 桌面原点走系统查询，值随机器而变；这里只钉"必须已注入且是数字"。
+        for name in ["screen_x", "screen_y"] {
+            assert!(
+                g.get::<f32>(name).is_ok(),
+                "{name} 首帧必须被注入（缺失即脚本读到 nil）"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 第二帧起仍走增量：值没变就不必重写（节流的目的），变了必须跟上。
+    #[test]
+    fn later_frames_reinject_only_what_changed() {
+        let dir =
+            std::env::temp_dir().join(format!("curseen_engine_env_next_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let eng = ScriptingEngine::new(&dir).unwrap();
+        eng.update_env((10.0, 20.0), (0.0, 0.0), 1.0, (1920.0, 1080.0), "trail")
+            .unwrap();
+        // 脚本侧自己改写 `elapsed`（真实脚本就这么用：拿它当逐帧累加器），
+        // 宿主这侧值没变 → 不覆盖脚本，是节流的预期语义。
+        eng.lua().globals().set("elapsed", 7.5f32).unwrap();
+        eng.update_env((10.0, 20.0), (0.0, 0.0), 1.0, (1920.0, 1080.0), "trail")
+            .unwrap();
+        assert_eq!(eng.lua().globals().get::<f32>("elapsed").unwrap(), 7.5);
+        // 值变了必须跟上。
+        eng.update_env((10.0, 20.0), (0.0, 0.0), 2.0, (1920.0, 1080.0), "trail")
+            .unwrap();
+        assert_eq!(eng.lua().globals().get::<f32>("elapsed").unwrap(), 2.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 写一个最小脚本到临时目录并加载，返回引擎。
     fn engine_with_script(body: &str) -> ScriptingEngine {
         let dir = std::env::temp_dir().join(format!(
@@ -494,7 +667,7 @@ mod tests {
     }
 
     /// ★ ctx.fs 必须绑定**脚本所在目录**，不是引擎根目录：`scripts/AI/ai_chat` 这类
-    /// 子目录脚本靠它读同目录的资料文件（ai_chat_api.txt）。2026-09-30 实测根因：
+    /// 子目录脚本靠它读同目录的资料文件（ai_chat_api.txt）。 实测根因：
     /// 绑成引擎根目录 → `fs:read("./ai_chat_api.txt")` 返回 nil → 系统提示词里
     /// 注入了"速查文件缺失"，AI 如实回答"没有文档"。
     #[test]
@@ -517,6 +690,38 @@ mod tests {
             Some("资料内容".to_string()),
             "fs:read 必须以脚本所在目录为基准"
         );
+    }
+
+    #[test]
+    fn ext_identity_belongs_to_each_vm_not_the_thread() {
+        let dir = std::env::temp_dir().join(format!(
+            "curseen_engine_identity_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.lua"), "").unwrap();
+        std::fs::write(dir.join("b.lua"), "").unwrap();
+        let a = ScriptingEngine::new(&dir).unwrap();
+        let b = ScriptingEngine::new(&dir).unwrap();
+        a.load_script("a").unwrap();
+        b.load_script("b").unwrap();
+        let get = |e: &ScriptingEngine| -> (String, String) {
+            let dir: String = e.lua().globals().get("__curseen_script_dir").unwrap();
+            let id: String = e.lua().globals().get("__curseen_script_id").unwrap();
+            let script_dir: String = e.lua().load("return ext:script_dir()").eval().unwrap();
+            assert_eq!(script_dir, dir);
+            (dir, id)
+        };
+        let (da, ia) = get(&a);
+        let (db, ib) = get(&b);
+        assert_eq!(ia, "a");
+        assert_eq!(ib, "b");
+        assert_eq!(
+            da, db,
+            "同目录不影响 id 隔离；至少两个 VM 的身份都未被对方改写"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// on_key 第 4 参拿到 params；false 返回值原样透传（静音契约）。
@@ -577,8 +782,8 @@ mod tests {
     }
 
     /// AI 速查里的三段完整示例必须在**真引擎**里加载并跑通回调——示例是给 AI 抄的
-    /// 模板，模板本身跑不通等于教 AI 写坏脚本（2026-09-30 用户要求补示例时一并钉住；
-    /// 2026-10-31 补悬浮标“静止 N 秒”示例后改为三段，并允许延迟出画的示例先等时间）。
+    /// 模板，模板本身跑不通等于教 AI 写坏脚本（用户要求补示例时一并钉住；
+    /// 补悬浮标“静止 N 秒”示例后改为三段，并允许延迟出画的示例先等时间）。
     /// 抽取规则：官方包 `Packs/AI/scripts/ai_chat_api.txt` 里的 ```lua 围栏块，应恰好三段。
     #[test]
     fn ai_reference_examples_run_in_the_real_engine() {
@@ -844,7 +1049,7 @@ mod tests {
         }
     }
 
-    /// ★ 参数有效性门禁（2026-10-27）：`schema()` 里声明的每个 key，脚本源码里都必须
+    /// ★ 参数有效性门禁：`schema()` 里声明的每个 key，脚本源码里都必须
     /// 至少出现一次 `params.<key>`。这条挡的是"参数摆出来但根本没人读"——用户实测
     /// Neon Glow 的颜色没反应，根因就是点击后色环永远轮不回参数色；而 `pointerAnim`
     /// 这类**完全没读**的死参数，靠这条静态对账直接拦住。
@@ -914,10 +1119,10 @@ mod tests {
     ///
     /// 两处必须放行的**宿主代读**键：
     /// - `MouseTrail` 的间隔类脚本（`pixie_dust` / `circle_particles`）：`density` 与
-    ///   `spawn_interval_ms` 由 `controller.rs` 直接按 id 读设置、算好 `spawn_batch`
-    ///   再喂脚本，脚本本身不读；
+    /// `spawn_interval_ms` 由 `controller.rs` 直接按 id 读设置、算好 `spawn_batch`
+    /// 再喂脚本，脚本本身不读；
     /// - `KeySound/class_sound` 的五个音效键：脚本用 `params[field]` 动态取键，静态扫
-    ///   `params.<key>` 扫不到。
+    /// `params.<key>` 扫不到。
     fn builtin_unread_allowlist() -> Vec<(&'static str, &'static str, &'static [&'static str])> {
         vec![
             (
@@ -1011,7 +1216,7 @@ mod tests {
     ///
     /// 与 `all_pack_schemas_have_sane_ranges` 同一条判据。之所以必须在**出厂**这份上也跑：
     /// 默认值不在 `min + n×step` 网格上时，面板把所有浮点滑条吸附到网格（`ui::model` 的
-    /// `quantize`），于是"面板显示 0.56、脚本实际用 0.55"——2026-11-09 一次扫描就抓到 4 个。
+    /// `quantize`），于是"面板显示 0.56、脚本实际用 0.55"—— 一次扫描就抓到 4 个。
     #[test]
     fn builtin_schemas_have_sane_ranges() {
         use crate::scripting::registry::{parse_schema_table, ParamType};
@@ -1184,7 +1389,7 @@ mod tests {
 
     /// 颜色 alpha 的默认值必须是 true；只有显式 `alpha = false` 才关闭。
     /// 旧实现用 `get::<bool>().unwrap_or(true)`，mlua 会把缺失键的 Nil 转成 false，
-    /// 导致所有颜色选择器都没有透明度（2026-10-27 用户反馈）。
+    /// 导致所有颜色选择器都没有透明度（用户反馈）。
     #[test]
     fn color_alpha_defaults_true_unless_explicitly_false() {
         let eng = engine_with_script(concat!(
@@ -1922,7 +2127,7 @@ end
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// ★ 悬停态（2026-10-27）：`set_pointer_state` 是四类宿主唯一的指针状态注入点，
+    /// ★ 悬停态：`set_pointer_state` 是四类宿主唯一的指针状态注入点，
     /// `cursor_hover` 必须随它一起刷新，且类型必须是布尔（脚本 `if cursor_hover then`
     /// 直接吃，不做 nil 兜底）。
     #[test]
@@ -1962,7 +2167,7 @@ end
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// ★★ 回归（2026-09-30）：`init` / `on_move` / `step` 都是**可选**回调。
+    /// ★★ 回归：`init` / `on_move` / `step` 都是**可选**回调。
     ///
     /// 只有 `schema` + `run` 的一次性 / 开窗脚本（`scripts/AI/ai_chat`）勾了卡片开关就会进来
     /// 当常驻实例，宿主照样逐帧分发 —— 缺回调必须**静默跳过**，否则日志每条都刷一行

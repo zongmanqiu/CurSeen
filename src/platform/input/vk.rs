@@ -1,9 +1,9 @@
 //! 虚拟键码到 KeyCode 的映射。
 //!
 //! 三条规则：
-//!   ① 修饰键按 scanCode + LLKHF_EXTENDED 区分左右
-//!   ② 小键盘与编辑键区靠 LLKHF_EXTENDED 区分
-//!   ③ 字符键的字符值考虑当前 CapsLock 与 Shift 状态
+//! ① 修饰键按 scanCode + LLKHF_EXTENDED 区分左右
+//! ② 小键盘与编辑键区靠 LLKHF_EXTENDED 区分
+//! ③ 字符键的字符值考虑当前 CapsLock 与 Shift 状态
 
 use crate::core::events::KeyCode;
 
@@ -145,15 +145,15 @@ pub fn from_vk(vk: u16, scan: u16, extended: bool, shift: bool, caps: bool) -> K
         v::CAPITAL => KeyCode::CapsLock,
         v::BACK => KeyCode::Backspace,
         // ★ 小键盘 Enter 与主键盘 Enter 在 Windows 上是**同一个 VK（0x0D）**，区别只有
-        //   扩展标志：主区 Enter 不带、小键盘 Enter 带（`LLKHF_EXTENDED`）。
-        //   不看这个位，按小键盘 Enter 就会点亮主键盘那颗（用户实测："小键盘的 enter 键，
-        //   点击以后居然显示的是右 shift 键上面的 enter"）。
+        // 扩展标志：主区 Enter 不带、小键盘 Enter 带（`LLKHF_EXTENDED`）。
+        // 不看这个位，按小键盘 Enter 就会点亮主键盘那颗（用户实测："小键盘的 enter 键，
+        // 点击以后居然显示的是右 shift 键上面的 enter"）。
         //
-        //   与 [`to_vk_ext`] 互为逆：`to_vk_ext(NumEnter) == (RETURN, true)` 早就这么写了，
-        //   只是正向没接上。
+        // 与 [`to_vk_ext`] 互为逆：`to_vk_ext(NumEnter) == (RETURN, true)` 早就这么写了，
+        // 只是正向没接上。
         //
-        //   ★ 副作用（有意为之）：快捷键串里 `ENTER` 与 `NUMENTER` 从此是两个键。此前按小键盘
-        //     Enter 会误触发注册为 `Enter` 的快捷键 —— 那不是"方便"，是"按了不该触发的键"。
+        // ★ 副作用（有意为之）：快捷键串里 `ENTER` 与 `NUMENTER` 从此是两个键。此前按小键盘
+        // Enter 会误触发注册为 `Enter` 的快捷键 —— 那不是"方便"，是"按了不该触发的键"。
         v::RETURN => {
             if extended {
                 KeyCode::NumEnter
@@ -346,10 +346,10 @@ pub fn to_vk(k: KeyCode) -> Option<u16> {
 /// 与 [`to_vk`]（快捷键注册用）的差别有两个：
 ///
 /// 1. **上档字符先归一到同一物理键**（`'!'` → `'1'`）。方案的 `code` 本该写基字符，
-///    但用户写了 `"code":"!"` 也得能按 —— 键帽印的是 `1/!`，点它就是按那颗物理键；
+/// 但用户写了 `"code":"!"` 也得能按 —— 键帽印的是 `1/!`，点它就是按那颗物理键；
 /// 2. **额外报出"扩展键"**：小键盘 Enter、右 Ctrl/Alt、方向键与导航键这些必须带
-///    `KEYEVENTF_EXTENDEDKEY`，否则部分应用认不出来（典型症状：小键盘 Enter 被当成
-///    主键盘 Enter、右 Ctrl 与左 Ctrl 混为一谈）。
+/// `KEYEVENTF_EXTENDEDKEY`，否则部分应用认不出来（典型症状：小键盘 Enter 被当成
+/// 主键盘 Enter、右 Ctrl 与左 Ctrl 混为一谈）。
 pub fn to_vk_ext(k: KeyCode) -> Option<(u16, bool)> {
     let base = match k {
         KeyCode::Char(c) if !c.is_ascii_alphanumeric() => KeyCode::Char(base_of(c)),
@@ -412,7 +412,7 @@ fn base_of(c: char) -> char {
 mod tests {
     use super::*;
 
-    /// ★ 小键盘回归锁（2026-09-22）：NumLock 进 KeyCode::NumLock；小键盘 Enter
+    /// ★ 小键盘回归锁：NumLock 进 KeyCode::NumLock；小键盘 Enter
     /// 是 NumEnter 而不是 Num(0)；Num(5) 注入回 VK 0x65。
     #[test]
     fn numpad_enter_and_numlock_roundtrip() {

@@ -65,12 +65,12 @@ pub enum DialogOutcome {
 /// · 用户点按钮 / 关窗 → [`ScriptDialogSpec::reply`]；
 /// · 发送失败 → [`DialogOutcome::Unavailable`]；
 /// · 窗彻底销毁且没人回 → 通道里的 `Sender` 随 `Arc` 一起掉 → `recv()` 返回 `Err`
-///   → 按取消收尾。
+/// → 按取消收尾。
 ///
 /// ★★ **在 UI 线程上绝不阻塞**：`draw` 模型（逐帧特效）的脚本就跑在 UI 线程里，而窗是
-///   UI 线程下一次派发才开的——在那儿等回复等于**自己等自己**，整个软件会当场冻住。
-///   所以这条路上只发消息、不等回答（`Closed(None)`），并把话说明写进日志：
-///   要读用户输入请放 `run` 模型（`image` / `keysound`，那些跑在工作线程上）。
+/// UI 线程下一次派发才开的——在那儿等回复等于**自己等自己**，整个软件会当场冻住。
+/// 所以这条路上只发消息、不等回答（`Closed(None)`），并把话说明写进日志：
+/// 要读用户输入请放 `run` 模型（`image` / `keysound`，那些跑在工作线程上）。
 pub fn dialog(spec: Arc<ScriptDialogSpec>, rx: Receiver<Option<String>>) -> DialogOutcome {
     let Some(bus) = BUS.get() else {
         return DialogOutcome::Unavailable;
@@ -104,8 +104,8 @@ pub enum ImageOutcome {
 /// 送一条 [`UiMsg::ScriptImage`] 并等 UI 线程把它应用完。
 ///
 /// ★ 与 [`dialog`] 同一前提、**不同处置**：模态窗在 UI 线程上"只开不等"是有意义的
-///   （用户看得见窗，脚本拿不到答案）；回写贴图在 UI 线程上不能等（等的就是自己），
-///   但动作本身**不需要**等谁 ⇒ 那条路送出去并如实报 [`ImageOutcome::Queued`]。
+/// （用户看得见窗，脚本拿不到答案）；回写贴图在 UI 线程上不能等（等的就是自己），
+/// 但动作本身**不需要**等谁 ⇒ 那条路送出去并如实报 [`ImageOutcome::Queued`]。
 pub fn set_image(
     spec: std::sync::Arc<crate::core::events::ScriptImageSpec>,
     rx: std::sync::mpsc::Receiver<Result<(), String>>,
@@ -128,16 +128,10 @@ pub fn set_image(
     )
 }
 
-/// 当前线程是不是 UI 线程（总线没装 = `false`：没有 UI 会被我冻住，比如单测与量具进程）。
-///
-/// ★ 给**原生模态对话框**用的：`platform::file_dialog` 那几扇窗走 `GetOpenFileNameW`，
-///   它自带消息泵但**阻塞调用线程**——而 `draw` 模型的脚本就跑在画覆盖层的那条线程上，
-///   在那儿开对话框 = 全屏冻住直到用户点掉。与 [`dialog`] 里那条防自锁分支同一个判据，
-///   不要再抄第三份。
 /// 送一条 [`UiMsg::Notice`]：屏幕中央那句短反馈（「正在运行：X」）。
 ///
 /// ★ 语义与其它 `send` 一致：**不阻塞、不保证送达**。总线没装（单测 / 量具进程）返回
-///   `false`，调用方**不许**把它当失败——它是反馈，不是业务结果；脚本该怎么跑还怎么跑。
+/// `false`，调用方**不许**把它当失败——它是反馈，不是业务结果；脚本该怎么跑还怎么跑。
 pub fn notice(text: String) -> bool {
     match BUS.get() {
         Some(bus) => (bus.sink)(UiMsg::Notice(text)),
@@ -145,6 +139,12 @@ pub fn notice(text: String) -> bool {
     }
 }
 
+/// 当前线程是不是 UI 线程（总线没装 = `false`：没有 UI 会被我冻住，比如单测与量具进程）。
+///
+/// ★ 给**原生模态对话框**用的：`platform::file_dialog` 那几扇窗走 `GetOpenFileNameW`，
+/// 它自带消息泵但**阻塞调用线程**——而 `draw` 模型的脚本就跑在画覆盖层的那条线程上，
+/// 在那儿开对话框 = 全屏冻住直到用户点掉。与 [`dialog`] 里那条防自锁分支同一个判据，
+/// 不要再抄第三份。
 pub fn on_ui_thread() -> bool {
     BUS.get()
         .map(|b| std::thread::current().id() == b.ui_thread)

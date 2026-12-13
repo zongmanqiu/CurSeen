@@ -664,7 +664,8 @@ UI 通道，功能全关时这些帧是纯空帧（覆盖层整窗 clear + 全�
    - `key_display::render_key_popups` 在逐行绘制后追加整盒 `Clear` → 弹窗刚画完就被擦掉。
 
    两处都已删除，并各加一条回归锁（`draw_has_no_clear_command` /
-   `key_popup_draw_has_no_clear`）。脏区（`core/damage.rs`）尚未接线；将来接也不该复用
+   `key_popup_draw_has_no_clear`）。脏区（`core/damage.rs`，2026-12-05 已删：零消费者
+   且退化语义有坑）从未接线；将来接也不该复用
    渲染指令 `Clear`，要走独立通道。
 2. **翻译层把非 `Solid` 画笔一律回退成不透明白色。** `glow.rs` 用 `Paint::Radial` 做
    "中心亮、边缘透明"的辉光，翻译层不认渐变、回退成白圆 → 白圆落在白底/浅色底上
@@ -2896,3 +2897,215 @@ if !is_frameless(hwnd) {
 
 - `every_real_valued_slider_roundtrips_*`：真实值 ↔ 归一化往返。
 - 手验：把带真实值的滑条拖到两端，标签显示 min / max，松手不回跳。
+
+## 补丁 100（windui 侧）：图片按最近邻采样（`draw_image_nearest`）
+
+### 背景
+
+`Canvas::draw_image` 的缩放分支恒用 `FilterQuality::Bilinear`（唯一例外是"恰好 1:1 且整数
+落点"的快路径）。像素画（DDNet tee 的 96px 身体画到 155px、眼睛 1.94×、脚 2.4×）放大时，
+双线性把每根 1px 描边摊成 2–3px 的灰渐变——观感就是"稍微放大一点就特别糊"。像素画的正确
+采样是最近邻：边缘保持硬边，代价是放大倍率非整数时像素块大小不均（这是像素画放大的固有
+取舍，不是 bug）。
+
+### 修法
+
+- `Canvas` 新增默认方法 `draw_image_nearest(...)`，默认实现退化为 `draw_image`
+  （其余后端零改动）。
+- `SkiaCanvas` 覆盖它。原 `draw_image` 的函数体抽成固有方法 `draw_image_with(..., quality)`，
+  两条路径只差 `FilterQuality`（`Bilinear` / `Nearest`）。1:1 快路径、吸附逻辑、mask 裁剪
+  全部不动：1:1 时两种采样逐像素等价。
+
+### Modified Files
+
+- `src/render/mod.rs`（trait 默认方法）
+- `src/render/skia.rs`（`draw_image` → `draw_image_with` + 两个入口）
+
+### 验收
+
+- `runtime::render::image_sampling_tests::pixel_image_requests_nearest_sampling`：
+  `DrawCmd::Image { nearest: true }` 必须翻译成 `Canvas::draw_image_nearest`。
+- 离屏探针（一次性，已删）：2×2 源图（左列黑、右列白）画到 3×3（1.5×）。平滑路径
+  x=1 列出现混色（约 127 灰），最近邻路径无混色 —— 逐像素证明补丁生效。
+- 手验：桌宠 `tee-default` 重启后描边为实心硬边。
+
+
+## 补丁 101（windui 侧）：旋转贴图 `draw_image_rotated`——桌宠脚不再预烘 98 张位图
+
+### 问题
+
+CurSeen 的键盘桌宠按 DDNet 渲染脚部：DDNet 本体 `render.cpp:466` 用
+`Graphics()->QuadsSetRotation(pFoot->m_Angle * pi * 2)` 把**一张**原始脚纹理按角度旋转
+quad，显存里就那一张。我们的 `DrawCmd::Image` 只有轴对齐矩形，于是把旋转烘进位图：
+49 角度 × 2 脚 × 215×215×4 = 18,120,200 B ≈ **17.28 MiB** 常驻，只为两只脚。
+
+### 修法
+
+- `Canvas` 新增默认方法 `draw_image_rotated(img, dst, fit, radius, opacity, angle_turns)`，
+  `angle_turns` 单位=圈（1.0 = 360°），默认实现忽略角度退化到 `draw_image`（其余后端零改动）。
+- `SkiaCanvas` 覆盖它：既有 `draw_image_with` 加 `angle_turns` 参数，1:1 快路径在旋转时跳过；
+  变换从 `scale → translate` 变为 `scale → translate → post_rotate_at(angle*360, 目标中心)`，
+  绕目标矩形中心旋转（tiny-skia 的 `post_rotate_at` 收度）。复用原 mask/裁剪/吸附全路径。
+
+### Modified Files
+
+- `src/render/mod.rs`（trait 默认方法）
+- `src/render/skia.rs`（`draw_image_with` 加角度参数 + 旋转变换 + `draw_image_rotated` 入口）
+
+### 验收
+
+- 主仓 `DrawCmd::Image` 加 `angle` 字段后，桌宠脚走旋转入口，`FootRotCache` 删除；
+  离屏探针 `kbpet_scene_probe` 对拍改前/改后的脚部像素（角度量化 49 级 → 连续）。
+- 主仓全量单线程测试全过、分层/异味 0 违规。
+
+### 后记（2026-12-12）：采样从 Nearest 改 Bilinear
+
+用户报跑步时脚描边锯齿：Nearest 在**旋转**下把斜边变成阶梯（平移/整倍缩放无此问题）。
+DDNet 本体旋转 quad 就是 GL_LINEAR——游戏里没有锯齿。`draw_image_rotated` 的采样改为
+`FilterQuality::Bilinear`，与本体观感一致；非旋转的像素图仍走 `draw_image_nearest`
+（补丁 100）保硬边，"放大糊"不受影响。武器旋转/表情摆动/钩锁/枪口同入口同改。
+
+---
+
+## 补丁 103（windui 侧）：覆盖层按内容区域缩放——窗口本身变小，后备缓冲跟着变小
+
+### 问题
+
+分层覆盖层的后备缓冲就是**客户区**那么大：DIB section 按 `w × h × 4` 分配。1080p 整屏
+= 8.3 MB，4K = 33 MB —— 这是覆盖层常驻私有内存里最大的一块。而绝大多数时候，覆盖层上
+其实只有键盘桌宠那一小块内容（用户开着桌宠、别的特效全关）。
+
+### 为什么必须"窗口本身变小"
+
+`UpdateLayeredWindow` 的 `psize` **就是窗口自身的尺寸**，分层窗不支持子矩形更新
+（补丁 013 / 032 的注释里记着 2026-09-20 同族回归：把脏区递给 `psize` 的首版把整窗压成
+一小块，其余内容全部消失）。所以"窗口尺寸不变、DIB 变小"这条路不成立——唯一走得通的
+是**窗口本身缩到内容那块**，DIB 跟着客户区走。
+
+### 修法
+
+宿主声明一块**内容区域**（屏幕物理坐标的矩形），本后端：
+
+1. `paint` 里**在分配缓冲之前**读区域，按区域的尺寸 `ensure` 后备缓冲；
+2. 呈现时把 `pptDst` 指向区域左上角、`psize` 给区域尺寸 —— `UpdateLayeredWindow`
+   会**同时**移动并缩放窗口；
+3. 宿主据此把"世界坐标 → 窗口本地坐标"的平移量改成**窗口原点**而不是虚拟屏原点。
+
+### 时序铁律
+
+- 区域必须在**分配缓冲之前**读：缓冲尺寸决定 `handler.render` 拿到的画布尺寸，
+  画布尺寸决定宿主这一帧把内容画在哪儿。
+- 窗口尺寸变化会引发 `WM_SIZE`，而 `WM_SIZE` 的默认处理会**同步补一帧**。那次补画
+  发生在**外层 `UpdateLayeredWindow` 还没返回**的时候（尺寸就是它改的），重入呈现会
+  破坏分层窗状态 → 由 `suppress_resize_paint()` 显式抑制（`WM_SIZE` 处取走标记，
+  只 `InvalidateRect` 不补画）。
+- 休眠过渡帧**不搬窗口**：那一帧只负责把上一次的画面擦掉，缓冲马上要释放，搬了反而
+  让"窗口位置"与"缓冲尺寸"对不上。
+
+### Modified Files
+
+- `src/platform/win32/layered.rs`（区域类型与读写、`paint`/`present` 改造、抑制标记、
+  后备缓冲实占的发布）
+- `src/platform/win32/mod.rs`（`WM_SIZE` 接住抑制标记）
+- `src/platform/mod.rs`（导出 `set_overlay_content_region` / `overlay_content_region` /
+  `overlay_buffer_bytes`）
+
+### 验收
+
+- 主仓 `runtime::frame::tests::overlay_shrinks_to_the_pet_only_when_nothing_else_draws`：
+  桌宠之外任何一个功能开着，区域都必须是整块虚拟桌面（漏一项 = 那项内容被裁没）。
+- 主仓 `modules::keyboard_pet::tests::content_bounds_*`：内容矩形完整包住桌宠目标矩形、
+  裁在虚拟桌面内、随气泡字号向上让出。
+- 真机：1920×1080 单屏、只开桌宠 —— 覆盖层窗口由 1920×1080 缩到 **658×665**，
+  后备缓冲 7.91MB → **1.67MB**；探针稳态私有工作集 30.04 → 21.94MB、私有提交
+  31.83 → 26.12MB；部署程序同配置 A/B 私有提交 32.13 → 21.78MB。桌宠位置与改动前
+  逐像素一致（旧/新构建同姿态 A/B 截图）。数据见 `main/docs/DESIGN.md` §9 与
+  `main/HISTORY.md`。
+
+---
+
+## 补丁 104（windui 侧）：软件后端只留一块整窗缓冲——去掉 BGRA「上传缓冲」
+
+### 问题
+
+CPU 软件后端每个窗口占**两块**同尺寸整窗缓冲：
+
+- `pixmap`：tiny-skia 的 RGBA 绘制目标，跨帧持久（宿主的局部重绘靠它保留上一帧画面）；
+- `upload`：BGRA「上传缓冲」，呈现时把 `pixmap` 拷进去、交换 R/B，再从它 `SetDIBitsToDevice`。
+
+`upload` 的内容**只是 `pixmap` 的 R/B 交换版** —— 本来就是同一份数据，却实实在在占了
+一块整窗内存：控制面板 616×450 = **1.06 MB**；150% 缩放 2.49 MB；200% 缩放 4.43 MB。
+多开的辅助窗（控件条、区域放大镜、脚本窗、更新窗）再各占一块。
+
+### 修法
+
+**就地交换**：上传前把 `pixmap` 里**要上传的那几行**原地翻成 BGRA，上传完再原地翻回
+RGBA。整窗缓冲从两块变一块，且少一次跨缓冲拷贝（原来「拷贝 + 交换」要写另一块缓存，
+现在两趟都在同一块缓存里）。
+
+### 不变量（必须钉住）
+
+1. **paint 之外 `pixmap` 恒为 RGBA**：宿主的局部重绘、D2D / 离屏路径都按 RGBA 读它。
+2. **「翻回」与「翻出去」的范围逐字节一致**：范围不一致会留下残余的 BGRA，下一帧被
+   当成 RGBA 画上去 —— 表现是**局部**红蓝颠倒，且只在饱和色上显形（灰/白/黑看不出来）。
+
+### 顺带删掉的东西
+
+`copy_swap_rect` / `copy_swap_range`（拷贝 + 交换两片缓冲）换成 `swap_rb_rows` /
+`swap_rb_in_place`（就地交换一段行）。位运算写法不变：**按 u32 整字做**（逐字节 shuffle
+LLVM 向量化不了，实测差三倍），alpha 原样带着（GDI 的 `BI_RGB` 32bpp 忽略它）。
+
+### Modified Files
+
+- `src/platform/win32/mod.rs`（`SkiaBackend` 去掉 `upload` 字段、`ensure` 不再分配第二块、
+  `paint` 改为就地交换 + 上传 + 换回、新增 `swap_rb_rows` / `swap_rb_in_place`）
+
+### 验收
+
+- windui 自带单测 `in_place_swap_yields_bgra_and_restores_the_pixmap`：
+  翻出去的是 BGRA、翻回来逐字节还原、范围外一个字节都不动。
+- windui 自带单测 `swap_rb_rows_clamps_out_of_bounds`：越界行区间只做钳位，
+  钳后翻的仍是正确的行，`buf_w = 0` 不炸。
+- 真机：控制面板窗口的私有提交应少一块整窗缓冲（100% DPI 下约 1.06 MB）。
+
+## 补丁 105（windui 侧）：图片**延迟解码**——`Element::image_bytes_lazy`
+
+### 问题
+
+`Element::image_bytes(bytes)` 在**构建期**就把字节解成位图。位图按 `宽 × 高 × 4` 计价，
+于是"一张大图"在**根本看不见它**的时候也已经躺在内存里：
+
+- CurSeen 控制面板「关于」页的两张赞助二维码：源 PNG 是 530×490 / 490×490，
+  解码后是 **1.12 MB + 0.96 MB**；而它们只在「关于」页显示、显示边长只有 160 逻辑 px。
+- 开面板就把这 2.08 MB 解了出来——可绝大多数时候用户停在别的页。
+
+### 修法
+
+新增 `Element::image_bytes_lazy(bytes)`：构建期只留一份**字节流**（几 KB），
+**解码推迟到这张图第一次被度量/绘制时**（度量只发生在可见节点上）。
+
+实现落在 `ImageContent` 上：多一个 `lazy: Option<LazyImage>` 字段，`base` 为空时
+`intrinsic_size()` / `paint_into()` 才去解码，解码结果缓存住（含着色缓存，
+与 `Layer` 同款）。
+
+### 不变量（必须钉住）
+
+1. **画面逐像素一致**：解的还是同一份字节、同一套像素，只是解码时机变了。
+2. **查询不触发解码**：`is_loaded()` 只查缓存——它是查询，不该有副作用。
+3. **失败不反复重试**：解码失败缓存成"已尝试"，行为与"没有图"一致（占位框）。
+
+### Modified Files
+
+- `src/ui/image.rs`（新增 `LazyImage`；`ImageContent` 多 `lazy` 字段、
+  新增 `from_bytes_lazy`；`intrinsic_size` / `paint_into` / `set_tint` / `is_loaded`
+  兼顾延迟源；`ImageView::new_lazy`）
+- `src/ui/mod.rs`（新增 `Element::image_bytes_lazy`）
+
+### 验收
+
+- windui 自带单测 `lazy_content_decodes_on_first_use_and_caches`：
+  用之前不占位图；用过一次拿到真实尺寸；再用命中缓存。
+- windui 自带单测 `lazy_content_with_broken_bytes_falls_back_to_placeholder`：
+  字节流解不出来时退回占位尺寸，且不反复重试。
+- 真机：控制面板开着的私有提交应少约 2.0 MB（两张二维码的解码位图）；
+  翻到「关于」页时二维码照常显示，截图与改动前逐像素一致。

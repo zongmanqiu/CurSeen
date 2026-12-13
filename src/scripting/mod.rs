@@ -6,6 +6,7 @@
 pub mod api_draw;
 pub mod api_effect;
 pub mod api_ext;
+pub mod api_identity;
 pub mod engine;
 pub mod ext_runner;
 pub mod fs_api;

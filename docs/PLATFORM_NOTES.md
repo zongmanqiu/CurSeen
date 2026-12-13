@@ -24,8 +24,11 @@
 | **绝不内缩**：EXT 取到什么就用什么 | 用户两次实测把"内缩 1px"也推翻：不内缩 = 边框线向外多 1px；内缩 = 边框线向内少 1px、连边框线都没有——两句指的是**同一圈像素** |
 | 那圈半透明像素就是 DWM 画给窗口的边框线：**灰 118、不透明度 40%**（`obs = 0.6*bg + 0.4*118`） | 三处独立实测都得到 117.5–118：纯绿底 (47,200,47)、Chrome 黑底 (47,47,47)、第三方脚本 |
 | **反解已删（2026-09-28 定案）：边框像素一律原样保留** | 边框后面的真实背景本来就被边框盖住、不可见；外侧 1px 常是 DWM 阴影/相邻窗，`bg` 一错反解就产出屏幕上不存在的颜色（用户先后报"灰边变黑""依然有问题"）。成熟截图工具同样只定框不反解。实现 `core::image::RgbaBitmap::crop_frame_opaque` = 收环 + 裁剪，`alpha` 参数仅留签名兼容 |
-| 开关 `window_probe::rect_is_window_frame` 依旧：**逐值相等、不许容差**，且必须排除本进程的窗 | 决定要不要走收环裁剪 |
-| EXT 在水平方向本身不稳定（同一窗此刻 707 宽，产物日志 704） | 故还需要 `RgbaBitmap::frame_trim`：外圈与外侧同色即收环，`FRAME_TRIM_MAX=2`、每边 90% 像素成立、**一次边界都没数到就一点都不动** |
+| 开关 `window_probe::rect_is_window_frame` / `window_at_rect` 依旧：**逐值相等、不许容差**；自窗按白名单放行（2026-11-30 修正） | 决定要不要走 WGC / 收环裁剪。**此前无条件排除本进程**，导致截 CurSeen 自己的设置窗（标题恰为 `"CurSeen"`）永远走 GDI——四角不透明、边框脏。现判据收在 `is_capture_target`：`is_selectable` 的自窗白名单（控制面板 / 贴图 / 便签 / 画中画）**再收紧一条**——分层自窗仍排除（GDI 抓"屏幕上看到的样子"含背后内容，WGC 只拿窗自身表面，语义不同）。区域选择窗标题 `"CurSeen 截图区域"` 不在白名单，截全屏仍不会被误判 |
+| EXT 在水平方向本身不稳定（同一窗此刻 707 宽，产物日志 704） | 故还需要像素收边。`crop_frame_opaque` 两级策略**只取其一不叠加**（叠加会双重修正把边框吃掉）：① `RgbaBitmap::edge_snap`（2026-11-30，移植 Opal `SnapToEdges`）——中段采样 + 颜色突变评分（R+G+B 距离 >12）+ 高分候选取离 rough 最近 + 向外含边框，`EDGE_SNAP_BAND=24`、minScore=0.45；② 判不出来时回退 `RgbaBitmap::frame_trim`：外圈与外侧同色即收环，`FRAME_TRIM_MAX=2`、每边 90% 像素成立、**一次边界都没数到就一点都不动** |
+| ★ 贴窗产物改走 **WGC `CreateForWindow`** 抓窗口本体（2026-11-30 真机对拍定案） | GDI `BitBlt` 抓 DWM 合成后像素：边框被压进桌面混色、alpha 写死 255、四角实色。WGC 抓本体 → 边框本色 + 逐像素 alpha + 圆角羽化。 Win10 2004+（项目最低要求已高于 WGC 1903 门槛）；复用已有 WinRT/D3D11 feature 零体积增量。失败/尺寸不符回退 GDI。基建见 `tests/probes/wgc_proto.rs`，生产见 `platform/wgc_capture.rs` |
+| ★ WGC 帧**不带**圆角（2026-11-30 核实，纠正早前误判）：alphashot WGC 后端单独调 `alpha::finish(..., corner_radius)`，CaptureGraphicsWin2D 用 `CreateRoundedRectangle + CreateLayer` 补裁 | 我们的 `wgc_capture::apply_corner_mask` 移植 alphashot `alpha.rs:304-313`：`α=min(α,coverage)` 的 **cap**（绝不能 multiply，否则已有抗锯齿边缘二次变黑——单测逮到过这个 bug）+ 1px feather；半径 = `DWMWA_WINDOW_CORNER_PREFERENCE` 8/4/0 DIP × `GetDpiForWindow`/96，Win10（attribute 不存在）/最大化/贴靠/远程桌面 → 0 |
+| 圆角 alpha 的产物链降级仍待解 | WGC 给真实逐像素 alpha，PNG 留档直接受益；但剪贴板 `CF_DIB + BI_RGB` 被 Word/微信忽略 alpha（透明角变黑）。贴图窗是**非分层窗**（透明区实际是黑）——2026-11-30 起补偿：位图四角全透明时给窗口设 `DWMWA_WINDOW_CORNER_PREFERENCE=ROUND`，由 **DWM 做窗口级裁剪**（stackshot 浮窗同款，`Loomy-18` §1.1 实证：`SetLayeredWindowAttributes` + 该 attribute 可同时用），方形截图保持方角 |
 
 判据写法：**真窗口三方对照**（推荐框 == EXT 且带 vs `GetWindowRect` 的差值）。
 只把 EXT 喂给 `clip_to_desktop` 的单测是**假绿**，捉不到"在它之前又插一次内缩"。

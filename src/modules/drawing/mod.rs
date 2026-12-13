@@ -13,8 +13,8 @@
 //! `config.data["drawing"]["hotkeys"]` 现读，用户改完快捷键立刻生效、无需重启。
 //!
 //! ★ 开关门控（2.0）：全部书写快捷键（含开启/退出标注/白板的 toggle）只在「画笔」
-//!   卡片的开关（`drawing.enabled`）勾选后生效；未勾选时按下无任何反应。唯一例外是
-//!   Esc 退出标注——正在标注时收画面必须始终可行，否则开关关掉后墨迹收不走。
+//! 卡片的开关（`drawing.enabled`）勾选后生效；未勾选时按下无任何反应。唯一例外是
+//! Esc 退出标注——正在标注时收画面必须始终可行，否则开关关掉后墨迹收不走。
 //!
 //! 快捷键与工具面板**并存**：面板是给不记快捷键的人用的入口，快捷键是给熟手用的快捷方式，
 //! 两条路改的是同一份控制器状态。
@@ -32,7 +32,7 @@ pub mod toolbar;
 
 use crate::core::config::Config;
 use crate::core::draw::DrawList;
-use crate::core::events::{InputEvent, KeyCode, Modifiers};
+use crate::core::events::{InputEvent, KeyCode, Modifiers, MouseButton};
 use crate::core::hotkeys::{match_drawing, DrawingAction};
 use crate::core::tick::Tick;
 use crate::modules::Module;
@@ -53,14 +53,17 @@ pub struct DrawingModule {
     /// 挂起期间彻底不消费输入，用户就是在调设置，不是在画。
     ///
     /// ★ 挂起来源分两个字段记（见 [`Self::set_suspension`]）：Esc 豁免（修复
-    ///   「面板开着时按 Esc 退不出标注」）需要区分——面板挂着时 Esc 仍要能退出
-    ///   标注（验收口径：标注中任意时刻 Esc 可退）；文字输入窗挂着时 Esc 归
-    ///   输入窗（windui 用它关窗取消本次文字），不得连标注一起退。
+    /// 「面板开着时按 Esc 退不出标注」）需要区分——面板挂着时 Esc 仍要能退出
+    /// 标注（验收口径：标注中任意时刻 Esc 可退）；文字输入窗挂着时 Esc 归
+    /// 输入窗（windui 用它关窗取消本次文字），不得连标注一起退。
     panel_open: bool,
     /// 标注文字输入窗是否开着（与 `panel_open` 分开，见上）。
     text_window_open: bool,
-    /// 上次同步进控制器的设置快照：`tick` 里用它检测配置变化（见 [`Self::sync_settings`]）。
+    /// 上次同步进控制器的设置快照：用它检测配置变化（见 [`Self::sync_settings`]）。
     synced: settings::DrawingSettings,
+    /// 上次同步时的 config_version（与 trail 同款闸：版本没变直接短路，
+    /// 不再每次调用都重建 15 个 String 的 DrawingSettings 再深比较）。
+    synced_version: u64,
 }
 
 impl DrawingModule {
@@ -69,6 +72,8 @@ impl DrawingModule {
         Self {
             // 快照先克隆：controller 构造会 move settings。
             synced: settings.clone(),
+            // Runtime 的 config_version 从 1 起：0 保证首帧必同步一次。
+            synced_version: 0,
             controller: DrawingController::new(settings),
             screen: ScreenRect::FALLBACK,
             panel_open: false,
@@ -111,9 +116,9 @@ impl DrawingModule {
     /// 取走一个**跨模块动作**的意图（边沿触发）：工具栏按钮 / `Esc` 按下的那一刻置位，
     /// 见 [`DrawRequest`]。
     ///
-    /// ★ `Enter` **不在其列**：编辑态下它对整次截图没有任何作用（用户 2026-09-23 两轮口径）。
+    /// ★ `Enter` **不在其列**：编辑态下它对整次截图没有任何作用（用户两轮口径）。
     /// `ShotEditConfirm` 的来源是工具栏那颗「保存」；`ShotEditDone` 是那颗打勾「完成」
-    /// （★ 2026-10-03，产物相同但不弹另存为框）。
+    /// （★ ，产物相同但不弹另存为框）。
     ///
     /// 与 [`Self::take_text_request`] 同一款：模块只报意图，跨模块的收尾（合成产物、落剪贴板、
     /// 弹原生「另存为」、释放冻结帧）由 `Runtime` 做 —— `modules` 不得依赖 `runtime`（分层纪律）。
@@ -178,10 +183,14 @@ impl DrawingModule {
     /// 把配置里的画笔同步进控制器（★ 修复：画笔改了不生效）。
     ///
     /// 控制器构造时拷了一份 [`settings::DrawingSettings`]，落笔的宽/色/线型读的是这份
-    /// 快照——面板改配置后不刷新，下一次落笔仍用旧参数。在 [`Self::tick`] 开头调本方法：
-    /// 变化才重建（快照比对短路），空转帧零开销；且先于本帧输入处理，改完当帧落笔就是
-    /// 新参数（验收：当前画布上的下一次落笔即按新参数渲染）。
-    pub fn sync_settings(&mut self, config: &Config) {
+    /// 快照——面板改配置后不刷新，下一次落笔仍用旧参数。在 `Runtime::frame` 开头调本方法
+    /// （前挂在 tick 里：tick 拿不到 config_version，且每条输入事件都重建一次）。
+    /// config_version 没变直接短路；变了才重建快照并深比较，真正变化才推进控制器。
+    pub fn sync_settings(&mut self, config: &Config, config_version: u64) {
+        if config_version == self.synced_version {
+            return;
+        }
+        self.synced_version = config_version;
         let s = settings::from_config(&config.drawing);
         if s != self.synced {
             self.synced = s.clone();
@@ -237,25 +246,25 @@ impl DrawingModule {
     fn handle_key(&mut self, key: KeyCode, mods: Modifiers, now_s: f64, config: &Config) {
         // ⓪' ★ 截图**编辑态**的两个出口，必须排在下面"Esc 退出标注"**之前**。
         //
-        //   编辑态的"退出"不是 `stop()` 就完了 —— 产物合成、剪贴板、释放冻结帧全在
-        //   `Runtime` 手里（见 [`DrawRequest`]）。若让下面那条 Esc 先行，控制器会被就地
-        //   `stop()`，而 `Runtime` 的编辑会话还活着：屏上既没有底图也没有工具栏（控制器已
-        //   Off），覆盖层却仍按"编辑态"占着鼠标（`on_nchit` 全屏回 Client）—— 一个看起来
-        //   "软件卡住了"的死状态。所以这里只**报意图**。
+        // 编辑态的"退出"不是 `stop()` 就完了 —— 产物合成、剪贴板、释放冻结帧全在
+        // `Runtime` 手里（见 [`DrawRequest`]）。若让下面那条 Esc 先行，控制器会被就地
+        // `stop()`，而 `Runtime` 的编辑会话还活着：屏上既没有底图也没有工具栏（控制器已
+        // Off），覆盖层却仍按"编辑态"占着鼠标（`on_nchit` 全屏回 Client）—— 一个看起来
+        // "软件卡住了"的死状态。所以这里只**报意图**。
         if self.controller.mode().is_shot_edit() && !mods.ctrl && !mods.alt {
             match key {
-                // ★★ `Enter` 在编辑态**彻底不认**（2026-09-23 第二次实测，用户口径）：
-                //   *"在截图选区时按下 Ctrl，进入缩放与编辑界面，结果按下 enter 键却依然会
-                //   退出状态。这完全是错的。我已经强调过，按下 enter 键不应该有反应。
-                //   就如同我们在屏幕标注时，按下 enter 键也没有反应，这才是对的。"*
+                // ★★ `Enter` 在编辑态**彻底不认**（第二次实测，用户口径）：
+                // *"在截图选区时按下 Ctrl，进入缩放与编辑界面，结果按下 enter 键却依然会
+                // 退出状态。这完全是错的。我已经强调过，按下 enter 键不应该有反应。
+                // 就如同我们在屏幕标注时，按下 enter 键也没有反应，这才是对的。"*
                 //
-                //   上一版把它做成"没有文字窗时才确认"—— 那还是**有反应**，用户照着
-                //   标注态的口径比对，仍然是错的。所以这里不再给它任何分支：敲 Enter 连
-                //   一个 `DrawRequest` 都不报。完成整次截图只走工具栏那颗「保存（另存为）」，
-                //   与 `Esc`（放弃）一起构成编辑态仅有的两个出口。
+                // 上一版把它做成"没有文字窗时才确认"—— 那还是**有反应**，用户照着
+                // 标注态的口径比对，仍然是错的。所以这里不再给它任何分支：敲 Enter 连
+                // 一个 `DrawRequest` 都不报。完成整次截图只走工具栏那颗「保存（另存为）」，
+                // 与 `Esc`（放弃）一起构成编辑态仅有的两个出口。
                 //
-                //   代价写明：**编辑态没有键盘确认键**（这是用户明确要的）。要给回来时，
-                //   必须连带做成"插文字时不认"——`text_window_open` 那条守卫本来就为它写的。
+                // 代价写明：**编辑态没有键盘确认键**（这是用户明确要的）。要给回来时，
+                // 必须连带做成"插文字时不认"——`text_window_open` 那条守卫本来就为它写的。
                 KeyCode::Esc if !self.text_window_open => {
                     self.controller.request(DrawRequest::ShotEditCancel);
                     return;
@@ -265,11 +274,11 @@ impl DrawingModule {
         }
 
         // ⓪ Esc 退出标注：唯一不受「画笔」开关限制的键——只要正在标注/白板，
-        //    即使开关刚被关掉，Esc 也得能把画面收掉，不能把墨迹留在屏上。
-        //    文字输入窗开着时例外：Esc 归输入窗（关窗取消本次文字），不退标注。
+        // 即使开关刚被关掉，Esc 也得能把画面收掉，不能把墨迹留在屏上。
+        // 文字输入窗开着时例外：Esc 归输入窗（关窗取消本次文字），不退标注。
         //
-        //    ★ 2026-09-23 起退出**顺便留档**（用户口径：*"平常屏幕标注后退出，就保存在
-        //    默认位置"*）→ 走 `Runtime` 那条路（合成需要在 runtime 侧的光栅器）。
+        // ★ 起退出**顺便留档**（用户口径：*"平常屏幕标注后退出，就保存在
+        // 默认位置"*）→ 走 `Runtime` 那条路（合成需要在 runtime 侧的光栅器）。
         if matches!(key, KeyCode::Esc)
             && !mods.ctrl
             && !mods.alt
@@ -281,29 +290,35 @@ impl DrawingModule {
         }
 
         // ① 开关门控（★ 修复：勾选了以后才允许使用快捷键）：「画笔」未勾选时，
-        //    全部书写快捷键——包括开启/退出屏幕标注、白板的 toggle——一律无效；
-        //    勾选后立即恢复（快捷键匹配每次现读 config，无需重启）。
-        //    总开关关着时覆盖层本来不出帧，由 `runtime::overlay` 的唤醒逻辑按同一
-        //    条件（勾选才唤醒）踢帧，本路径才会被触发。
+        // 全部书写快捷键——包括开启/退出屏幕标注、白板的 toggle——一律无效；
+        // 勾选后立即恢复（快捷键匹配每次现读 config，无需重启）。
+        // 总开关关着时覆盖层本来不出帧，由 `runtime::overlay` 的唤醒逻辑按同一
+        // 条件（勾选才唤醒）踢帧，本路径才会被触发。
         if !config.drawing.enabled {
             return;
         }
 
         // ② 模式开关（开启/退出屏幕标注、白板）。勾选后**挂起时也生效**：面板/文字
-        //    输入窗开着也要能叫起（或退出）功能——用户预期"按 Alt+G 就开屏幕标注"，
-        //    不能要求先关面板。
+        // 输入窗开着也要能叫起（或退出）功能——用户预期"按 Alt+G 就开屏幕标注"，
+        // 不能要求先关面板。
         //
-        //    "快捷键可进可退"这一条归 `ExitPolicy::ANNOTATE.hotkey_toggle` 管
-        //    （`core::exit_policy`）。那段注释还钉住了画板**刻意没有**的两条退出手势
-        //    （双击 / 右键），要加之前先读它。
+        // "快捷键可进可退"这一条归 `ExitPolicy::ANNOTATE.hotkey_toggle` 管
+        // （`core::exit_policy`）。那段注释还钉住了画板**刻意没有**的两条退出手势
+        // （双击 / 右键），要加之前先读它。
         if crate::core::exit_policy::ExitPolicy::ANNOTATE.hotkey_toggle {
             // ★ 截图编辑画布中，「开启/退出标注」的 toggle **一律无效**。
             //
-            //   编辑会话的进出口在 `Runtime` 手里（工具栏「保存」→ 另存为 / `Esc` 放弃），
-            //   而 `toggle` 在非 Off 模式下走的是 `stop()` —— 那会留下"选区还在屏上、
-            //   却已经画不动了"的半死状态（工具栏也消失，用户只剩工具栏以外的键，
-            //   而他刚按的是 Alt+G，完全不知道发生了什么）。宁可这个键什么都不做。
-            if self.controller.mode().is_shot_edit() {
+            // 编辑会话的进出口在 `Runtime` 手里（工具栏「保存」→ 另存为 / `Esc` 放弃），
+            // 而 `toggle` 在非 Off 模式下走的是 `stop()` —— 那会留下"选区还在屏上、
+            // 却已经画不动了"的半死状态（工具栏也消失，用户只剩工具栏以外的键，
+            // 而他刚按的是 Alt+G，完全不知道发生了什么）。宁可这个键什么都不做。
+            if self.controller.mode().is_shot_edit()
+                && matches!(
+                    match_drawing(key, mods, &config.drawing.hotkeys),
+                    Some(DrawingAction::ToggleScreen | DrawingAction::ToggleWhiteboard)
+                )
+            {
+                // 只拦住“进入/退出标注”的 toggle；撤销、删除与工具键仍要继续处理。
                 return;
             }
             match match_drawing(key, mods, &config.drawing.hotkeys) {
@@ -380,7 +395,7 @@ impl DrawingModule {
             Some(DrawingAction::Ellipse) => self.controller.set_tool(Tool::Ellipse),
             Some(DrawingAction::Text) => self.controller.set_tool(Tool::Text),
             Some(DrawingAction::Mosaic) => self.controller.set_tool(Tool::Mosaic),
-            // 序号贴纸：切过去后点一下盖一个带编号的圈（2026-10-01 可配键位前它只有
+            // 序号贴纸：切过去后点一下盖一个带编号的圈（可配键位前它只有
             // 工具栏图标一个入口，而"写步骤编号"是标注里最常做的事之一）。
             Some(DrawingAction::Stamp) => self.controller.set_tool(Tool::Stamp),
             _ => {}
@@ -405,9 +420,8 @@ impl Module for DrawingModule {
     }
 
     fn tick(&mut self, tick: &Tick, config: &Config, input: &Option<InputEvent>) {
-        // ★ 画笔同步进控制器（修复：改了粗细/颜色不生效）。变化才重建，
-        //   且先于本帧输入处理——改完当帧落笔就是新参数。
-        self.sync_settings(config);
+        // 设置同步已上提到 `Runtime::frame` 开头（config_version 闸）：tick 拿不到
+        // config_version，旧实现在这里每条输入事件重建一次 15 个 String 再深比较。
         // 挂起期间 **鼠标与绝大多数键都不消费**（见 `input_suspended` 的说明）：面板/输入窗
         // 开着时，用户是在调设置或打字，不是在画。但"开启/退出标注"的 toggle 快捷键与
         // "Esc 退出标注"是例外：开关勾选后（门控在 `handle_key` ①）挂起也要响应——
@@ -445,7 +459,12 @@ impl Module for DrawingModule {
                         self.handle_key(*key, *mods, tick.elapsed_ms / 1000.0, config);
                     }
                 }
-                InputEvent::MouseDown { x, y, .. } => {
+                InputEvent::MouseDown {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                    ..
+                } => {
                     if self.controller.is_drawing() {
                         self.controller.begin_stroke(
                             crate::core::geometry::Point {
@@ -464,7 +483,10 @@ impl Module for DrawingModule {
                         });
                     }
                 }
-                InputEvent::MouseUp { .. } if self.controller.is_drawing() => {
+                InputEvent::MouseUp {
+                    button: MouseButton::Left,
+                    ..
+                } if self.controller.is_drawing() => {
                     self.controller.end_stroke();
                 }
                 _ => {}
@@ -518,9 +540,9 @@ mod tests {
 
     /// 开启书写卡片开关（否则所有书写快捷键都被守卫拦下）。
     ///
-    /// ★ 这两把**入口键必须显式配值**（2026-09-27 出厂口径改了）：它们出厂现在留空，
-    ///   而下面这些用例考的就是"按 Alt+G 发生什么"，靠默认值的老写法会退化成"测了个
-    ///   寂寞"（快捷键根本没配）。画笔 1..9 那些内部切换键出厂就有值，无需补。
+    /// ★ 这两把**入口键必须显式配值**（出厂口径改了）：它们出厂现在留空，
+    /// 而下面这些用例考的就是"按 Alt+G 发生什么"，靠默认值的老写法会退化成"测了个
+    /// 寂寞"（快捷键根本没配）。画笔 1..9 那些内部切换键出厂就有值，无需补。
     fn enabled_config() -> Config {
         let mut cfg = Config::default();
         cfg.drawing.enabled = true;
@@ -565,7 +587,7 @@ mod tests {
     #[test]
     fn screen_hotkey_ignored_when_switch_off() {
         // ★ 画笔未勾选 → 书写快捷键无效（用户需求：勾选了以后才允许使用快捷键）。
-        //   此前语义是"开关关着快捷键也能叫起标注"，与需求相反，已翻转。
+        // 此前语义是"开关关着快捷键也能叫起标注"，与需求相反，已翻转。
         let cfg = Config::default(); // drawing.enabled = false
         let mut m = DrawingModule::new(&cfg);
         m.tick(
@@ -605,8 +627,8 @@ mod tests {
         cfg.drawing.enabled = false; // 模拟面板里现关开关
         m.tick(&tick16(), &cfg, &key_down(KeyCode::Esc, none()));
         // ★ 退出改由 `Runtime` 执行（先合成留档、再放掉那张整屏冻结帧，见 `DrawRequest`），
-        //   模块这一侧只负责报出意图 —— 所以判据是"报了 `AnnotateExit`"。真停那一半由
-        //   `runtime::tests::exit_toast_keeps_frames_until_it_fades` 覆盖。
+        // 模块这一侧只负责报出意图 —— 所以判据是"报了 `AnnotateExit`"。真停那一半由
+        // `runtime::tests::exit_toast_keeps_frames_until_it_fades` 覆盖。
         assert_eq!(
             m.take_request(),
             Some(DrawRequest::AnnotateExit),
@@ -639,7 +661,7 @@ mod tests {
     #[test]
     fn pen_settings_flow_into_controller() {
         // ★ 修复：面板改画笔粗细/颜色后，控制器下一次落笔要用新参数。
-        //   此前控制器持有构造时的快照、配置改了也不刷新。
+        // 此前控制器持有构造时的快照、配置改了也不刷新。
         let cfg = enabled_config();
         let mut m = DrawingModule::new(&cfg);
         let old_width = m.controller().active_pen().width;
@@ -647,15 +669,17 @@ mod tests {
 
         let mut cfg2 = cfg.clone();
         cfg2.drawing.pens[0].width = 60;
-        m.tick(&tick16(), &cfg2, &None);
+        // ★ 起设置同步从 tick 上提到 Runtime::frame（config_version 闸）：
+        // 测试直接走新入口，版本 0（构造态）→ 2 触发重建。
+        m.sync_settings(&cfg2, 2);
         assert_eq!(
             m.controller().active_pen().width,
             60,
-            "tick 消费新配置后控制器应用新粗细"
+            "sync_settings 消费新配置后控制器应用新粗细"
         );
 
-        // 配置不变时保持稳定（快照相等短路，行为不可观测，锁正确性）。
-        m.tick(&tick16(), &cfg2, &None);
+        // 配置不变时保持稳定（版本相等短路，行为不可观测，锁正确性）。
+        m.sync_settings(&cfg2, 2);
         assert_eq!(m.controller().active_pen().width, 60);
     }
 
@@ -960,7 +984,7 @@ mod tests {
         assert_eq!(m.take_request(), Some(DrawRequest::AnnotateExit));
     }
 
-    /// ★★ 需求 4 的回归锁（2026-09-23 **两轮**用户报）：截图编辑态下 `Enter` 一律**无反应**。
+    /// ★★ 需求 4 的回归锁（**两轮**用户报）：截图编辑态下 `Enter` 一律**无反应**。
     ///
     /// 第一轮我理解成"插文字时让给输入窗"，于是做成"没有文字窗时确认" —— 用户第二轮
     /// 明确否掉：*"按下 enter 键却依然会退出状态。这完全是错的…就如同我们在屏幕标注时，

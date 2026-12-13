@@ -1,5 +1,3 @@
-// 本文件由 从 model.rs 纯移动拆出（零行为改动）。
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -7,7 +5,6 @@ use std::rc::Rc;
 use serde_json::json;
 use serde_json::Value;
 use windui::geometry::Color;
-use windui::prelude::*;
 
 use crate::core::color::Argb;
 use crate::core::config::ParamValue;
@@ -67,8 +64,8 @@ pub(crate) fn decimals_for_step(step: f32) -> u8 {
 /// 把真实值吸附到「min + n×step」的网格上，并按显示位数抹掉浮点尾数。
 ///
 /// ★ 为什么必须有这一步：windui 的滑块内部恒存 0..=1 的**连续**比例，脚本 schema 里
-///   的 `step` 此前只被解析、**没有任何消费者**——拖出来的值可以是 1.37 秒这种
-///   「既读不准也存不整」的数。秒类参数要求 0.2 秒一档，就得在这里收口。
+/// 的 `step` 此前只被解析、**没有任何消费者**——拖出来的值可以是 1.37 秒这种
+/// 「既读不准也存不整」的数。秒类参数要求 0.2 秒一档，就得在这里收口。
 ///
 /// 吸附后 `apply_to` 会把比例回写滑块（`sig.set`），让**读数与落盘值同源**——
 /// 否则会出现"面板显示 1.37、实际按 1.4 生效"的错位。
@@ -88,14 +85,14 @@ pub(crate) fn quantize(v: f32, min: f32, max: f32, step: f32, decimals: u8) -> f
 /// 把一个参数单元的当前值 diff 进它自己的参数表，返回"有没有改动"。
 ///
 /// ★★ 语义：**配置与面板对账**——配置现值 ≠ 面板现值就写成面板值。唯一的例外是
-///   「配置里还没有这个键 && 用户没动过控件」：这时不落盘（脚本侧有同值默认），
-///   保住"打开面板什么都不动 ≠ 写配置"的既有承诺（`model_no_spurious_change` 钉着）。
+/// 「配置里还没有这个键 && 用户没动过控件」：这时不落盘（脚本侧有同值默认），
+/// 保住"打开面板什么都不动 ≠ 写配置"的既有承诺（`model_no_spurious_change` 钉着）。
 ///
-/// ★★ **绝不能"回到 `initial()` 就把键摘掉"**（2026-09-25 第二版修复踩的坑）：
-///   `initial()` 可能来自**配置现值**而不是脚本 schema 默认。两者不等时摘键 =
-///   让脚本悄悄跳回默认值。实录：用户先取消细分刻度（config=false），再勾选（config
-///   变 true），再取消 → new==initial(false) → 摘键 → 脚本默认 **true** 接管
-///   → 细分刻度继续画 → 用户看到的就是"取消勾选没反应"。写回初值本身才是对的。
+/// ★★ **绝不能"回到 `initial()` 就把键摘掉"**（第二版修复踩的坑）：
+/// `initial()` 可能来自**配置现值**而不是脚本 schema 默认。两者不等时摘键 =
+/// 让脚本悄悄跳回默认值。实录：用户先取消细分刻度（config=false），再勾选（config
+/// 变 true），再取消 → new==initial(false) → 摘键 → 脚本默认 **true** 接管
+/// → 细分刻度继续画 → 用户看到的就是"取消勾选没反应"。写回初值本身才是对的。
 /// `key` 是这条参数在**该张表**里的键：拖尾特效是 `{特效id}.{key}`（与其它特效共用一张
 /// 表，必须带前缀），悬浮标 / Lua 扩展是各类型一张独立表，直接用 `cell.key()`。
 pub(crate) fn apply_param_value(
@@ -117,24 +114,23 @@ pub(crate) fn apply_param_value(
 /// f32 → 按显示位数取整后的 `Value`（落盘用）。
 ///
 /// ★ 不做这一步，1.4 会落成 `1.399999976158142`（f32 尾数放大到 f64）：配置难读不说，
-///   下次"变没变"的比对也拿它跟 1.4 比，平白多一次伪落盘。
+/// 下次"变没变"的比对也拿它跟 1.4 比，平白多一次伪落盘。
 pub(crate) fn json_decimal(v: f32, decimals: u8) -> Value {
     let p = 10f64.powi(decimals as i32);
     json!(((v as f64) * p).round() / p)
 }
 
-/// Float / Int 参数单元的落盘值：**滑条 + 输入框双入口三方对账**（2026-09-25，
-/// 自 `float_cell_value` 升级——输入框是脚本参数的第二入口，见
-/// [`card::slider_row`] 与 `build_param_cell`）。
+/// Float / Int 参数单元的落盘值：**滑条 + 输入框双入口三方对账**——输入框是脚本参数的
+/// 第二入口，见 [`card::slider_row`] 与 `build_param_cell`。
 ///
 /// 基准 = 配置现值 `stored[key]`，没有键时回退 `cell.initial()`（两者都正是信号
 /// 初始化的来源）。谁与基准偏离谁赢：
-///   · 滑条刚拖（滑条值 ≠ 基准）：值跟滑条（吸附 `step` 网格），文本回写成新值；
-///   · 文本编辑成合法数字且 ≠ 滑条刻度（此时滑条值必 = 基准 ⇒ 滑条没动）：
-///     值跟文本（同样吸附），滑条信号跳过去，文本**不回写**——"03" 这类前导零
-///     中间态原样保留，不打断输入；
-///   · 文本空串 / 非数字 / 溢出：打字中间态，忽略——值跟滑条，也**不**把文本
-///     回写成旧值（清空重输不被同步进程打架）。
+/// · 滑条刚拖（滑条值 ≠ 基准）：值跟滑条（吸附 `step` 网格），文本回写成新值；
+/// · 文本编辑成合法数字且 ≠ 滑条刻度（此时滑条值必 = 基准 ⇒ 滑条没动）：
+/// 值跟文本（同样吸附），滑条信号跳过去，文本**不回写**——"03" 这类前导零
+/// 中间态原样保留，不打断输入；
+/// · 文本空串 / 非数字 / 溢出：打字中间态，忽略——值跟滑条，也**不**把文本
+/// 回写成旧值（清空重输不被同步进程打架）。
 ///
 /// 返回吸附后的 f32，调用方按类型落盘（Int 取整 `json!`、Float 走
 /// [`json_decimal`]）。吸附幂等：下一帧值已在网格上，不再回写，不与拖拽打架。
@@ -196,17 +192,17 @@ pub(crate) fn float_param_sync(
     q
 }
 
-/// 面板**固定参数**滑条的三方对账（2026-09-25 §35：全软件滑条统一三件套时引入，
+/// 面板**固定参数**滑条的三方对账（全软件滑条统一三件套时引入，
 /// 与 [`float_param_sync`] 同一套判据——唯一差别是基准直接给配置现值 `cur`，
 /// 不走 `stored[key]` 参数表）。
 ///
 /// 消费者是 [`PanelModel::apply_to`] 里每根「滑条 + 数值输入框」：滑条信号 `sig`
 /// 装比例、镜像文本 `text` 装输入框原样字符串。谁与基准（配置现值）偏离谁赢：
-///   · 滑条刚拖（滑条读数 ≠ 基准）：值跟滑条（吸附 `step`），文本回写成新值；
-///   · 文本编辑成合法数字且 ≠ 滑条刻度（此时滑条值必 = 基准 ⇒ 滑条没动）：
-///     值跟文本（同样吸附），滑条信号跳过去，文本**不回写**（前导零等打字
-///     中间态原样保留，不打断输入）；
-///   · 文本空串 / 非数字 / 溢出：打字中间态，忽略——值跟滑条，也**不**回写文本。
+/// · 滑条刚拖（滑条读数 ≠ 基准）：值跟滑条（吸附 `step`），文本回写成新值；
+/// · 文本编辑成合法数字且 ≠ 滑条刻度（此时滑条值必 = 基准 ⇒ 滑条没动）：
+/// 值跟文本（同样吸附），滑条信号跳过去，文本**不回写**（前导零等打字
+/// 中间态原样保留，不打断输入）；
+/// · 文本空串 / 非数字 / 溢出：打字中间态，忽略——值跟滑条，也**不**回写文本。
 ///
 /// 返回吸附后的 f32，调用方按字段类型落盘（整数取整、浮点按各自精度 diff）。
 /// 幂等：对账后滑条与文本都与返回值一致，下一帧不再产生任何写入——
@@ -273,7 +269,7 @@ pub(crate) fn same_color(a: &str, b: &str) -> bool {
 ///
 /// ★★ 8 位是 **R,G,B,A**（alpha 在末尾），与 windui `Color::to_hex_string`、
 /// `config.json`、Lua 脚本同口径。早年这里是 `#AARRGGBB`，与取色器显示对不上，
-/// 于是"打开面板什么都不动"也会被判成改过（2026-09-25 统一）。
+/// 于是"打开面板什么都不动"也会被判成改过（统一）。
 ///
 /// 沿用原串位数可避免把配置里的 `#FFFF00` 无谓改写成 `#FFFF00FF`（颜色等价但
 /// 字符串不同 → 每帧误报"改了"，反复落盘）。
@@ -298,7 +294,7 @@ pub(crate) fn fmt_rgb6(c: Color) -> String {
 /// 颜色 → 字符串：位数由脚本声明的 `alpha` 决定（见 [`crate::scripting::ParamDef::alpha`]）。
 ///
 /// ★ 与 `hex_to_color` 必须严格互逆，否则"打开面板什么都不动"也会被判成改过：
-///   8 位分支写的是 `#RRGGBBAA`（与 `Argb::parse_hex`、windui 取色器同口径）。
+/// 8 位分支写的是 `#RRGGBBAA`（与 `Argb::parse_hex`、windui 取色器同口径）。
 pub(crate) fn fmt_color(c: Color, alpha: bool) -> String {
     if alpha {
         color_hex(c)
@@ -338,11 +334,11 @@ pub(crate) fn control_signal(
         ControlKind::Color => VkControlSignal::Color(signal(param_to_color(&v, &d.default))),
         ControlKind::Bool => VkControlSignal::Bool(signal(v.as_bool().unwrap_or(false))),
         // ★ 皮肤图下拉：选项在控件生成期固定（同名文件夹扫描）；信号装下标，
-        //   落盘时按下标取回文件名（0 号 =「无」标签，落盘写空串）。
+        // 落盘时按下标取回文件名（0 号 =「无」标签，落盘写空串）。
         ControlKind::Choice { options } => {
-            // ★ 当前值不在扫描出的选项里也要留住（2026-11-25 用户实测）：
-            //   用户手放的皮肤图 / 换名后的文件未必在下拉扫描结果里，直接落 0 会让
-            //   apply_to 首帧把现值改成「无」，面板打开期间每帧 bump config_version。
+            // ★ 当前值不在扫描出的选项里也要留住（用户实测）：
+            // 用户手放的皮肤图 / 换名后的文件未必在下拉扫描结果里，直接落 0 会让
+            // apply_to 首帧把现值改成「无」，面板打开期间每帧 bump config_version。
             let name = v.as_str().unwrap_or("");
             let mut choices = options.clone();
             let idx = if name.is_empty() {
@@ -359,7 +355,7 @@ pub(crate) fn control_signal(
             VkControlSignal::Choice(signal(idx), choices)
         }
         // ★ 滑块里装的是 0..=1 的比例（`ControlKind::to_slider`），不是像素/秒。
-        //   这里漏算一次的症状是：初值看起来对（滑到最右），一拖就变成 0.xx 存进配置。
+        // 这里漏算一次的症状是：初值看起来对（滑到最右），一拖就变成 0.xx 存进配置。
         ControlKind::Range { min, decimals, .. } => {
             let real = v.as_f32().unwrap_or(*min);
             // 镜像文本与滑块同一初值（同一格式，apply_to 的回写判据才认得
@@ -383,10 +379,10 @@ pub(crate) fn param_to_color(v: &ParamValue, fallback: &ParamValue) -> Color {
 /// "这个值算不算改过" —— 与方案默认值比较。
 ///
 /// ★ 两种值都不能直接 `==`：
-///   · 浮点：滑块回读带末位噪声，不该被当成"用户动过"；
-///   · 颜色：面板回写的是取色器原样串（半透明 8 位 `#RRGGBBAA`），方案里常写
-///     `#RRGGBB`（6 位）——比字符串会把"没动过"误判成"改过"，于是首帧就把默认值
-///     写进配置（`model_no_spurious_change` 这类测试会立刻红）。
+/// · 浮点：滑块回读带末位噪声，不该被当成"用户动过"；
+/// · 颜色：面板回写的是取色器原样串（半透明 8 位 `#RRGGBBAA`），方案里常写
+/// `#RRGGBB`（6 位）——比字符串会把"没动过"误判成"改过"，于是首帧就把默认值
+/// 写进配置（`model_no_spurious_change` 这类测试会立刻红）。
 pub(crate) fn param_eq(a: &ParamValue, b: &ParamValue) -> bool {
     match (a, b) {
         (ParamValue::Float(x), ParamValue::Float(y)) => (x - y).abs() < 1e-3,
@@ -435,7 +431,7 @@ pub enum EffectParamCell {
         key: String,
         label: String,
         sig: Signal<f32>,
-        /// 输入框镜像文本（2026-09-25）：滑条之外的第二入口，补"滑条点不精确"的
+        /// 输入框镜像文本：滑条之外的第二入口，补"滑条点不精确"的
         /// 精度短板。与 `sig` 绑同一份参数值，写回侧在 [`float_param_sync`] 对账。
         text: Signal<String>,
         min: f32,
@@ -450,7 +446,7 @@ pub enum EffectParamCell {
         key: String,
         label: String,
         sig: Signal<f32>,
-        /// 输入框镜像文本（2026-09-25）：同 [`EffectParamCell::Float`] 的 `text`。
+        /// 输入框镜像文本：同 [`EffectParamCell::Float`] 的 `text`。
         text: Signal<String>,
         min: f32,
         max: f32,
@@ -513,7 +509,7 @@ pub enum EffectParamCell {
         sig: Signal<String>,
         init: Value,
     },
-    /// ★ 音频文件浏览（2026-09-25 二次改版）：值 = 路径（程序目录内记便携相对
+    /// ★ 音频文件浏览（二次改版）：值 = 路径（程序目录内记便携相对
     /// 路径，外部文件记绝对路径——浏览即引用，不复制、无中转目录）。
     File {
         key: String,
@@ -521,7 +517,7 @@ pub enum EffectParamCell {
         sig: Signal<String>,
         init: Value,
     },
-    /// ★ 快捷键捕获框（2026-09-29，`type = "hotkey"`）：与屏幕标注快捷键同一套
+    /// ★ 快捷键捕获框：与屏幕标注快捷键同一套
     /// 视觉与交互（`card::hotkey_row` / `hotkey_row_script`）。捕获态走
     /// [`PanelModel::script_hotkey_cap`]（不占用固定字段的 `hotkey_capture`——
     /// 那套的回写目标信号是编译期固定的，脚本参数的 sig 是运行期动态的）。
@@ -620,7 +616,7 @@ pub(crate) fn cell_from_param_in(
             }
         }
         // ★ 音效下拉：候选项由宿主按「音效目录」扫出来（脚本写不出目录列表）。
-        //   值可能是短名（素材目录里的音）或绝对路径（外部音效包），两者都是字符串。
+        // 值可能是短名（素材目录里的音）或绝对路径（外部音效包），两者都是字符串。
         crate::scripting::ParamType::Sound => {
             let s = raw
                 .and_then(|v| v.as_str())
@@ -631,9 +627,9 @@ pub(crate) fn cell_from_param_in(
             let labels: Vec<String> = sounds.iter().map(|(_, l)| l.clone()).collect();
             let idx = choices.iter().position(|c| c == &s).unwrap_or(0);
             // ★ 音源候选来自外部目录（宿主扫出来的），可能不含用户存的值（目录换了）
-            //   或用户压根没配过（s 为空）。此时 sig 落回 0，渲染值会是 `choices[0]`
-            //   ——`init` 必须取**同一个渲染值**，否则"开面板未改动 → 落盘时误判成
-            //   changed"，从而把第一个候选当用户选择写进配置。
+            // 或用户压根没配过（s 为空）。此时 sig 落回 0，渲染值会是 `choices[0]`
+            // ——`init` 必须取**同一个渲染值**，否则"开面板未改动 → 落盘时误判成
+            // changed"，从而把第一个候选当用户选择写进配置。
             let effective = choices.get(idx).cloned().unwrap_or_else(|| s.clone());
             EffectParamCell::Sound {
                 key,
@@ -676,8 +672,8 @@ pub(crate) fn cell_from_param_in(
             if matches!(p.ptype, crate::scripting::ParamType::Color) {
                 let c = hex_to_color(&s);
                 // ★ 初值归一到脚本声明的位数（不带 alpha → 6 位，带 → 8 位 `#RRGGBBAA`）。
-                //   老配置里位数不一样时若原样留着，会与控件写回的串不等 → 首帧就误判
-                //   "改了"，把默认值写进配置（见 `fmt_color`）。
+                // 老配置里位数不一样时若原样留着，会与控件写回的串不等 → 首帧就误判
+                // "改了"，把默认值写进配置（见 `fmt_color`）。
                 let s = fmt_color(c, p.alpha);
                 EffectParamCell::Color {
                     key,
@@ -709,9 +705,9 @@ pub(crate) fn cell_from_param_in(
                 }
             }
         }
-        // ★ 快捷键捕获框（2026-09-29）：值 = 规范化按键串（`Ctrl+Alt+H`）或空串（停用）。
-        //   与 Str 同是字符串管道，只是 UI 形态不同（捕获框 vs 文本框）；捕获写回由
-        //   `Runtime::try_capture_hotkey` 走 [`PanelModel::script_hotkey_cap`] 完成。
+        // ★ 快捷键捕获框：值 = 规范化按键串（`Ctrl+Alt+H`）或空串（停用）。
+        // 与 Str 同是字符串管道，只是 UI 形态不同（捕获框 vs 文本框）；捕获写回由
+        // `Runtime::try_capture_hotkey` 走 [`PanelModel::script_hotkey_cap`] 完成。
         crate::scripting::ParamType::Hotkey => {
             let s = raw
                 .and_then(|v| v.as_str())
@@ -748,7 +744,7 @@ pub(crate) fn cell_from_param_in(
                 .or_else(|| p.default.as_f64())
                 .unwrap_or(p.min as f64) as f32;
             // ★ step 从此有了消费者（此前只解析不使用）：初值就落在网格上，
-            //   `init` 与 `apply_to` 的写回值因此严格相等 → 开面板不改东西不落盘。
+            // `init` 与 `apply_to` 的写回值因此严格相等 → 开面板不改东西不落盘。
             let step = if p.step.is_finite() && p.step > 0.0 {
                 p.step
             } else {
@@ -832,20 +828,20 @@ pub struct VkControlItem {
 pub enum VkControlSignal {
     /// 滑块（比例信号 + 镜像文本信号）。文本与滑块的写回对账在 `apply_to`
     /// 的 Range 分支："谁与方案默认偏离谁赢"——与脚本参数 `float_param_sync`
-    /// 同一套判据（2026-09-25 键盘页滑条升级三件套时引入）。
+    /// 同一套判据（键盘页滑条升级三件套时引入）。
     Range(Signal<f32>, Signal<String>),
     /// 取色器。
     Color(Signal<Color>),
     /// 勾选框。
     Bool(Signal<bool>),
-    /// 下拉选择（2026-11-24：皮肤图）。选项在控件生成期固定；信号装下标，
+    /// 下拉选择（皮肤图）。选项在控件生成期固定；信号装下标，
     /// 落盘时按下标取回文件名（空串 = 无/矢量）。
     Choice(Signal<usize>, Vec<String>),
 }
 
 #[derive(Clone)]
 pub struct RippleKeySignals {
-    /// 「关闭 + 效果」组合下拉的下标（2026-09-25 单卡化）：**0 = 关闭**（该键停用，
+    /// 「关闭 + 效果」组合下拉的下标（单卡化）：**0 = 关闭**（该键停用，
     /// 对应 `enabled=false`），1.. = `ripple_choices[i-1]` 对应的脚本。每键的启停
     /// 就住在下拉首项里（先例：录屏音频来源下拉 0=关闭），不再有独立开关。
     pub combo: Signal<usize>,
@@ -883,7 +879,7 @@ pub(crate) fn apply_ripple_key(
 
 /// 每键声音的信号组（键序同 [`BUTTON_KEYS`]）。
 ///
-/// ★ 2026-09-25 单卡化后每键只剩**一个**信号：「关闭 + 声音文件」组合下拉的下标
+/// ★ 单卡化后每键只剩**一个**信号：「关闭 + 声音文件」组合下拉的下标
 /// （0 = 关闭 = 该键停用，1.. = `sound_choices[i-1]`）。音量五键共享（见
 /// [`PanelModel::sound_volume`]），不再每键一份。
 #[derive(Clone)]
@@ -894,12 +890,13 @@ pub struct SoundKeySignals {
 /// 老配置（只有内置样式字段、没有脚本 id）→ 新模型（脚本 id + 脚本参数）的一次性迁移。
 ///
 /// 四个内置样式已改写成 `assets/lua/ClickFx/` 里的同名脚本（`ring` / `thin` / `disc` /
-/// `double`），所以老配置里的 `style` 可以直接当脚本名用（§39 再把旧 id 重映射到
+/// `double`），所以老配置里的 `style` 可以直接当脚本名用（再把旧 id 重映射到
 /// 目录里的幸存脚本）。
-/// ★ §40 根治裁决：**只重映射 id，历史 `script_params` 一律重置**——本函数早期版本
-/// 曾把老配置的 color/duration/size 播种进参数表，正是"颜色选择器影子"的根子；
-/// 播种口径随 §39 目录整体重写作废（判据见下方代码内 §40 注），参数默认一律由
-/// 脚本 schema 接管。
+/// 只负责重映射脚本 id。历史 `script_params` 的一次性清毒由
+/// [`crate::core::config::Config::reset_ripple_script_params`] 按
+/// `ripple_params_reset` 标记完成；本函数不再每次建模都清空，否则用户后来调出的
+/// 非默认参数会在重开面板时被 schema 默认值覆盖。返回的参数表恒为空，调用方
+/// 应改用绑定里现存的 `script_params`。
 pub(crate) fn migrate_clickfx(
     entry: Option<&crate::core::config::ButtonRippleCfg>,
     catalog: &EffectCatalog,
@@ -914,7 +911,7 @@ pub(crate) fn migrate_clickfx(
     } else {
         String::new()
     };
-    // §39 脚本目录收敛为 disc / multi_ring：旧 id（ring / thin / double）重映射到
+    // 脚本目录收敛为 disc / multi_ring：旧 id（ring / thin / double）重映射到
     // 外观最接近的幸存脚本，避免老配置落空；仍不在目录的按首项兜底。
     let script_id = match raw_id.as_str() {
         "ring" | "thin" | "" => "disc".to_string(),
@@ -926,12 +923,12 @@ pub(crate) fn migrate_clickfx(
     } else {
         script_id
     };
-    // ★ §40 根治「颜色选择器影子」：迁移**只重映射脚本 id**，历史 `script_params`
-    //   一次性重置。此前这里把 legacy `e.color`（1.0 默认 #FFFF00）/ duration / size
-    //   播种进参数表——正是"UI 显示 #FFFF00 而脚本默认 #FF0000"反复复发的根子；
-    //   且播种值会被 apply_to 落进 config.json，清了播种也清不掉已落盘的毒值。
-    //   §39 目录整体重写（disc/multi_ring，参数键与默认值全新），旧参数键/值语义
-    //   已失效，重置是唯一干净的迁移。参数一律由脚本 schema 默认接管。
+    // ★ 根治「颜色选择器影子」：迁移**只重映射脚本 id**，历史 `script_params`
+    // 一次性重置。此前这里把 legacy `e.color`（1.0 默认 #FFFF00）/ duration / size
+    // 播种进参数表——正是"UI 显示 #FFFF00 而脚本默认 #FF0000"反复复发的根子；
+    // 且播种值会被 apply_to 落进 config.json，清了播种也清不掉已落盘的毒值。
+    // 目录整体重写（disc/multi_ring，参数键与默认值全新），旧参数键/值语义
+    // 已失效，重置是唯一干净的迁移。参数一律由脚本 schema 默认接管。
     let _ = e;
     (script_id, HashMap::new())
 }
@@ -956,4 +953,146 @@ pub(crate) fn apply_sound_key(
         ch = true;
     }
     ch
+}
+
+/// 贴角字符串 → [`PLACEMENTS`] 下标（未知值回退右下角）。
+pub fn placement_index(v: &str) -> usize {
+    PLACEMENTS
+        .iter()
+        .position(|p| *p == v)
+        .unwrap_or(PLACEMENTS.len() - 1)
+}
+
+/// 键盘桌宠可切换的五类资产（动作切图/配色已固化或改 UI 卡片）。
+/// 布局不走这里——桌宠自有 `KeyboardPet/layouts/`（与虚拟键盘解耦），
+/// 由 `vk_config::pet_scheme_list()` 提供。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum KeyboardPetAssetKind {
+    Skin,
+    Behavior,
+    /// 武器图集（game.png，32×16 格），与皮肤解耦。
+    Weapon,
+    /// 头顶表情图集（emoticons.png，4×4 格）。
+    Emote,
+    /// 粒子图集（particles.png，8×8 格）。
+    Particle,
+}
+
+impl KeyboardPetAssetKind {
+    fn spec(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Skin => ("skins", "png"),
+            Self::Behavior => ("behaviors", "json"),
+            Self::Weapon => ("weapons", "png"),
+            Self::Emote => ("emotes", "png"),
+            Self::Particle => ("particles", "png"),
+        }
+    }
+
+    /// 文件名里的复合后缀要整个去掉：`tee-default.layout.json` → `tee-default`。
+    fn stem_of(self, file_name: &str) -> Option<String> {
+        let (_, suffix) = self.spec();
+        let full = format!(".{suffix}");
+        file_name.strip_suffix(&full).map(str::to_string)
+    }
+}
+
+/// 扫描某一类键盘桌宠资源的 id（按名字排序），直接读盘——用户丢一份 JSON/PNG 进来、
+/// 重开面板就能在下拉里看到。空目录返回空表（由调用方决定是否补占位项）。
+pub fn keyboard_pet_assets(kind: KeyboardPetAssetKind) -> Vec<String> {
+    let dir = crate::core::paths::keyboard_pet_dir();
+    let (sub, _) = kind.spec();
+    let mut names: Vec<String> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir.join(sub)) {
+        for e in rd.flatten() {
+            let Some(n) = e.file_name().into_string().ok() else {
+                continue;
+            };
+            if let Some(stem) = kind.stem_of(&n) {
+                // 跳过复合后缀配件名（含点的 stem，如历史 `foo.bar.png`）
+                if !stem.is_empty() && !stem.contains('.') {
+                    names.push(stem);
+                }
+            }
+        }
+    }
+    // 皮肤额外兼容旧的"一目录一套"格式（未迁移的第三方皮肤）。
+    if matches!(kind, KeyboardPetAssetKind::Skin) {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if !e.path().is_dir() {
+                continue;
+            }
+            let Some(n) = e.file_name().into_string().ok() else {
+                continue;
+            };
+            // 扁平化后这些是"一类资产一个文件夹"，不是旧格式的一目录一套皮肤。
+            // ★ 排除名单必须从 `KeyboardPetAssetKind::spec()` 推导，不能手写白名单：
+            // 2026-12-09 新增 weapons/emotes/particles 三个目录时手写名单没跟上，
+            // 皮肤下拉凭空多出三个假选项（截图看当前值看不出，展开列表才露馅）。
+            let is_asset_dir = [
+                KeyboardPetAssetKind::Skin,
+                KeyboardPetAssetKind::Behavior,
+                KeyboardPetAssetKind::Weapon,
+                KeyboardPetAssetKind::Emote,
+                KeyboardPetAssetKind::Particle,
+            ]
+            .iter()
+            .any(|k| k.spec().0 == n);
+            if n.starts_with('_') || is_asset_dir || n == "cache" || n == "layouts" {
+                continue;
+            }
+            if n.ends_with(".bak") {
+                continue;
+            }
+            names.push(n);
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// 下拉选项 = 目录里实际存在的资产 id，按名字排序；**不插"默认"占位项**。
+///
+/// 用户口径："只有一个文件，下拉菜单也只有一个就行"。随包默认资产就叫 `default`，
+/// 它和普通 id 一样是目录里的一张 PNG / 一个 JSON，不再另设"随包"首项。
+/// 空目录补一个 `default` 占位，免得下拉框是空的、面板无从选择。
+///
+/// ★ `default` 固定排首位（不是"排序恰好把它排第一"）：2026-12-09 加进官方皮肤
+/// `P_Panda_OneTwo` 后，大写的 `P` 按字节序排在小写 `d` 之前，`default` 就不是首项了。
+/// 首项是"空 id / 找不到 id"的兜底目标，必须稳定，所以这里显式把它提到最前面。
+pub fn keyboard_pet_choices(kind: KeyboardPetAssetKind) -> Vec<String> {
+    let mut out = keyboard_pet_assets(kind);
+    if out.is_empty() {
+        out.push("default".to_string());
+    } else if let Some(i) = out.iter().position(|n| n == "default") {
+        let name = out.remove(i);
+        out.insert(0, name);
+    }
+    out
+}
+
+/// 皮肤下拉专用（与其余四类同一口径：目录里有什么就列什么）。
+pub fn keyboard_pet_skins() -> Vec<String> {
+    keyboard_pet_choices(KeyboardPetAssetKind::Skin)
+}
+
+/// 配置 id → 下拉下标：直接按 id 定位（不再有"默认首项"的 +1 偏移）。
+/// 空 id 是老配置未迁移的形态，落到第一项（随包即 `default`）。
+pub fn keyboard_pet_asset_index(kind: KeyboardPetAssetKind, id: &str) -> usize {
+    if id.is_empty() {
+        return 0;
+    }
+    keyboard_pet_choices(kind)
+        .iter()
+        .position(|n| n == id)
+        .unwrap_or(0)
+}
+
+/// 当前配置里的皮肤名 → 下拉下标（找不到就 0）。
+pub fn keyboard_pet_skin_index(name: &str) -> usize {
+    keyboard_pet_choices(KeyboardPetAssetKind::Skin)
+        .iter()
+        .position(|n| n == name)
+        .unwrap_or(0)
 }

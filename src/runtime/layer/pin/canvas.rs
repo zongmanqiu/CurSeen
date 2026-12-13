@@ -1,4 +1,3 @@
-// 本文件由 从 pin.rs 纯移动拆出（零行为改动）；共享状态与对外 API 留在 `mod.rs`。
 use crate::core::exit_policy::ExitPolicy;
 use crate::platform::display::cursor_pos;
 use windui::core::{EventCtx, Widget};
@@ -49,10 +48,10 @@ impl PinCanvas {
     /// 旧尺寸画、窗口却已变大/变小，图片与描边之间露出一圈黑。所以这里**拿真实窗口尺寸
     /// 作画**，彻底绕开布局陈旧。
     ///
-    /// ★ 用户 2026-10-24 报的"长图放大之后图片并没有放大，只是外部的边框在放大"有**两个**
-    ///   各自独立的原因，都踩过：① 上面这条布局陈旧（早已修）；② 系统跟踪尺寸收口把窗口
-    ///   顶宽 / 限高（windui 补丁 095，见 `open()` 的 `.popup(true)`）。别把两者混为一谈——
-    ///   `live_bounds` 治的是①，`.popup(true)` 治的是②。
+    /// ★ 用户报的"长图放大之后图片并没有放大，只是外部的边框在放大"有**两个**
+    /// 各自独立的原因，都踩过：① 上面这条布局陈旧（早已修）；② 系统跟踪尺寸收口把窗口
+    /// 顶宽 / 限高（windui 补丁 095，见 `open()` 的 `.popup(true)`）。别把两者混为一谈——
+    /// `live_bounds` 治的是①，`.popup(true)` 治的是②。
     ///
     /// 优先级：① 真窗口查得到（`hwnd≠0`）→ 用查到的精确值；② 查不到（离屏单测 hwnd=0）
     /// 但 `on_wheel` 算好了命令尺寸 → 用命令尺寸（确定性回退）；③ 都没有 → 退回布局 `bounds`。
@@ -81,9 +80,11 @@ impl PinCanvas {
     /// 图片的**显示矩形**（逻辑坐标）：`paint` 画图与取色取样共用这一个来源——
     /// 两处各算各的就会"看到哪、取到哪"差一个缩放/居中偏移。
     pub(super) fn image_rect(&self, bounds: Rect) -> Rect {
-        let f = FRAME as f32;
-        let inner_w = ((bounds.w as f32 - 2.0 * f) as i32).max(1);
-        let inner_h = ((bounds.h as f32 - 2.0 * f) as i32).max(1);
+        // `bounds` 是逻辑 dp，FRAME=2 是物理像素；必须先除以本窗 DPI，
+        // 否则高缩放下图片被多扣边、描边也变成 dpi 个物理像素。
+        let f = FRAME as f32 / self.dpi.max(1.0);
+        let inner_w = ((bounds.w as f32 - 2.0 * f).round() as i32).max(1);
+        let inner_h = ((bounds.h as f32 - 2.0 * f).round() as i32).max(1);
         let (iw, ih) = fit_aspect(
             self.img.width() as i32,
             self.img.height() as i32,
@@ -91,8 +92,8 @@ impl PinCanvas {
             inner_h,
         );
         Rect {
-            x: bounds.x + FRAME + (inner_w - iw) / 2,
-            y: bounds.y + FRAME + (inner_h - ih) / 2,
+            x: bounds.x + f.round() as i32 + (inner_w - iw) / 2,
+            y: bounds.y + f.round() as i32 + (inner_h - ih) / 2,
             w: iw,
             h: ih,
         }
@@ -161,8 +162,8 @@ impl PinCanvas {
         let img_oy = zoom_anchor(wy + FRAME, old_h, new_h, cy);
         let (nx, ny, nw, nh) = frame_inflate((img_ox, img_oy, new_w, new_h));
         // ★ 记下命令窗口的**逻辑**尺寸：缩放后 windui 不重排、`paint` 拿到的 `bounds` 会停在
-        //   旧尺寸 → 图片不随窗口缩放、露黑边。`paint` 优先用 `GetWindowRect` 的真实尺寸，这一
-        //   格是没真窗口时（离屏单测）的确定性回退，也让运行期在查窗口之前就有正确值可用。
+        // 旧尺寸 → 图片不随窗口缩放、露黑边。`paint` 优先用 `GetWindowRect` 的真实尺寸，这一
+        // 格是没真窗口时（离屏单测）的确定性回退，也让运行期在查窗口之前就有正确值可用。
         self.target_size.set(Some((
             ((nw as f32 / self.dpi).round() as i32).max(1),
             ((nh as f32 / self.dpi).round() as i32).max(1),
@@ -215,12 +216,25 @@ impl Widget for PinCanvas {
         _style: &Style,
     ) {
         // ★★ `bounds` 是 windui 按布局算出的逻辑客户区。但本窗是被 `on_wheel` 用 `SetWindowPos`
-        //   外部缩放的，windui 的 `WM_SIZE` 不请求重排 → 缩放后 `bounds` 停在 100% 旧尺寸，
-        //   图片按旧尺寸画、窗口却已变 → 图片与描边之间露出一圈黑。下面拿**真实窗口尺寸**
-        //   作画，绕开布局陈旧。（用户 2026-10-24 报的同一现象还有第二个原因——系统跟踪尺寸
-        //   收口，已由 windui 补丁 095 的 `.popup(true)` 修掉，见 `live_bounds` 的注释。）
+        // 外部缩放的，windui 的 `WM_SIZE` 不请求重排 → 缩放后 `bounds` 停在 100% 旧尺寸，
+        // 图片按旧尺寸画、窗口却已变 → 图片与描边之间露出一圈黑。下面拿**真实窗口尺寸**
+        // 作画，绕开布局陈旧。（用户报的同一现象还有第二个原因——系统跟踪尺寸
+        // 收口，已由 windui 补丁 095 的 `.popup(true)` 修掉，见 `live_bounds` 的注释。）
         let layout = bounds;
         let bounds = self.live_bounds(layout);
+        // ★ 让 DWM 把**窗口本身**切成圆角：贴图窗是非分层窗，位图里的透明
+        // 四角经 `SetDIBitsToDevice` 会被画成黑色。DWM 圆角是窗口级裁剪——带抗锯齿、
+        // 真正透出桌面，且**不要求**逐像素分层后端（stackshot 浮窗同款做法，见
+        // `.ex/截图/调研结果/Loomy-18-stackshot-机制调研.md` ）。
+        // 只在位图四角确实透明时开：任意区域 / 未圆角窗口的方形截图必须保持方角，
+        // 否则会被切掉四个角。换图时 `set_canvas_bitmap` 把标记置回，下一帧重新判定。
+        let hwnd = self.own_hwnd();
+        if hwnd != 0 && !self.corner.replace(true) {
+            crate::platform::win_util::set_window_corner_round(
+                hwnd,
+                corners_transparent(&self.bitmap),
+            );
+        }
         canvas.clear_rect(
             bounds.x as f32,
             bounds.y as f32,
@@ -230,10 +244,10 @@ impl Widget for PinCanvas {
         // ★ 整块客户区 = 图片 + 2×FRAME 的描边。图片画在描边以内的 `inner` 区。
         //
         // ★★ 关键：图片矩形必须**严格保持原图宽高比**（见 `fit_aspect`）。不能直接拿
-        //   `bounds` 减描边当目标矩形交给 `draw_image(Fit::Fill)`——Fill 是按目标矩形
-        //   非等比拉伸的，DPI 取整 / `WM_SIZE` 时序下 `bounds` 与目标尺寸差 1px 就会被
-        //   放大成"缩小到 10% 图片变成横向长条"这种变形。按原图比例在 `inner` 内取最大
-        //   矩形并居中，任何取整误差最多留 1px 留白、绝不拉伸。
+        // `bounds` 减描边当目标矩形交给 `draw_image(Fit::Fill)`——Fill 是按目标矩形
+        // 非等比拉伸的，DPI 取整 / `WM_SIZE` 时序下 `bounds` 与目标尺寸差 1px 就会被
+        // 放大成"缩小到 10% 图片变成横向长条"这种变形。按原图比例在 `inner` 内取最大
+        // 矩形并居中，任何取整误差最多留 1px 留白、绝不拉伸。
         // 描边宽度（FRAME）与 fit 居中都收在 `image_rect` 里——与取色取样共用同一个
         // 矩形来源，保证"看到哪、取到哪"。
         let img = self.image_rect(bounds);
@@ -247,13 +261,14 @@ impl Widget for PinCanvas {
         } else {
             RING_OUTER
         };
-        stroke_ring(canvas, bounds, 0.0, 1.0, outer);
-        stroke_ring(canvas, bounds, 1.0, 1.0, RING_INNER);
+        let ring = 1.0 / self.dpi.max(1.0);
+        stroke_ring(canvas, bounds, 0.0, ring, outer);
+        stroke_ring(canvas, bounds, ring, ring, RING_INNER);
 
         // ── 缩放百分比角标（图片左上角，用户口径："在图片左上角以百分比的样式显示缩放因子"）──
         //
         // ★ 只在**非 100%**（用户手动缩放过）时显示：100% 是出厂默认，没必要占地方；一旦
-        //   滚轮动过才浮现，告诉用户"当前是几倍、这里支持滚轮缩放"。
+        // 滚轮动过才浮现，告诉用户"当前是几倍、这里支持滚轮缩放"。
         // ★ **直角**（无圆角）：用户要的是和截图尺寸标签一致的硬朗风格，不是胶囊。
         // ★ **贴合图片左上角的描边线**：徽标左上角对齐图片内缘左上角（覆盖图片角、不压描边）。
         // 它是画在图片之上的**纯叠加层**——只改画布上几个像素，绝不影响图片本身尺寸，
@@ -294,13 +309,13 @@ impl Widget for PinCanvas {
             windui::anim::request_relayout();
         }
 
-        // ── 取色徽标（吸管模式，2026-10-02）：跟随光标；最左色块一列，右侧三种颜色
-        //    系统分行左对齐（用户口径："HEX: … / RGB: …"）──
+        // ── 取色徽标（吸管模式）：跟随光标；最左色块一列，右侧三种颜色
+        // 系统分行左对齐（用户口径："HEX: … / RGB: …"）──
         //
         // ★ 画在**本窗画布**上而不是另开小窗：贴图是分层窗、一窗一 alpha，再开窗就要
-        //   走便签那套 owner 拆窗；而徽标只在吸管悬停时存在，画进画布零新窗口。
+        // 走便签那套 owner 拆窗；而徽标只在吸管悬停时存在，画进画布零新窗口。
         // ★ 不放大（用户口径："用户可以自己对图片放大"——滚轮缩放照常可用，映射按
-        //   `image_rect` 现算，缩放中取色依然逐像素对准）。
+        // `image_rect` 现算，缩放中取色依然逐像素对准）。
         if self.pick.get() {
             if let Some((pos, rgb)) = self.pick_at.get() {
                 let lines = pick_lines(rgb, self.pick_copied.get());
@@ -349,11 +364,11 @@ impl Widget for PinCanvas {
             Event::Pointer(pe) => match pe.kind {
                 PointerKind::Down if pe.button == MouseButton::Left => {
                     // ★ 取色单击：复制当前色并**保持吸管**（继续点别的像素），
-                    //   徽标显示「已复制」直到下一次移动（见 `pick_copied`）。不进入
-                    //   拖动/置顶/选中——吸管期间窗口的手势语义全部让位给取色。
-                    //   ★ 一次复制**全部三种格式**（用户口径 2026-10-02："复制全部颜色，
-                    //   而不是只有 16 进制"）——三行文本（HEX/RGB/HSL）一起进剪贴板，
-                    //   用的时候各取所需。
+                    // 徽标显示「已复制」直到下一次移动（见 `pick_copied`）。不进入
+                    // 拖动/置顶/选中——吸管期间窗口的手势语义全部让位给取色。
+                    // ★ 一次复制**全部三种格式**（用户口径："复制全部颜色，
+                    // 而不是只有 16 进制"）——三行文本（HEX/RGB/HSL）一起进剪贴板，
+                    // 用的时候各取所需。
                     if self.pick.get() {
                         if let Some((rgb, _)) = self.pick_sample(pe.pos) {
                             self.pick_at.set(Some((pe.pos, rgb)));
@@ -369,10 +384,10 @@ impl Widget for PinCanvas {
                         return true;
                     }
                     // ★ 双击取消：前提是「窗口内任意点都能收到 LButtonDown」——无边框窗的
-                    //   外圈 8px 曾被 windui 判成缩放热区（补丁 022-a 已修），否则靠近边缘
-                    //   双击会被 WM_NCHITTEST 截走。
-                    //   手势归 `ExitPolicy::PIN` 管（`core::exit_policy`）：这里不写死 `>= 2`，
-                    //   免得以后"改画板顺手把贴图也改了"。
+                    // 外圈 8px 曾被 windui 判成缩放热区（补丁 022-a 已修），否则靠近边缘
+                    // 双击会被 WM_NCHITTEST 截走。
+                    // 手势归 `ExitPolicy::PIN` 管（`core::exit_policy`）：这里不写死 `>= 2`，
+                    // 免得以后"改画板顺手把贴图也改了"。
                     // ★ 锁定豁免：双击关闭被「锁定图片」拦下（锁了就只能右键解除 / 关闭）。
                     if ExitPolicy::PIN.double_click && pe.click_count >= 2 {
                         if !self.rt.borrow().pin_locked(self.seq) {
@@ -382,20 +397,20 @@ impl Widget for PinCanvas {
                     }
                     let hwnd = self.own_hwnd();
                     // ★ 点击即置顶（用户要求："允许点击已 pin 的任意图片，被点击的图片上升到
-                    //   最高层"）。必须在取捕获**之前**做：置顶会改 z 序，若先 `ctx.capture()`
-                    //   则 SetWindowPos 有可能把捕获状态一并换掉。
+                    // 最高层"）。必须在取捕获**之前**做：置顶会改 z 序，若先 `ctx.capture()`
+                    // 则 SetWindowPos 有可能把捕获状态一并换掉。
                     //
-                    //   贴图窗互为同级（同一个 owner 的 owned 子窗），`HWND_TOPMOST` 会把
-                    //   被点的这一个提到最顶那一档——与 `move_window_hwnd` 拖动时用的档位一致，
-                    //   不会出现"拖到一半又被别的贴图盖住"。
+                    // 贴图窗互为同级（同一个 owner 的 owned 子窗），`HWND_TOPMOST` 会把
+                    // 被点的这一个提到最顶那一档——与 `move_window_hwnd` 拖动时用的档位一致，
+                    // 不会出现"拖到一半又被别的贴图盖住"。
                     crate::platform::win_util::raise_window_hwnd(hwnd);
-                    // ★ 点击即**选中**（用户口径 2026-09-17）：`Esc` 只关选中的这一张、
-                    //   `Ctrl+S` 只另存这一张。选中态存在 `Runtime` 里（跨窗口唯一），
-                    //   本窗因此要在置顶之后重绘一次，把"选中"实边画出来。
+                    // ★ 点击即**选中**（用户口径）：`Esc` 只关选中的这一张、
+                    // `Ctrl+S` 只另存这一张。选中态存在 `Runtime` 里（跨窗口唯一），
+                    // 本窗因此要在置顶之后重绘一次，把"选中"实边画出来。
                     self.rt.borrow_mut().select_pin(self.seq);
                     ctx.mark_dirty_all();
-                    // ★ 锁定 = 完全锁定（2026-09-29 用户口径）：不进入拖动——点击仍置顶
-                    //   与选中（选中是 Ctrl+S 另存的前提，锁定不减这个能力），但移动禁掉。
+                    // ★ 锁定 = 完全锁定（用户口径）：不进入拖动——点击仍置顶
+                    // 与选中（选中是 Ctrl+S 另存的前提，锁定不减这个能力），但移动禁掉。
                     if !self.rt.borrow().pin_locked(self.seq) {
                         self.drag.set(Some(pe.pos));
                         ctx.capture();
@@ -403,7 +418,7 @@ impl Widget for PinCanvas {
                     true
                 }
                 PointerKind::Move => {
-                    // ★ 取色移动：刷新徽标（不走拖动分支）。不换光标（2026-10-02 口径）。
+                    // ★ 取色移动：刷新徽标（不走拖动分支）。不换光标（口径）。
                     if self.pick.get() {
                         self.pick_at
                             .set(self.pick_sample(pe.pos).map(|(rgb, _)| (pe.pos, rgb)));
@@ -434,26 +449,26 @@ impl Widget for PinCanvas {
                     self.drag.set(None);
                     // ★ 必须显式还捕获（用户报"只能移动其中一张贴图"的根因）。
                     //
-                    //   windui 的捕获是**控件自己申请、自己归还**：`dispatch_pointer` 只在
-                    //   `ctx.capture()/release_capture()` 时改捕获态，**Up 不会自动解除**。
-                    //   漏掉这一句的后果不是"多抓一会儿"，而是那一个窗口**永久**持有 OS 鼠标
-                    //   捕获——此后全屏的按下都被它收走（指针在别的贴图上也一样），于是只有
-                    //   第一张被点过的贴图能拖动。窗口被关闭时才由系统兜底释放。
+                    // windui 的捕获是**控件自己申请、自己归还**：`dispatch_pointer` 只在
+                    // `ctx.capture()/release_capture()` 时改捕获态，**Up 不会自动解除**。
+                    // 漏掉这一句的后果不是"多抓一会儿"，而是那一个窗口**永久**持有 OS 鼠标
+                    // 捕获——此后全屏的按下都被它收走（指针在别的贴图上也一样），于是只有
+                    // 第一张被点过的贴图能拖动。窗口被关闭时才由系统兜底释放。
                     ctx.release_capture();
                     true
                 }
                 PointerKind::Down if pe.button == MouseButton::Right => {
                     // ★ 吸管期间右键 = 退出取色（不是再弹菜单）：给自己留一条
-                    //   "点错了随手退出"的路，菜单按钮太远。
+                    // "点错了随手退出"的路，菜单按钮太远。
                     if self.pick.get() {
                         self.exit_pick();
                         ctx.mark_dirty_all();
                         return true;
                     }
                     // ★ 右键不再直接关窗，交给 `PinWidget` 在**事件返回后**弹原生菜单
-                    //   （`TrackPopupMenu` 自带嵌套消息泵，直接在事件里同步弹会重入窗口过程 →
-                    //   `&mut` 别名 UB，见模块头"缩放：不能用 on_event 同步改尺寸"同一条纪律）。
-                    //   此处返回 false：本画布不吞右键，`PinWidget` 层已经拦截处理过了。
+                    // （`TrackPopupMenu` 自带嵌套消息泵，直接在事件里同步弹会重入窗口过程 →
+                    // `&mut` 别名 UB，见模块头"缩放：不能用 on_event 同步改尺寸"同一条纪律）。
+                    // 此处返回 false：本画布不吞右键，`PinWidget` 层已经拦截处理过了。
                     false
                 }
                 PointerKind::Enter => {
@@ -471,11 +486,11 @@ impl Widget for PinCanvas {
                     true
                 }
                 // ★ 滚轮缩放（用户口径：一格 10%，下限 10%）。`pe.pos` 是逻辑客户区坐标，
-                //   乘回 dpi 才是物理屏幕坐标（见 `on_wheel`）。滚轮事件只在光标位于本窗
-                //   上方时投递到这里——"点哪张动哪张"是 OS 自然给的，不用额外判定命中。
-                //   按住 Ctrl 时退化为**调透明度**（用户口径："可以按住Ctrl+滚轮调整"）。
-                //   ★ 锁定 = 完全锁定（2026-09-29 用户口径）：缩放与透明度一起禁——
-                //   "锁定"就是这张图连位置带状态全都定死，只有右键能解锁。
+                // 乘回 dpi 才是物理屏幕坐标（见 `on_wheel`）。滚轮事件只在光标位于本窗
+                // 上方时投递到这里——"点哪张动哪张"是 OS 自然给的，不用额外判定命中。
+                // 按住 Ctrl 时退化为**调透明度**（用户口径："可以按住Ctrl+滚轮调整"）。
+                // ★ 锁定 = 完全锁定（用户口径）：缩放与透明度一起禁——
+                // "锁定"就是这张图连位置带状态全都定死，只有右键能解锁。
                 PointerKind::Wheel(delta) => {
                     if self.rt.borrow().pin_locked(self.seq) {
                         return true;
@@ -532,8 +547,8 @@ impl Widget for PinWidget {
     }
 
     // ★ 必须显式声明想收右键：windui 的事件分发对**非左键** Down/Up 默认不投递到控件，
-    //   除非控件 override `wants_right_click()`（见 windui `core.rs` 的 `dispatch`）。
-    //   少了它，右键 Down 根本到不了下面的 `on_event` —— 右键菜单永不会弹出。
+    // 除非控件 override `wants_right_click()`（见 windui `core.rs` 的 `dispatch`）。
+    // 少了它，右键 Down 根本到不了下面的 `on_event` —— 右键菜单永不会弹出。
     fn wants_right_click(&self) -> bool {
         true
     }

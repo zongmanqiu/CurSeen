@@ -2,17 +2,17 @@
 //!
 //! 四条核心手法（各家长截图工具沉淀的通行经验）：
 //! - **行哈希粗筛**：先在候选偏移上做行哈希比对，把逐像素
-//!   精配的范围从几百行缩到个位候选；
+//! 精配的范围从几百行缩到个位候选；
 //! - **纹理加权精配**（差值 × 纹理权重两因子）：
-//!   纯色行权重打 0.2 折 —— 纯色页面 / 循环列表里"哪都能对上"的多解问题靠它压住；
-//!   但加权平均会被"少数错配 + 大量匹配"稀释（粘性工具栏中途弹出时整段错配近乎免费），
-//!   所以另立一条**错配率硬判据**：采样行里差得多的占比超限即否决；
+//! 纯色行权重打 0.2 折 —— 纯色页面 / 循环列表里"哪都能对上"的多解问题靠它压住；
+//! 但加权平均会被"少数错配 + 大量匹配"稀释（粘性工具栏中途弹出时整段错配近乎免费），
+//! 所以另立一条**错配率硬判据**：采样行里差得多的占比超限即否决；
 //! - **粘性头部**：两个来源——
-//!   ① 帧顶与上一帧连续不变的行（滚动中直接可测）；② 匹配失败时，若最佳候选的错配
-//!   全部集中在**顶部连续带**且带高 ≥ `header_min_rows`（工具栏中途弹出），把带高
-//!   采纳为头部后重试一次。头部只增不减（对齐数学允许，见下）；
+//! ① 帧顶与上一帧连续不变的行（滚动中直接可测）；② 匹配失败时，若最佳候选的错配
+//! 全部集中在**顶部连续带**且带高 ≥ `header_min_rows`（工具栏中途弹出），把带高
+//! 采纳为头部后重试一次。头部只增不减（对齐数学允许，见下）；
 //! - **帧闸门**：整帧哈希相同直接拒收 ——
-//!   抓屏可能快于 DWM 合成，重复位图会浪费匹配预算并弄丢重叠桥。
+//! 抓屏可能快于 DWM 合成，重复位图会浪费匹配预算并弄丢重叠桥。
 //!
 //! 模型是**只追加**的：画布从第一帧开始，向下滚 d 行就追加 d 行；向上滚回已捕获
 //! 区域报 `PushOutcome::NoNewContent`（不裁剪 —— 回滚修整是二期）。
@@ -21,15 +21,23 @@
 //! ```text
 //! 帧视口第 r 行 = 页面第 scroll+r 行；画布末行恒等于上一帧视口底，
 //! 故 H = scroll_prev + 帧高。向下滚 d 行：
-//!   重叠 L = 帧高 - header - d
-//!   帧 [header, header+L) 应等于 画布 [H-L, H)
-//!   （帧 header+j = 页面 scroll+header+j，画布 H-L+j = 页面 scroll_prev+d+header+j，
-//!     而 scroll = scroll_prev + d ⇒ 两边同页行 ✓，对 header 的任何历史都成立）
+//! 重叠 L = 帧高 - header - d
+//! 帧 [header, header+L) 应等于画布 [H-L, H)
+//! （帧 header+j = 页面 scroll+header+j，画布 H-L+j = 页面 scroll_prev+d+header+j，
+//! 而 scroll = scroll_prev + d ⇒ 两边同页行 ✓，对 header 的任何历史都成立）
 //! 停顿/回滚（scroll ≤ scroll_prev）：
-//!   帧内容整体落在画布内，按视口顶的画布偏移 o = scroll 搜索（≤ H-帧高）。
+//! 帧内容整体落在画布内，按视口顶的画布偏移 o = scroll 搜索（≤ H-帧高）。
 //! ```
 
 use crate::core::image::RgbaBitmap;
+
+/// 画布高度硬上限（物理像素）。一张 1000 px 宽 × 30000 px 高的 BGRA ≈ 120 MB——
+/// 再往上剪贴板与查看器都未必吃得下，不如在这里体面收工。
+pub const MAX_CANVAS_H: usize = 30000;
+
+/// 画布 BGRA 字节预算：256MB。高度上限挡不住“很宽 × 30000 行”的内存爆炸，
+/// 这里同时约束宽×高×4；实际交付还会有转置/转换副本，因此不设更大的 1GB 名义上限。
+pub const MAX_CANVAS_BYTES: u64 = 256 << 20;
 
 /// 拼接参数。细节见各字段文档。
 #[derive(Debug, Clone, Copy)]
@@ -91,6 +99,8 @@ pub enum PushOutcome {
     NoNewContent,
     /// 找不到可信重叠（快甩跳过太多 / 内容不连续）。本帧跳过，画布不变。
     Ambiguous,
+    /// 再追加本帧会超过高度或总字节预算；画布保持原样，调用方应收工。
+    CanvasFull,
 }
 
 /// 一次评估的结论：加权平均差 + 逐采样行的匹配位（供错配率与顶部错配带分析）。
@@ -268,6 +278,9 @@ impl ScrollStitcher {
         for (d, _) in &cands {
             let e = self.eval_forward(frame, header, *d);
             if self.eval_pass(&e) {
+                if !self.can_append(*d) {
+                    return PushOutcome::CanvasFull;
+                }
                 self.append_rows(frame, header, *d);
                 self.adopt_header(k);
                 self.commit_frame(frame, hash);
@@ -288,8 +301,8 @@ impl ScrollStitcher {
         }
 
         // ── ③ 顶部错配带恢复：粘性工具栏**中途弹出**时，①② 都会因顶部整段错配而
-        //      失败（加权平均救不了"结构性错配"，见模块头）。取错配集中在顶部的
-        //      那次评估，把带高采纳为头部，重试一次。
+        // 失败（加权平均救不了"结构性错配"，见模块头）。取错配集中在顶部的
+        // 那次评估，把带高采纳为头部，重试一次。
         if header < self.max_header_rows() {
             let mut best: Option<(Eval, i64)> = None;
             for (d, _) in &cands {
@@ -316,6 +329,9 @@ impl ScrollStitcher {
                                 }
                                 let e2 = self.eval_forward(frame, new_header, d);
                                 if self.eval_pass(&e2) {
+                                    if !self.can_append(d) {
+                                        return PushOutcome::CanvasFull;
+                                    }
                                     self.header_rows = new_header; // 中途弹出的头部，此刻才采纳
                                     self.append_rows(frame, new_header, d);
                                     self.commit_frame(frame, hash);
@@ -452,7 +468,7 @@ impl ScrollStitcher {
         let o_max = self.canvas_h - self.frame_h;
         let mut best: Option<(usize, f32)> = None; // (o, avg)
         for o in o_min..=o_max {
-            // 粗筛：帧顶 body 行哈希 == 画布 o+header 行哈希 才值得整帧评估。
+            // 粗筛：帧顶 body 行哈希 == 画布 o+header 行哈希才值得整帧评估。
             let f0 = &frame[header * stride..(header + 1) * stride];
             let c0 = &self.canvas[(o + header) * stride..(o + header + 1) * stride];
             if fnv64(f0) != fnv64(c0) {
@@ -464,6 +480,20 @@ impl ScrollStitcher {
             }
         }
         best.map(|(o, _)| o)
+    }
+
+    /// 在真正追加 `d` 行之前检查画布上限，避免越过 30000 行/像素预算后才停止。
+    /// `d <= 0` 的调用保持原行为（没有新增行）。
+    fn can_append(&self, d: i64) -> bool {
+        if d <= 0 {
+            return true;
+        }
+        let next_h = self.canvas_h.saturating_add(d as usize);
+        next_h <= MAX_CANVAS_H
+            && (self.w as u64)
+                .saturating_mul(next_h as u64)
+                .saturating_mul(4)
+                <= MAX_CANVAS_BYTES
     }
 
     /// 画布偏移 `o`（视口顶）的精配。

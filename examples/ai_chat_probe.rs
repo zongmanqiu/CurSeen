@@ -34,11 +34,11 @@ use windows::Win32::System::ProcessStatus::{
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW, GetCursorPos, GetDlgItem,
-    GetScrollBarInfo, GetWindowRect, PostMessageW, RegisterClassExW, SendMessageW, SetWindowPos,
-    SetWindowTextW, ShowWindow, WindowFromPoint, CS_HREDRAW, CS_VREDRAW, ES_AUTOVSCROLL,
-    ES_MULTILINE, HWND_TOPMOST, OBJID_VSCROLL, SCROLLBARINFO, SWP_NOMOVE, SWP_NOSIZE, SW_SHOW,
-    WINDOW_STYLE, WM_CLOSE, WNDCLASSEXW, WNDCLASS_STYLES, WS_CHILD, WS_OVERLAPPEDWINDOW,
-    WS_VISIBLE, WS_VSCROLL,
+    GetScrollBarInfo, GetWindowRect, GetWindowThreadProcessId, PostMessageW, RegisterClassExW,
+    SendMessageW, SetWindowPos, SetWindowTextW, ShowWindow, WindowFromPoint, CS_HREDRAW,
+    CS_VREDRAW, ES_AUTOVSCROLL, ES_MULTILINE, HWND_TOPMOST, OBJID_VSCROLL, SCROLLBARINFO,
+    SWP_NOMOVE, SWP_NOSIZE, SW_SHOW, WINDOW_STYLE, WM_CLOSE, WNDCLASSEXW, WNDCLASS_STYLES,
+    WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
 };
 
 /// 对话窗自定义消息：WM_APP+2 = 输入框 Ctrl+Enter 的投递路径（真实发送分支）。
@@ -235,7 +235,12 @@ fn main() {
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../temp");
     std::fs::create_dir_all(&out).unwrap();
     let mut report = String::new();
+    let mut failed = false;
     let mut line = |s: String| {
+        // 只看实际输出的判据行，避免把注释里的“假 FAIL”算成失败。
+        if s.contains("[FATAL]") || s.contains("判定 = FAIL") || s.ends_with("FAIL") {
+            failed = true;
+        }
         report.push_str(&s);
         report.push('\n');
         println!("{s}");
@@ -384,7 +389,19 @@ fn main() {
     if hwnd.is_invalid() {
         line("[FATAL] 没找到 AI 对话窗".into());
         std::fs::write(out.join("ai_probe_report.txt"), report).ok();
-        return;
+        std::process::exit(1);
+    }
+    let mut window_pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut window_pid));
+    }
+    if window_pid != std::process::id() {
+        line(format!(
+            "[FATAL] AI 对话窗属于进程 {window_pid}，本探针进程为 {}；拒绝操作异进程窗口",
+            std::process::id()
+        ));
+        std::fs::write(out.join("ai_probe_report.txt"), report).ok();
+        std::process::exit(1);
     }
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -502,7 +519,7 @@ fn main() {
             let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
         std::fs::write(out.join("ai_probe_report.txt"), report).ok();
-        return;
+        std::process::exit(1);
     }
 
     // ── [4] 空输入 → 竖滚动条应隐藏 ──
@@ -931,5 +948,5 @@ fn main() {
     std::fs::write(out.join("ai_probe_render.txt"), &rendered).ok();
     std::fs::write(out.join("ai_probe_report.txt"), &report).ok();
     let _ = t.join();
-    std::process::exit(0);
+    std::process::exit(if failed { 1 } else { 0 });
 }

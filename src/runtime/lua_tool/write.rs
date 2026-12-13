@@ -7,9 +7,9 @@
 //! # 三条纪律
 //!
 //! 1. **只写程序目录内**（便携铁律）：脚本必须在 `assets/lua/` 的挂载目录下，配置只能是
-//!    本程序目录里的 `config.json`。`..` 与目录外的绝对路径一律拒绝（复用 [`Ctx::resolve`]）。
+//! 本程序目录里的 `config.json`。`..` 与目录外的绝对路径一律拒绝（复用 [`Ctx::resolve`]）。
 //! 2. **不覆盖既有脚本**：默认 `overwrite=false`。出厂脚本被同名写入而悄悄消失，是最难
-//!    事后发现的一类事故——错的是调用方，不是被覆盖的文件。
+//! 事后发现的一类事故——错的是调用方，不是被覆盖的文件。
 //! 3. **删 = 移到 `temp/lua_tool_trash/`**，不真删。清理探针不该有"手一抖就没了"的代价。
 //!
 //! # 为什么不走 `core::config::Config`
@@ -119,7 +119,20 @@ fn write_inner(ctx: &Ctx, path: &str, code: &str, overwrite: bool) -> R<Json> {
     // 行尾统一 LF：CRLF 会让 Lua 报错的行号与编辑器对不上。
     let body = code.replace("\r\n", "\n");
     // 原子写：监听线程可能在同一拍看到"文件出现"，半个脚本会被当成一次热重载。
-    let tmp = full.with_extension("lua.tmp");
+    // ★ 临时名必须**同目录唯一**（pid + 时间戳），与 patch_script 同口径：固定
+    // `lua.tmp` 会让两个 MCP 客户端并发写同一脚本时互相覆盖临时文件——A 的 rename
+    // 拿到的是 B 的内容却回报 ok，B 的 rename 又因临时文件已被移走而失败。
+    let pid = std::process::id();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = full.with_file_name(format!(
+        ".{}.tmp.{pid}.{stamp}",
+        full.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "script.lua".into())
+    ));
     if let Err(e) = std::fs::write(&tmp, body.as_bytes()) {
         let _ = std::fs::remove_file(&tmp);
         return Err(Fail::io(format!("写临时文件失败：{e}")).at(&full, ctx));
@@ -146,7 +159,7 @@ fn write_inner(ctx: &Ctx, path: &str, code: &str, overwrite: bool) -> R<Json> {
 /// 三条与 `write_script` 不同的纪律：
 /// 1. **不新建文件**：路径不存在就拒绝（新建是 `write_script` 的事）。
 /// 2. **每条 `old_text` 必须唯一命中**：命中 0 处说明原文已变、命中多处在"改哪一处"
-///    上有歧义；两者都整批拒绝，文件一个字节都不动。
+/// 上有歧义；两者都整批拒绝，文件一个字节都不动。
 /// 3. **写前备份**：原文件先复制进 `temp/lua_tool_trash/`，补丁打错还能拿回来。
 ///
 /// 回执的 `first_changed_line` / `last_changed_line` 用公共前缀/后缀逐行比较，
@@ -267,9 +280,12 @@ fn patch_inner(ctx: &Ctx, path: &str, edits: &Json, preview: bool) -> R<Json> {
     }
 
     // 备份：补丁打错还能找回；备份失败就不写，别在没有退路的情况下改用户脚本。
+    // ★ 纳秒 + pid（S6）：过去用毫秒时间戳，同一毫秒内对同名文件打两次补丁，
+    // 第二次备份会覆盖第一次，丢一层回滚点。
+    let pid = std::process::id();
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
+        .map(|d| d.as_nanos())
         .unwrap_or(0);
     let name = full
         .file_name()
@@ -278,12 +294,17 @@ fn patch_inner(ctx: &Ctx, path: &str, edits: &Json, preview: bool) -> R<Json> {
     let trash = ctx.app.join("temp").join("lua_tool_trash");
     std::fs::create_dir_all(&trash)
         .map_err(|e| Fail::io(format!("建回收目录失败：{e}")).at(&full, ctx))?;
-    let backup = trash.join(format!("{stamp}_{name}"));
+    let backup = trash.join(format!("{stamp}_{pid}_{name}"));
     std::fs::copy(&full, &backup)
         .map_err(|e| Fail::io(format!("备份原文件失败：{e}")).at(&full, ctx))?;
 
-    // 原子写：同目录临时文件 → rename，避免中途失败留下半个脚本。
-    let tmp = full.with_extension("lua.tmp");
+    // 原子写：同目录唯一临时文件 → rename，避免多客户端共用固定 lua.tmp。
+    let tmp = full.with_file_name(format!(
+        ".{}.tmp.{pid}.{stamp}",
+        full.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "script.lua".into())
+    ));
     if let Err(e) = std::fs::write(&tmp, text.as_bytes()) {
         let _ = std::fs::remove_file(&tmp);
         return Err(Fail::io(format!("写临时文件失败：{e}")).at(&full, ctx));
@@ -401,7 +422,7 @@ pub(crate) fn delete_script(ctx: &Ctx, path: &str) -> (i32, Json) {
     }
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|d| d.as_nanos())
         .unwrap_or(0);
     let name = full
         .file_name()
@@ -414,7 +435,7 @@ pub(crate) fn delete_script(ctx: &Ctx, path: &str) -> (i32, Json) {
             json!({ "ok": false, "error": format!("建回收目录失败：{e}") }),
         );
     }
-    let dest = trash.join(format!("{stamp}_{name}"));
+    let dest = trash.join(format!("{stamp}_{}_{name}", std::process::id()));
     match std::fs::rename(&full, &dest) {
         Ok(()) => (
             0,
@@ -458,6 +479,14 @@ fn set_active_inner(
     params: Option<&Json>,
 ) -> R<Json> {
     let (full, id, host) = locate_script(ctx, script)?;
+    // ★ S2：宿主在跑时，它内存里的配置会在退出时覆盖本文件——此时写盘是徒劳的，
+    // 甚至可能与 CP1 的只读回落叠加把用户配置写成出厂值。落盘前先查宿主状态，
+    // 在跑就拒绝（code 3），让调用方提示用户先退出程序，而不是写完后才用 notes 提示。
+    if let Some(p) = params {
+        if !p.is_object() {
+            return Err(Fail::arg("params 必须是 JSON 对象"));
+        }
+    }
     let bare = bare_stem(&id);
     let cfg_path = ctx.app.join("config.json");
     if !cfg_path.is_file() {
@@ -476,22 +505,62 @@ fn set_active_inner(
     let obj = root
         .as_object_mut()
         .ok_or_else(|| Fail::io("config.json 顶层不是对象：没动它。"))?;
+    // S2：宿主在跑时，它内存里的配置会在退出时覆盖本文件。放在配置存在性/合法性
+    // 检查之后，避免连 config.json 都没有的测试或新目录收到误导性的“先退出”。
+    if crate::runtime::host_state::host_running(&ctx.app) {
+        return Err(Fail::state(
+            "CurSeen 正在运行（或无法确认它已退出），此时改 config.json 可能被内存配置覆盖。",
+            "先退出 CurSeen 再调用 set_active；若确认已退出，可删除 temp/lua_tool_state.json 后重试。",
+        ));
+    }
 
     let mut changed: Vec<String> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     match host {
         Host::Hover => {
-            // 悬浮标：开关在 hover_enabled；选中项是**裸 stem**（`trail.hover_type` 是
-            // legacy 字段，新代码不再写它——仅当用户没勾过列表（hover_active=None）时
-            // 播种生效，见 `core::config::sections` 注）。
+            // 悬浮标：开关在 hover_enabled；实际启用列表是 `hover_active`（带目录前缀的
+            // 完整 id）。`hover_type` 只是 hover_active=None 时的旧单选播种源；一旦显式
+            // 管理列表，只改 hover_type 不会影响消费端，停用尤其会“回执成功但仍在运行”。
             let t = obj_map(obj, "trail")?;
+            // hover_active=None 表示仍在用旧单选播种。只有旧总开关确实开着时，
+            // 才把当前旧实例带进新的多开列表；总开关本就关着时，启用新脚本应
+            // 只启用目标，避免把一个休眠的旧选择一并复活。
+            let was_enabled = t
+                .get("hover_enabled")
+                .and_then(Json::as_bool)
+                .unwrap_or(false);
+            if was_enabled && t.get("hover_active").is_none() {
+                if let Some(old) = t.get("hover_type").and_then(Json::as_str) {
+                    if !old.is_empty() {
+                        let old_id = if old.contains('/') {
+                            old.to_string()
+                        } else {
+                            format!("HoverDot/{old}")
+                        };
+                        t.insert("hover_active".into(), json!([old_id]));
+                    }
+                }
+            }
+            let active = arr_field(t, "hover_active")?;
+            let hover_id = format!("HoverDot/{bare}");
+            let before = active.clone();
+            active.retain(|v| v.as_str() != Some(hover_id.as_str()));
+            if enabled {
+                active.push(json!(hover_id));
+            }
+            if *active != before {
+                changed.push("trail.hover_active".into());
+            }
+            // 多开：停用一个实例只在它是最后一个时关闭总开关；启用则必开。
+            let hover_on = enabled || !active.is_empty();
             put(
                 t,
                 "hover_enabled",
-                json!(enabled),
+                json!(hover_on),
                 "trail.hover_enabled",
                 &mut changed,
             );
+            // 同步旧字段，保证从旧版本读回时的单选语义也指向同一个脚本。
             if enabled {
                 put(
                     t,
@@ -584,10 +653,13 @@ fn set_active_inner(
         Host::Composite => {
             let lx = obj_map(obj, "lua_ext")?;
             let list = arr_field(lx, "composite_active")?;
-            changed.push("lua_ext.composite_active".into());
+            let before = list.clone();
             list.retain(|v| v.as_str() != Some(id.as_str()));
-            if enabled {
+            if enabled && !list.iter().any(|v| v.as_str() == Some(id.as_str())) {
                 list.push(json!(id));
+            }
+            if *list != before {
+                changed.push("lua_ext.composite_active".into());
             }
             if let Some(p) = params {
                 let m = child_map(lx, "params", &id, "lua_ext.params")?;
@@ -612,17 +684,19 @@ fn set_active_inner(
             }
         }
     }
-    if changed.is_empty() {
-        return Err(Fail::io("没能定位到要改的配置键（配置结构变了？）"));
+    // 重复启用/停用同一实例、或写入与现值相同的参数时，所有 put/merge 都不会产生
+    // 变化。这是合法的幂等调用，不是“配置结构变了”；只有真正改动时才落盘。
+    if !changed.is_empty() {
+        write_json_atomic(&cfg_path, &root)
+            .map_err(|e| Fail::io(format!("写 config.json 失败：{e}")))?;
+        notes.push(
+            "配置已写入；运行中的 CurSeen 不会自动重读 config.json，需重启后生效。\
+             之后修改脚本内容可走 assets 热重载，不必重启。"
+                .to_string(),
+        );
+    } else {
+        notes.push("配置没有变化（目标状态与现值相同），未重复写盘。".to_string());
     }
-    write_json_atomic(&cfg_path, &root)
-        .map_err(|e| Fail::io(format!("写 config.json 失败：{e}")))?;
-
-    notes.push(
-        "若 CurSeen 正在运行：它会用内存里的配置覆盖本文件。**先退出程序再改**，或改完立刻重启\
-         （首次启用必须重启一次；之后改脚本内容靠 scripts/ 热重载，不必重启）。"
-            .to_string(),
-    );
     if !full.is_file() {
         notes.push(format!(
             "注意：`{}` 目前不存在（配置先写好了）。脚本落盘后才会真的生效。",
@@ -731,11 +805,21 @@ fn merge(target: &mut Map<String, Json>, src: &Json, prefix: &str, changed: &mut
 }
 
 /// 原子写 JSON：先写 `.tmp` 再 rename，避免中途断电留下半个配置文件。
+///
+/// ★ 临时名带 pid + 纳秒（S3）：过去固定 `config.json.tmp`，主程序 `persist.rs`
+/// 用同一个名字——MCP 改配置时用户正好关面板，两个进程会互相截断同一个临时文件。
 fn write_json_atomic(path: &Path, v: &Json) -> Result<(), String> {
     let text = serde_json::to_string_pretty(v).map_err(|e| format!("序列化失败：{e}"))?;
-    let tmp = path.with_extension("json.tmp");
+    let ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_extension(format!("json.tmp.{}.{}", std::process::id(), ns));
     std::fs::write(&tmp, text.as_bytes()).map_err(|e| format!("写临时文件失败：{e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("替换配置失败：{e}"))
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("替换配置失败：{e}")
+    })
 }
 
 #[cfg(test)]
@@ -750,6 +834,13 @@ mod tests {
         std::fs::create_dir_all(p.join("assets/lua/HoverDot")).expect("建目录");
         let cfg = serde_json::to_string_pretty(&Config::default()).expect("序列化出厂配置");
         std::fs::write(p.join("config.json"), cfg).expect("写出厂配置");
+        // set_active 对缺失状态文件保守拒绝；测试目录没有真实宿主，写一份“已退出 pid”。
+        std::fs::create_dir_all(p.join("temp")).expect("建 temp");
+        std::fs::write(
+            p.join("temp/lua_tool_state.json"),
+            format!(r#"{{"pid":{}}}"#, u32::MAX),
+        )
+        .expect("写测试用宿主状态");
         (p.clone(), Ctx::from_app_dir(p))
     }
 
@@ -776,7 +867,12 @@ mod tests {
         assert_eq!(code, 0, "应成功：{v}");
         let cfg = read_cfg(&ctx);
         assert!(cfg.trail.hover_enabled);
-        assert_eq!(cfg.trail.hover_type, "foo", "选中项必须是裸 stem");
+        assert_eq!(cfg.trail.hover_type, "foo", "legacy 单选字段同步");
+        assert_eq!(
+            cfg.trail.hover_active,
+            Some(vec!["HoverDot/foo".to_string()]),
+            "实际消费的多开列表必须写入带前缀 id"
+        );
         assert_eq!(cfg.trail.hover_params["foo"]["size"], json!(18));
         let _ = std::fs::remove_dir_all(&dir);
 
@@ -841,6 +937,42 @@ mod tests {
         let cfg = read_cfg(&ctx);
         assert!(cfg.key_sound.enabled);
         assert_eq!(cfg.key_sound.script, "KeySound/unified_sound");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 显式多开列表存在时，停用只移除目标实例；还有其它实例就不能误关总开关。
+    #[test]
+    fn set_active_hover_updates_explicit_list_and_keeps_other_instances() {
+        let (dir, ctx) = app("hover_multi");
+        let (code, _) = set_active(&ctx, "HoverDot/foo", true, None, None);
+        assert_eq!(code, 0);
+        let (code, _) = set_active(&ctx, "HoverDot/bar", true, None, None);
+        assert_eq!(code, 0);
+
+        let (code, v) = set_active(&ctx, "HoverDot/foo", false, None, None);
+        assert_eq!(code, 0, "{v}");
+        let cfg = read_cfg(&ctx);
+        assert!(cfg.trail.hover_enabled, "bar 仍启用，总开关应保持");
+        assert_eq!(
+            cfg.trail.hover_active,
+            Some(vec!["HoverDot/bar".to_string()])
+        );
+
+        // 重复停用是幂等的：不应伪报 changed。
+        let (code, v) = set_active(&ctx, "HoverDot/foo", false, None, None);
+        assert_eq!(code, 0, "{v}");
+        assert!(
+            !v["changed"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x == "trail.hover_active")),
+            "列表未变化时不应谎报 changed：{v}"
+        );
+
+        let (code, _) = set_active(&ctx, "HoverDot/bar", false, None, None);
+        assert_eq!(code, 0);
+        let cfg = read_cfg(&ctx);
+        assert!(!cfg.trail.hover_enabled, "最后一个实例停用应关闭总开关");
+        assert_eq!(cfg.trail.hover_active, Some(Vec::new()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

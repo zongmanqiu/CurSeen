@@ -219,7 +219,7 @@ mod tests {
         let segs = segments(&line(200.0), PenStyle::DashDot, 1.0);
         let widths: Vec<f32> = segs.iter().map(|s| s[1].x - s[0].x).collect();
         assert!(widths.len() >= 6, "应产出多个段，实际 {}", widths.len());
-        // 前四段应是 长/短/长/短 的节奏
+        // 前四段应是长/短/长/短的节奏
         assert!((widths[0] - 4.0).abs() < 1e-2, "第 1 段是长划");
         assert!((widths[1] - 1.0).abs() < 1e-2, "第 2 段是点");
         assert!((widths[2] - 4.0).abs() < 1e-2, "第 3 段是长划");

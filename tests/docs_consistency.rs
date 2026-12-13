@@ -70,6 +70,80 @@ fn test_docs_checks_the_manifest_files_exist() {
 const AGPL3_S11_FINGERPRINT: &str =
     "you convey, or propagate by procuring conveyance of, a covered work";
 
+/// SPDX 官方 AGPL-3.0-only 纯文本（license-list-data）的全文指纹。
+///
+/// 算法：按空白分词后以单空格连接，再把 `https://` 规范成 `http://`。GNU 官方
+/// 折行版与 SPDX 版排版不同，且 FSF 后来把许可里的 fsf.org 链接升级成 https；
+/// 这个规范化只吸收这两类差异，**任何删段、改句、换词都会改变哈希**。
+const AGPL3_CANONICAL_SHA256: &str =
+    "0a7e77a9ebe3fa59cc00696f2180ffc7e0834b7445213b59eb4232c1a1b75746";
+
+/// 极小的 SHA-256（无新增依赖）：只服务许可全文指纹，输入是 UTF-8 规范文本。
+fn sha256_hex(input: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (input.len() as u64).wrapping_mul(8);
+    let mut msg = input.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (i, bytes) in chunk.chunks_exact(4).take(16).enumerate() {
+            w[i] = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, v) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(v);
+        }
+    }
+    h.iter().map(|v| format!("{v:08x}")).collect()
+}
+
 #[test]
 fn test_license_is_verbatim_agpl3_and_utf8() {
     let root = repo_root();
@@ -107,6 +181,16 @@ fn test_license_is_verbatim_agpl3_and_utf8() {
         !flat.contains("or obtain by conveying"),
         "main/LICENSE 含手抄版 AGPL 第 11 条的错误措辞——请从 \
          <https://www.gnu.org/licenses/agpl-3.0.txt> 重新取全文"
+    );
+
+    // 全文指纹：上面的锚点只能证明“几句还在”，改删其它段落照样能过。
+    // 先按空白归一，再把 https 链接规范为 http（FSF 后期文本仅升级了链接协议）。
+    let canonical = flat.replace("https://", "http://");
+    let digest = sha256_hex(canonical.as_bytes());
+    assert_eq!(
+        digest, AGPL3_CANONICAL_SHA256,
+        "main/LICENSE 与官方 AGPL-3.0 全文不一致（规范化 SHA-256）；\
+         若确认官方文本只是链接/排版变化，请同步更新 AGPL3_CANONICAL_SHA256 并说明依据"
     );
 
     // 逐字 = 一个字都不许多。这个文件必须**以官方标题行开头**，且不含本项目
@@ -799,16 +883,11 @@ fn test_docs_named_source_files_must_actually_exist() {
         "《目录结构说明.md》里应至少分出 6 个 src 小节，实际 {secs:?}"
     );
 
-    // 正文里点名的每个 `.rs`（按反引号/空格/括号切词）都必须在 src 树里真的存在。
+    // 正文里点名的每个 `.rs` 都必须在 src 树里真的存在。不能只按空白/反引号切词：
+    // `foo.rs:123`、`foo.rs,`、`**foo.rs**` 都是常见写法，旧提取器会整段漏掉。
     let mut stale: Vec<String> = Vec::new();
     for sec in &secs {
-        for m in sec.body.split(['`', ' ', '(', ')']) {
-            let Some(name) = m.trim().strip_suffix(".rs") else {
-                continue;
-            };
-            if name.is_empty() {
-                continue;
-            }
+        for name in rs_mentions(&sec.body) {
             // `platform/pip_window.rs` 按它自己的路径查；`audio.rs` 按本节目录查。
             // ★ 命中不了先别急：正文引用**别节**的 `.rs` 很常见（core 表提 `runtime/render.rs`、
             //   platform 表提 `core/logger.rs`），故再回退到全 src 树按同名找。
@@ -832,6 +911,61 @@ fn test_docs_named_source_files_must_actually_exist() {
          ——删文件必须同步删掉文档里那一行（**别改成「该文件已删除」**：现行文档不写
          考古叙述，见 test_current_docs_carry_no_archaeology）",
         stale.join("\n  ")
+    );
+}
+
+/// 从 Markdown 正文提取所有 `.rs` 引用的文件部分（不含 `:行号`、标点与强调标记）。
+fn rs_mentions(body: &str) -> Vec<String> {
+    let bytes = body.as_bytes();
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    while let Some(rel) = body[from..].find(".rs") {
+        let end = from + rel + 3;
+        // 向前取连续的路径字符；遇到空白、反引号、Markdown 强调/括号/冒号即停。
+        let mut start = end;
+        while start > 0 {
+            let b = bytes[start - 1];
+            let ok = b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b'\\' | b'.');
+            if !ok {
+                break;
+            }
+            start -= 1;
+        }
+        // 去掉 token 前部误吞的省略号/句点（如 `.../foo.rs` 的省略号）。
+        let mut name = body[start..end].replace('\\', "/");
+        while name.starts_with("..") && !name.starts_with("../") {
+            name = name[2..].to_string();
+        }
+        name = name.trim_start_matches("./").to_string();
+        // 返回的是**文件主名**（不含 `.rs`）：调用方统一再拼回扩展名，
+        // 这样 `foo.rs` / `foo.rs:12` / `**foo.rs**` 落到同一个 key。
+        let name = match name.strip_suffix(".rs") {
+            Some(s) if !s.is_empty() => s.to_string(),
+            _ => name,
+        };
+        if !name.is_empty() && name != ".rs" {
+            out.push(name);
+        }
+        from = end;
+    }
+    out
+}
+
+#[test]
+fn rs_mentions_keeps_paths_and_drops_markdown_suffixes() {
+    let got = rs_mentions(
+        "见 `runtime/render.rs:123`、[`core/image.rs`]、**platform/pip_window.rs**，\
+         以及 foo.rs, 和 (bar.rs#L10)。",
+    );
+    assert_eq!(
+        got,
+        [
+            "runtime/render",
+            "core/image",
+            "platform/pip_window",
+            "foo",
+            "bar"
+        ]
     );
 }
 

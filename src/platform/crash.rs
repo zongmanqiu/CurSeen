@@ -8,7 +8,7 @@
 //! | 结构化异常（SEH） | 访问冲突 `0xC0000005`、栈溢出 `0xC00000FD`、除零 `0xC0000094`、非法指令 | **本模块** |
 //!
 //! 为什么两条都得装：两通道**不相交**——SEH 异常不经过 Rust 的 panic 通道，panic hook
-//! 一声不响；反过来主线程未捕获的 panic 走运行时展开退出，同样不进 SEH（2026-09-29 改回
+//! 一声不响；反过来主线程未捕获的 panic 走运行时展开退出，同样不进 SEH（改回
 //! unwind 之前，release 档的 `panic = "abort"` 更是 `__fastfail` 连 SEH 都绕过）。
 //! 只装一条，另一条通道上的崩溃就仍然是"程序毫无征兆地没了"。
 //!
@@ -16,14 +16,19 @@
 //! 出错线程、栈回溯地址、exe 构建指纹，以及**当天日志的尾部** —— 崩溃现场最值钱的信息是
 //! "崩之前程序正在做什么"，而这一条只有日志能回答。
 //!
-//! 实现上刻意**不分配堆**：文本走静态缓冲 + `core::fmt::Write`，只有崩溃文件路径做一次
-//! `PathBuf::join`。崩溃时堆往往已不可信（访问冲突的常见成因就是野指针写坏了堆），
-//! 对齐外部参考工程 Pecia 的 `core/CrashReport.cpp` 做法（本机无副本；那里用 C 静态缓冲）。
+//! 文本主体走静态缓冲 + `core::fmt::Write`（崩溃时堆往往已不可信，访问冲突的常见成因
+//! 就是野指针写坏了堆），对齐外部参考工程 Pecia 的 `core/CrashReport.cpp` 做法。
+//!
+//! ★ 但"完全不分配堆"是不准确的（C1 修正）：handler 中以下几处仍会分配——
+//! `chrono::Local::now()`、`current_thread_label()` 的 `format!`、`current_exe()`、
+//! `Backtrace::force_capture()`、`append_log_tail` 的 `Vec`、dbghelp。取舍是"反正要退出"，
+//! 且失败时都退化为跳过该项而不是 panic。代价：**堆已损坏的访问冲突里，报告可能写不出来**。
+//! 这是已知限制，不是"崩溃路径绝不分配堆"的承诺——不要据此以为任何崩溃都能留证。
 //!
 //! 分析时注意：`strip = true` 的发布版**没有符号**，栈里只有地址。定位靠三样东西 ——
 //! "当天日志尾部"（回答"崩在哪一步"）、本文件登记的 exe 构建指纹（大小 / 链接时间）、
 //! 以及异常码本身（访问冲突 / 栈溢出 / 除零已能区分大半类问题）。`md5` **不适合**当
-//! "同一份产物"的判据：2026-09-18 实测证明源码一字不改重编它也会变（PE 时间戳 +
+//! "同一份产物"的判据：实测证明源码一字不改重编它也会变（PE 时间戳 +
 //! 链接器 GUID 每次构建都不同）。
 
 use std::io::{Read, Seek, SeekFrom};
@@ -51,7 +56,7 @@ static NOTIFIED: AtomicBool = AtomicBool::new(false);
 // ── 出错线程的身份 ────────────────────────────────────────────────────────
 //
 // 发布版栈全是 <unknown>，"崩在哪条线程"只能看到裸 ID（如 19064）——而 ID 谁也
-// 对不上号（2026-10-11 崩溃实测：用户只开了截图贴图+剪贴板，仍要在五六条候选
+// 对不上号（崩溃实测：用户只开了截图贴图+剪贴板，仍要在五六条候选
 // 线程里猜）。SEH filter 就跑在**出错线程上**，`std::thread::current().name()`
 // 直接就是它的 Builder 名字——所有后台线程都已用 `Builder::new().name(...)` 命名
 // （无名裸线程已清零），所以这里免费拿到身份，无需登记表。
@@ -125,8 +130,8 @@ pub fn install() {
 /// 就真的什么都不剩了。因此下面每一步都只做"尽力而为"的忽略失败，不 `unwrap`。
 unsafe extern "system" fn handler(info: *const EXCEPTION_POINTERS) -> i32 {
     // ★ 第一件事：把系统指针还回去。激光笔这类特效换的是**系统级光标位图**，而这条路
-    //   径（访问冲突 / 栈溢出）不经过 Rust 的 panic 通道、也来不及跑 `Drop` —— 不在这里
-    //   恢复，用户崩完之后整台机器就没有鼠标指针了。幂等且不分配堆，安全。
+    // 径（访问冲突 / 栈溢出）不经过 Rust 的 panic 通道、也来不及跑 `Drop` —— 不在这里
+    // 恢复，用户崩完之后整台机器就没有鼠标指针了。幂等且不分配堆，安全。
     crate::platform::hide_cursor::ensure_shown();
 
     let mut sink = Sink::new();
@@ -193,7 +198,7 @@ unsafe extern "system" fn handler(info: *const EXCEPTION_POINTERS) -> i32 {
     // ── 模块基址（exe 的加载地址）──
     //
     // 异常地址是含 ASLR 基址的绝对地址；没有基址它就无法换算成 exe 内的 RVA，
-    // 事后拿着同版本 exe/PDB 也对不上号（2026-10-11 崩溃实测教训：报告里只有
+    // 事后拿着同版本 exe/PDB 也对不上号（崩溃实测教训：报告里只有
     // `异常地址 0x7ff6…`，基址没记，那次崩溃就永远停在"知道地址、对不了行"）。
     // 有了基址：`RVA = 异常地址 − 基址`，配同一次构建的 PDB 即可精确定位。
     let base = unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(None) }
@@ -216,17 +221,17 @@ unsafe extern "system" fn handler(info: *const EXCEPTION_POINTERS) -> i32 {
     // 一串**栈地址**（相邻帧恒差 8 字节、且不落在任何模块的代码段），正常上下文与异常上下文
     // 都一样 —— 拿去定位等于误导。`std::backtrace` 能借系统 dll 的导出表给出帧名，实测输出里的
     // `CallWindowProcW` / `SendMessageW` / `KiUserCallbackDispatcher` 正是判断"崩在 UI 线程处理
-    // 窗口消息途中"的关键线索（2026-09-18 那次闪退就是这样读出来的）。
+    // 窗口消息途中"的关键线索（那次闪退就是这样读出来的）。
     //
     // 自己的代码帧仍是 `<unknown>`：发布版 `strip = true` 把符号剥了，要精确到行得配同版本提交。
     // 代价：`force_capture` 会分配内存并可能加载 dbghelp —— 崩溃路径上可接受（反正要退出），
     // 且失败时它退化为纯地址而不是 panic。
     //
     // ★ 帧名要**打折看**：无符号时解析器取"离该地址最近的导出符号"，于是会出现 `strncpy` /
-    //   `_chkstk` / `__ImageBase` 这种明显张冠李戴的名字（探针实测，见 §19）。真正可信的是
-    //   **链条形状**：`KiUserExceptionDispatcher`（异常从系统进来）→ … → `main` / `invoke_main`
-    //   / `BaseThreadInitThunk`（进程启动链），以及系统 dll 的真导出名（`CallWindowProcW`、
-    //   `SendMessageW` 这类 —— 它们正是判断"崩在窗口消息处理途中"的依据）。
+    // `_chkstk` / `__ImageBase` 这种明显张冠李戴的名字。真正可信的是
+    // **链条形状**：`KiUserExceptionDispatcher`（异常从系统进来）→ … → `main` / `invoke_main`
+    // / `BaseThreadInitThunk`（进程启动链），以及系统 dll 的真导出名（`CallWindowProcW`、
+    // `SendMessageW` 这类 —— 它们正是判断"崩在窗口消息处理途中"的依据）。
     let _ = core::fmt::Write::write_fmt(
         &mut sink,
         format_args!(

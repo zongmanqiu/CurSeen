@@ -18,9 +18,9 @@ pub fn create_tray(ui_tx: Sender<UiMsg>) -> Tray {
     // 放大出锯齿；现在五档齐备，每一档都是 SVG 直接光栅化出来的。
     let (n, rgba) = icon::tray_icon(false);
     let tray = Tray::new()
-        // ★ 只留产品名 + 版本号（2026-10-24 用户口径"不用显示那么长的信息"）：
-        //   托盘提示要等约 1 秒才弹出、长句还会被截断，标语留在 README / 关于页。
-        //   版本号编译期从 `Cargo.toml` 拼接，不手写字面量——改版本永不漂移。
+        // ★ 只留产品名 + 版本号（用户口径"不用显示那么长的信息"）：
+        // 托盘提示要等约 1 秒才弹出、长句还会被截断，标语留在 README / 关于页。
+        // 版本号编译期从 `Cargo.toml` 拼接，不手写字面量——改版本永不漂移。
         .tooltip(concat!("CurSeen ", env!("CARGO_PKG_VERSION")))
         .icon_rgba(n, n, rgba)
         // 左键单击：面板是唯一的交互入口，直接打开它。
@@ -51,7 +51,7 @@ pub fn create_tray(ui_tx: Sender<UiMsg>) -> Tray {
     ])
 }
 
-/// 托盘图标随录制态切换（2026-09-27 用户口径：开录后图标由青变红，一眼认出"正在录"）。
+/// 托盘图标随录制态切换（用户口径：开录后图标由青变红，一眼认出"正在录"）。
 ///
 /// `TrayHandle::new()` 连的是 windui 的**线程局部意图队列**，与 `create_tray` 交给
 /// `App` 的那条是同一个——所以在任何 UI 线程代码里直接构造一个句柄发意图即可，

@@ -1,4 +1,3 @@
-// 本文件由 从 pin.rs 纯移动拆出（零行为改动）；共享状态与对外 API 留在 `mod.rs`。
 use crate::core::image::RgbaBitmap;
 use windui::geometry::{Color, Rect};
 use windui::render::Canvas;
@@ -59,7 +58,7 @@ pub(super) fn sample_rgb(bmp: &RgbaBitmap, px: (u32, u32)) -> Option<[u8; 3]> {
     Some([bmp.rgba[i], bmp.rgba[i + 1], bmp.rgba[i + 2]])
 }
 
-/// 取色徽标的**分行文本**（用户口径 2026-10-02：不同颜色系统分行显示、带名字、左对齐）：
+/// 取色徽标的**分行文本**（用户口径：不同颜色系统分行显示、带名字、左对齐）：
 ///
 /// ```text
 /// HEX: #0A141E
@@ -220,8 +219,8 @@ pub(super) fn color(c: (u8, u8, u8), a: u8) -> Color {
 /// 这正是"两层描边"能对上像素的前提。
 //
 // ★ 参数是**逻辑单位**，调用方把物理像素除以 dpi 再传进来（`FRAME as f32 / dpi`）：
-//   窗口按物理像素撑开、Canvas 却按逻辑坐标画，混用会让两圈描边在非 100% 缩放下各变成
-//   1.5 物理像素，还会啃掉图片 1px 边缘。
+// 窗口按物理像素撑开、Canvas 却按逻辑坐标画，混用会让两圈描边在非 100% 缩放下各变成
+// 1.5 物理像素，还会啃掉图片 1px 边缘。
 pub(super) fn stroke_ring(
     canvas: &mut dyn Canvas,
     bounds: Rect,
@@ -240,5 +239,44 @@ pub(super) fn stroke_ring(
         (x + w - thickness, y, thickness, h),
     ] {
         canvas.fill_rect(r.0, r.1, r.2, r.3, &WPaint::fill(color(c, 255)));
+    }
+}
+
+/// 位图四角是否**都**完全透明——"这是一张按窗口圆角裁过的贴图"的判据。
+///
+/// 只看角点四个像素：WGC 圆角 mask 把角点 coverage 定为 0（α=0），而任意区域 / 未圆角
+/// 窗口的截图四角是不透明内容。贴图窗据此决定要不要让 DWM 把窗口切成圆角——方形内容
+/// 一旦被切角就是新缺陷，所以判据必须保守（四个角全透明才算）。
+pub(super) fn corners_transparent(bmp: &RgbaBitmap) -> bool {
+    let (w, h) = (bmp.w, bmp.h);
+    if w < 4 || h < 4 {
+        return false;
+    }
+    let a = |x: u32, y: u32| bmp.rgba[((y * w + x) * 4 + 3) as usize];
+    a(0, 0) == 0 && a(w - 1, 0) == 0 && a(0, h - 1) == 0 && a(w - 1, h - 1) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bmp_with_corner_alpha(a: u8) -> RgbaBitmap {
+        RgbaBitmap::new(8, 8, [255u8, 0, 0, a].repeat(64)).expect("bitmap")
+    }
+
+    /// 四角全透明才让 DWM 切圆角：方形截图（任意区域 / 未圆角窗口）必须保持方角。
+    #[test]
+    fn corners_transparent_requires_all_four_corners_zero() {
+        assert!(
+            !corners_transparent(&bmp_with_corner_alpha(255)),
+            "不透明角 → 方角"
+        );
+        assert!(
+            corners_transparent(&bmp_with_corner_alpha(0)),
+            "四角全透明 → 圆角"
+        );
+        let mut b = bmp_with_corner_alpha(255);
+        b.rgba[3] = 0; // 只把左上角刷透明
+        assert!(!corners_transparent(&b), "只有一角透明不算圆角图");
     }
 }

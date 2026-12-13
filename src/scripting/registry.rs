@@ -30,22 +30,22 @@ pub enum ParamType {
     /// 下拉，从 `choices` 里选一个字符串值。
     ///
     /// ★ 与 [`Self::Sound`] 的差别只在**候选项由谁给**：本档的候选项是脚本 `choices` 写死的，
-    ///   `Sound` 的候选项由宿主按当前音效目录扫描。两档的**值语义相同**（都是一个字符串），
-    ///   所以宿主兜底时走的是同一个空串分支（见 `default_value`）——UI 那边显示的"首项"是
-    ///   `choices` 的第一项，那是下拉的显示规则，不是这一档的默认值。
+    /// `Sound` 的候选项由宿主按当前音效目录扫描。两档的**值语义相同**（都是一个字符串），
+    /// 所以宿主兜底时走的是同一个空串分支（见 `default_value`）——UI 那边显示的"首项"是
+    /// `choices` 的第一项，那是下拉的显示规则，不是这一档的默认值。
     Choice,
-    /// ★ 音效下拉（击键音效「分类音效」用，2026-09-21）。
+    /// ★ 音效下拉（击键音效「分类音效」用）。
     ///
     /// 与 `Choice` 的唯一区别：**候选项不由脚本写死**，而由宿主按「音效目录」参数当前
     /// 指向的目录扫描（`ui::sfx::sound_choices`）——脚本没法做目录扫描（Lua 无 io），
     /// 而把 click1-5 写死在脚本里正是"五类只能选这五个音"的根源。值语义见
     /// `ui::sfx::sound_choices`：素材目录里的记短名（stem），外部目录里的记绝对路径。
     Sound,
-    /// 文件夹选择（2026-09-21 引入，原击键音效「音效目录」行所用）。
+    /// 文件夹选择（引入，原击键音效「音效目录」行所用）。
     ///
     /// 值 = 目录的绝对路径；空串 = 出厂音效目录。UI 是「浏览…」按钮 + 目录名，
     /// 改了它，同一脚本里的 `Sound` 参数整批重建（下拉内容换一批）。
-    /// ★ 2026-09-25 击键音效改版（「音效目录」行已删）后，内置脚本不再使用本类型，
+    /// ★ 击键音效改版（「音效目录」行已删）后，内置脚本不再使用本类型，
     /// 仅为用户自定义脚本的兼容而保留。
     Folder,
     /// 图片文件接口（悬浮标复用同一套脚本的执行机制，支持用户导入自定义图片）。
@@ -53,12 +53,12 @@ pub enum ParamType {
     /// ★ 本期只落地"契约 + UI 占位"：脚本能声明它需要一个图片参数，UI 显示一个路径框，
     /// 但 `draw` 的实际图片加载/绘制留给下一期接入悬浮标时实现。
     Image,
-    /// ★ 自由文本（2026-09-23，Lua 扩展脚本用）。
+    /// ★ 自由文本（Lua 扩展脚本用）。
     ///
     /// UI 是一个可编辑文本框，值就是输入的原样字符串（`api_key` / 模型名 / 目录路径 /
     /// 任意参数都行）。落盘与喂给脚本的都是这个字符串本身。
     Str,
-    /// ★ 音频文件浏览（2026-09-25，击键音效改版；同日二次改版：浏览即引用）。
+    /// ★ 音频文件浏览（击键音效改版；同日二次改版：浏览即引用）。
     ///
     /// UI 是「浏览…」按钮：选中的文件**直接记路径**——程序目录内记便携相对路径
     /// （换台电脑仍有效），外部文件记绝对路径；不复制、无中转目录。脚本 `run`
@@ -66,13 +66,13 @@ pub enum ParamType {
     /// Sounds 出厂兜底）找到真实文件播放。与 `Sound`（下拉）的区别：候选不由
     /// 目录扫描决定，用户直接挑文件——音效包里几十个音也只挑一个，下拉翻页反而难用。
     File,
-    /// ★ 快捷键捕获框（2026-09-29）。
+    /// ★ 快捷键捕获框。
     ///
     /// UI 与屏幕标注的快捷键同一套：点击进入捕获态、按下的组合键写回框内。
     /// 值 = 规范化的按键串（`Ctrl+Alt+H`），落盘在 `params.<key>`。
     /// ★ 派发语义只对 `scripts/` 独立脚本生效（`Runtime::script_hotkeys` 只认
-    ///   `scripts/` 前缀）；特效/贴图脚本声明它只是"存一个键位串"，不会被当成
-    ///   全局热键——避免拖尾特效跟截图抢同一把键这种事故。
+    /// `scripts/` 前缀）；特效/贴图脚本声明它只是"存一个键位串"，不会被当成
+    /// 全局热键——避免拖尾特效跟截图抢同一把键这种事故。
     Hotkey,
 }
 
@@ -106,7 +106,7 @@ pub struct ParamDef {
     pub group: String,
     /// ★ 颜色参数**是否带透明度**（仅 `Color` 用，**默认 true**）。
     ///
-    /// 2026-10-26 用户反馈：颜色选择器有的带透明度、有的不带，是严重的不一致。
+    /// 用户反馈：颜色选择器有的带透明度、有的不带，是严重的不一致。
     /// 现在 `type="color"` 默认就出透明度条、落盘走 8 位 `#RRGGBBAA`、脚本端
     /// `hex_to_rgb` 第四返回值就是 0–255 alpha；只有明确写 `alpha = false` 才退回
     /// 6 位 `#RRGGBB`（用于确实不允许半透明的颜色）。
@@ -128,8 +128,8 @@ impl ParamDef {
                 // 音效/文件夹没写 default 时给空串：音效的"默认"由宿主的扫描结果决定
                 // （首项），文件夹的空串语义就是"出厂目录"——不能拿 choices 去猜。
                 // ★ `Hotkey` / `Image` 过去会掉进下面的数值兜底（交回 `1.0`），而界面显示的是
-                //   空串——对拍格（`ui/model/tests_more.rs::the_ui_initial_value_is_the_default_the_script_gets`）
-                //   第一跑就是在这儿翻红的。这两档的值本来就是串：热键是键位串，图片是路径串。
+                // 空串——对拍格（`ui/model/tests_more.rs::the_ui_initial_value_is_the_default_the_script_gets`）
+                // 第一跑就是在这儿翻红的。这两档的值本来就是串：热键是键位串，图片是路径串。
                 ParamType::Sound
                 | ParamType::Folder
                 | ParamType::Str
@@ -150,9 +150,9 @@ impl ParamDef {
     /// [`Self::default_value()`]。
     ///
     /// ★ 这条的存在理由只有一个：**默认值必须有唯一一个来源**。界面控件过去各自
-    ///   `raw.and_then(as_bool).unwrap_or_else(|| p.default…)`（`ui/model.rs::cell_from_param_in`），
-    ///   脚本侧则什么都拿不到（`Runtime::lua_ext_params` 原样交配置）——同一个 schema
-    ///   两种答案。现在两边都走这一个函数，等值由 `ui/model/tests_more.rs` 里那格对拍钉住。
+    /// `raw.and_then(as_bool).unwrap_or_else(|| p.default…)`（`ui::model::helpers::cell_from_param_in`），
+    /// 脚本侧则什么都拿不到（`Runtime::lua_ext_params` 原样交配置）——同一个 schema
+    /// 两种答案。现在两边都走这一个函数，等值由 `ui/model/tests_more.rs` 里那格对拍钉住。
     ///
     /// 刻意**不**校验 `Choice` 的值在不在 `choices` 里：脚本改了候选项名字之后，老配置里那个
     /// 值该由脚本自己决定怎么办（回落首项是脚本的语义，不是宿主的），宿主只负责类型。
@@ -168,6 +168,7 @@ impl ParamDef {
                 | ParamType::Folder
                 | ParamType::Str
                 | ParamType::File
+                | ParamType::Image
                 | ParamType::Hotkey => v.is_string(),
                 // Float（以及未知 type 一律按数值收，见 `parse_schema_table` 的兜底档）
                 _ => v.is_number(),
@@ -207,9 +208,9 @@ impl LuaEffectRegistry {
 
     /// 扫描目录（递归），给每个 `.lua` 跑一个临时 VM 取出 name + schema。
     ///
-    /// ★ 2026-10-26：id 从“文件名 stem”改为“相对 `scripts_dir` 的路径”。顶层脚本
-    ///   id 仍是裸 stem（老配置零迁移）；子文件夹脚本得到 `CursorFX/fire` 这样的 id，
-    ///   于是“官方目录下再分来源文件夹”不再被扫描器静默丢掉。
+    /// ★ id 从“文件名 stem”改为“相对 `scripts_dir` 的路径”。顶层脚本
+    /// id 仍是裸 stem（老配置零迁移）；子文件夹脚本得到 `CursorFX/fire` 这样的 id，
+    /// 于是“官方目录下再分来源文件夹”不再被扫描器静默丢掉。
     pub fn scan(&mut self) {
         self.effects.clear();
         let mut pending = vec![self.scripts_dir.clone()];
@@ -246,13 +247,13 @@ impl LuaEffectRegistry {
                 .and_then(|e| e.load_script(&id).map(|_| e))
             {
                 Ok(engine) => {
-                    // ★ 鼠标三目录拒绝非鼠标角色（2026-09-28 用户口径）：
-                    //   贴图右键菜单脚本（`role = "image"`）或键音脚本（`role = "keysound"`）
-                    //   被丢进 `MouseTrail/` 时，不许出现在鼠标下拉里——它们各有归宿
-                    //   （贴图右键子菜单 / 键盘页）。此前只看"是不是 .lua 文件"，于是下拉
-                    //   里会躺一个选中后毫无效果的条目，比压根看不见更糟。
-                    //   ★ 未声明 role 的照收：在这三个目录里 role 缺省就是 effect，
-                    //   **归属由目录决定**，用户随手写的特效不该被扫描器静默丢弃。
+                    // ★ 鼠标三目录拒绝非鼠标角色（用户口径）：
+                    // 贴图右键菜单脚本（`role = "image"`）或键音脚本（`role = "keysound"`）
+                    // 被丢进 `MouseTrail/` 时，不许出现在鼠标下拉里——它们各有归宿
+                    // （贴图右键子菜单 / 键盘页）。此前只看"是不是 .lua 文件"，于是下拉
+                    // 里会躺一个选中后毫无效果的条目，比压根看不见更糟。
+                    // ★ 未声明 role 的照收：在这三个目录里 role 缺省就是 effect，
+                    // **归属由目录决定**，用户随手写的特效不该被扫描器静默丢弃。
                     let role: String = engine.lua().globals().get("role").unwrap_or_default();
                     if matches!(role.as_str(), "image" | "keysound") {
                         log::warn!(
@@ -262,7 +263,7 @@ impl LuaEffectRegistry {
                         continue;
                     }
                     // ★ 统一契约：`name` 优先、`effect_name` 兼容；同一个脚本复制到
-                    //   `scripts/` 或三个鼠标目录，标题都不会退回文件名。
+                    // `scripts/` 或三个鼠标目录，标题都不会退回文件名。
                     let name = engine
                         .lua()
                         .globals()
@@ -355,7 +356,7 @@ pub fn parse_schema_table(tbl: &mlua::Table) -> Vec<ParamDef> {
         let group: String = entry.get("group").unwrap_or_default();
         // 颜色默认带透明度；脚本可显式 `alpha = false` 关掉（非 color 参数写了也无效）。
         // ★ 不能用 `get::<bool>().unwrap_or(true)`：mlua 会把缺失键的 Nil 转成 false，
-        //   导致所有没写 alpha 的颜色被静默关掉透明度（用户反馈"颜色选择器没有透明度"）。
+        // 导致所有没写 alpha 的颜色被静默关掉透明度（用户反馈"颜色选择器没有透明度"）。
         let alpha: bool = match entry.get::<mlua::Value>("alpha") {
             Ok(mlua::Value::Boolean(b)) => b,
             _ => true,

@@ -6,7 +6,7 @@
 //! 经 `EngineCache` 执行。每次按键打包的 `ctx` 见 [`crate::core::config::KeySoundSettings`]
 //! 的文档：`{ role, sounds, key, mods={ctrl,alt,shift,win}, repeated, dt }` + 既有 `fs`/`ext`。
 //!
-//! # 音源（2026-09-25 二次改版：浏览即引用，无中转素材目录）
+//! # 音源（二次改版：浏览即引用，无中转素材目录）
 //!
 //! 脚本参数里的 `file` 浏览按钮选音频后**直接记路径**——程序目录内的记便携相对
 //! 路径，外部文件记绝对路径，不复制、不落中转目录。`ctx.sounds` = 出厂素材目录
@@ -18,20 +18,20 @@
 //! - 素材文件名（或 `ctx.sounds` 的**索引**，1 起）→ 播放它；
 //! - `false` → **强制静音**（连默认音也不响，供"长按不连发出声"这类开关）；
 //! - `nil` / 空串 → 落回**默认音**（`resolve_stored_file`：配置 `file` 字段，
-//!   出厂 `click3`；该字段不再有面板行，仅作兜底）。
+//! 出厂 `click3`；该字段不再有面板行，仅作兜底）。
 //!
 //! # 两层音源
 //!
 //! - **默认音**（配置 `file`，出厂 `click3`）：脚本返回 `nil` 时的回退。
 //! - **Lua 脚本**：`run` 返回文件名/索引则按键覆盖默认；返回 `false` 强制静音。
-//!   简单需求在脚本参数里挑一个文件即可，进阶的每键自定义才写脚本。
+//! 简单需求在脚本参数里挑一个文件即可，进阶的每键自定义才写脚本。
 //!
 //! # 复用与线程
 //!
 //! - 播放走 `platform::audio`（模块层不碰 `windows::`）。
 //! - 键名与击键回显同源（`KeyCode::display_name`），用户写脚本时对着屏幕上的键名写。
-//! - ★ **全键发声**（2026-09-21 用户反馈"键位不全"）：修饰键（Ctrl/Alt/Shift/Win）与
-//!   普通键一视同仁。
+//! - ★ **全键发声**（用户反馈"键位不全"）：修饰键（Ctrl/Alt/Shift/Win）与
+//! 普通键一视同仁。
 //! - `EngineCache` 缓存每脚本长期 VM + mtime 热更新；都在 UI 线程执行，无锁。
 
 use std::collections::HashMap;
@@ -63,7 +63,7 @@ pub fn wav_filenames(dir: &str) -> Vec<String> {
 ///
 /// 解析顺序：绝对路径 → 便携相对（相对**程序目录**）→ `assets/Sounds/`
 /// （出厂 `click3` 就在那儿）；每级按支持扩展名补全。
-/// ★ 2026-09-25 二次改版：浏览即引用（配置直接记路径），中转目录
+/// ★ 二次改版：浏览即引用（配置直接记路径），中转目录
 /// `assets/KeySounds/` 已退役；历史配置里的裸文件名仍由 Sounds 级兜住。
 ///
 /// ★ 与 [`KeySoundModule::resolve_stored_file`] 是**同一套解析**（本函数唯二的播放端调用
@@ -143,6 +143,8 @@ pub struct KeySoundModule {
     fault_logged: bool,
     /// 首次成功发声打一条 INFO（真机探针据此验证链路；后续静默，打字不刷日志）。
     first_play_logged: bool,
+    /// 上次 KeyDown 的事件时间（毫秒，来自低级钩子）；首个按键为 None。
+    last_key_ms: Option<u64>,
 }
 
 impl KeySoundModule {
@@ -160,18 +162,19 @@ impl KeySoundModule {
             sounds: Vec::new(),
             fault_logged: false,
             first_play_logged: false,
+            last_key_ms: None,
         }
     }
 
     /// 与配置对账：脚本名 / 音量变了即生效（换脚本重置缓存，下次按键重载）。
     ///
-    /// ★ `ctx.sounds` 恒扫出厂素材目录 `assets/Sounds/`（2026-09-25 二次改版：
-    ///   浏览即引用、无中转目录）。目录内容在进程外也会变（用户丢文件进去），所以
-    ///   这里**每次对账都重扫**——目录通常只有几个文件，扫描成本可忽略。
+    /// ★ `ctx.sounds` 恒扫出厂素材目录 `assets/Sounds/`（二次改版：
+    /// 浏览即引用、无中转目录）。目录内容在进程外也会变（用户丢文件进去），所以
+    /// 这里**每次对账都重扫**——目录通常只有几个文件，扫描成本可忽略。
     pub fn sync(&mut self, s: &KeySoundSettings) {
         if self.script != s.script {
             self.script = s.script.clone();
-            // 统一框架：脚本解析到 `assets/lua/<id>.lua`（2026-09-26 定稿：通用扩展
+            // 统一框架：脚本解析到 `assets/lua/<id>.lua`（定稿：通用扩展
             // 脚本统一归档在 `scripts/` 文件夹，id = `scripts/<英文文件名>`）。
             self.script_path = crate::core::paths::lua_ext_dir().join(format!("{}.lua", s.script));
             self.engine_cache = EngineCache::new();
@@ -185,17 +188,35 @@ impl KeySoundModule {
             .to_string_lossy()
             .into_owned();
         // ★ 每次对账都重扫（见上方注释）：目录内容可能在进程外变化（用户丢文件进去），
-        //   只按路径字符串缓存会让 `ctx.sounds` 一直停在启动时的列表，脚本按索引取音
-        //   会指向旧文件/落空。目录通常只有几个文件，扫描成本可忽略。
+        // 只按路径字符串缓存会让 `ctx.sounds` 一直停在启动时的列表，脚本按索引取音
+        // 会指向旧文件/落空。目录通常只有几个文件，扫描成本可忽略。
         self.sound_dir = dir;
         self.sounds = wav_filenames(&self.sound_dir);
     }
 
     /// 按键（KeyDown）入口。返回是否真的发起了播放（测试与日志用）。
     pub fn on_key_down(&mut self, key: KeyCode, mods: Modifiers, repeated: bool) -> bool {
+        self.on_key_down_at(key, mods, repeated, None)
+    }
+
+    /// 带钩子事件时间的入口（生产路径）。`dt` 为距上次 KeyDown 的毫秒数。
+    pub fn on_key_down_at(
+        &mut self,
+        key: KeyCode,
+        mods: Modifiers,
+        repeated: bool,
+        time_ms: Option<u64>,
+    ) -> bool {
+        let dt = match (time_ms, self.last_key_ms) {
+            (Some(now), Some(prev)) => now.wrapping_sub(prev) as i64,
+            _ => 0,
+        };
+        if let Some(now) = time_ms {
+            self.last_key_ms = Some(now);
+        }
         // 第一层音源：脚本 `run(ctx,params)`（VM 未建/脚本坏/返回 nil 都落空，交给第二层）。
         // 执行出错时**回落到音效文件**而不是整键静默——用户至少还有声。
-        let script_pick = match self.run_script(key, mods, repeated) {
+        let script_pick = match self.run_script(key, mods, repeated, dt) {
             // 脚本明确要静音（返回 false）：不回落「音效文件」。
             Some(SoundPick::Silent) => return false,
             Some(SoundPick::File(fname)) => match self.wav_path(&fname) {
@@ -227,16 +248,23 @@ impl KeySoundModule {
     /// 调脚本 `run(ctx, params)` 并解释返回值。
     /// `None` = 落回「音效文件」（nil/空串/VM 未建/脚本坏/调用出错）；
     /// `Some(Silent)` = 脚本明确要静音；`Some(File(name))` = 覆盖（经 `stored_file_path` 解析）。
-    fn run_script(&mut self, key: KeyCode, mods: Modifiers, repeated: bool) -> Option<SoundPick> {
+    fn run_script(
+        &mut self,
+        key: KeyCode,
+        mods: Modifiers,
+        repeated: bool,
+        dt_ms: i64,
+    ) -> Option<SoundPick> {
         let params = self.params.clone();
         let sounds = self.sounds.clone();
         let key_name = key.display_name().to_string();
         let script_path = self.script_path.clone();
+        let script_id = self.script.clone();
 
         // 构造 `ctx.sounds` / `ctx.mods` 需要 Lua 引用：先取缓存 VM 的 Lua（同一次按键内
         // mtime 不会变，不会触发热更新重建 VM → state 一致，能安全传值）。
         let fields: Vec<(&str, Value)> = {
-            let lua = match self.engine_cache.lua(&script_path) {
+            let lua = match self.engine_cache.lua_with_id(&script_path, &script_id) {
                 Ok(l) => l,
                 Err(e) => {
                     self.fault_once(&format!("脚本加载失败：{e}"));
@@ -261,13 +289,13 @@ impl KeySoundModule {
                 v.push(("key", Value::String(s)));
             }
             v.push(("repeated", Value::Boolean(repeated)));
-            v.push(("dt", Value::Integer(0)));
+            v.push(("dt", Value::Integer(dt_ms)));
             v
         };
 
-        let ret = self
-            .engine_cache
-            .run(&script_path, "keysound", &fields, &params);
+        let ret =
+            self.engine_cache
+                .run_with_id(&script_path, &script_id, "keysound", &fields, &params);
         match ret {
             Ok(Value::Boolean(false)) => Some(SoundPick::Silent),
             Ok(Value::String(s)) => {
@@ -281,14 +309,18 @@ impl KeySoundModule {
             // 索引语义（1 起）：返回第几个，越界/≤0 落回默认。
             Ok(Value::Integer(i)) => pick_index(i, &sounds),
             Ok(Value::Number(n)) => pick_index(n as i64, &sounds),
-            _ => None,
+            Ok(_) => None,
+            Err(e) => {
+                self.fault_once(&format!("脚本 run() 出错：{e}"));
+                None
+            }
         }
     }
 
     /// 脚本返回的文件名 → 绝对路径（文件存在才对）。
     ///
     /// ★ 走 [`stored_file_path`] 同一条解析链（绝对 / 便携相对 / Sounds 出厂）。
-    ///   2026-09-25 二次改版后 `file` 参数直接记路径，绝对/相对都由链首两级对上。
+    /// 二次改版后 `file` 参数直接记路径，绝对/相对都由链首两级对上。
     fn wav_path(&self, fname: &str) -> Option<PathBuf> {
         stored_file_path(fname)
     }
@@ -335,7 +367,7 @@ mod tests {
         }
     }
 
-    /// ★ 音量出厂值统一（2026-09-26）：击键音效与点击音效同为 **100**，且模块 `new()`
+    /// ★ 音量出厂值统一：击键音效与点击音效同为 **100**，且模块 `new()`
     /// 不许自带字面量——抄一份就会出现"面板显示 100、实际按 80 播"的影子默认值。
     #[test]
     fn default_volume_matches_click_sound_and_module_initial() {
@@ -434,7 +466,7 @@ mod tests {
         );
     }
 
-    /// 分类音效按五类映射到各自的 `file` 参数值（2026-09-25 起音源与目录解耦：
+    /// 分类音效按五类映射到各自的 `file` 参数值（音源与目录解耦：
     /// 脚本只做决策返回文件名，文件缺失由宿主解析链回落默认音并记日志）。
     #[test]
     fn classified_script_maps_the_five_categories() {
@@ -456,7 +488,7 @@ mod tests {
             file: "click3".into(),
             params: script_params,
         });
-        let mut want = |key: KeyCode| match m.run_script(key, Modifiers::default(), false) {
+        let mut want = |key: KeyCode| match m.run_script(key, Modifiers::default(), false, 0) {
             Some(SoundPick::File(f)) => f,
             other => panic!("分类音效应给出文件名，实际 {other:?}"),
         };
@@ -485,7 +517,7 @@ mod tests {
             params: HashMap::new(),
         });
         assert!(
-            m.run_script(KeyCode::Char('A'), Modifiers::default(), false)
+            m.run_script(KeyCode::Char('A'), Modifiers::default(), false, 0)
                 .is_none(),
             "未挑音效时分类音效应落回默认音"
         );
@@ -506,7 +538,7 @@ mod tests {
         m.sounds = vec!["a.wav".into(), "b.wav".into()];
         // 返回 2 → 取第二个文件（b.wav）。
         assert_eq!(
-            match m.run_script(KeyCode::Char('A'), Modifiers::default(), false) {
+            match m.run_script(KeyCode::Char('A'), Modifiers::default(), false, 0) {
                 Some(SoundPick::File(f)) => f,
                 other => panic!("应取到索引 2 的文件，实际 {other:?}"),
             },
@@ -518,7 +550,7 @@ mod tests {
         m.params = p;
         assert!(
             matches!(
-                m.run_script(KeyCode::Char('A'), Modifiers::default(), false),
+                m.run_script(KeyCode::Char('A'), Modifiers::default(), false, 0),
                 Some(SoundPick::Silent)
             ),
             "mute 应返回强制静音"
@@ -538,8 +570,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 统一 Lua 注册表：`role="keysound"` 枚举到两个预设脚本，schema 符合 2026-09-25
-    /// 新契约（音效选择全是 `file` 浏览参数；无 folder/sound 参数）。
+    /// 统一 Lua 注册表：`role="keysound"` 枚举到两个预设脚本，schema 符合  新契约（音效选择全是 `file` 浏览参数；无 folder/sound 参数）。
     #[test]
     fn lua_registry_finds_keysound_presets_with_new_schemas() {
         let mut reg =

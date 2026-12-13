@@ -1,4 +1,3 @@
-// 本文件由 从 pin.rs 纯移动拆出（零行为改动）；共享状态与对外 API 留在 `mod.rs`。
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -25,7 +24,7 @@ pub(super) fn est_menu_width(max_cols: usize, dpi: f32) -> i32 {
 /// 右键菜单锚点 x 的留白钳位（纯函数）。
 ///
 /// Windows 的规矩：子菜单在右侧放不下时会**向左翻转、盖住父菜单**（系统标准行为，
-/// 但观感上"新菜单挡住老菜单"是错的——2026-09-26 用户口径）。原生 `TrackPopupMenu`
+/// 但观感上"新菜单挡住老菜单"是错的—— 用户口径）。原生 `TrackPopupMenu`
 /// 不给子菜单定位的口子，唯一能做的是把**锚点**往屏内挪：保证「根菜单右缘 + 最宽
 /// 子菜单」整个留在落点显示器的工作区内——子菜单有地方向右展开，就不会左翻。
 ///
@@ -49,7 +48,7 @@ pub(super) fn anchor_x_with_submenu_room(
 /// 抽成纯函数是为了能把"恒挂载 + 没脚本就留空"钉在单测里——这类菜单 bug 只能看见、
 /// 摸不到，靠手点验一轮就丢。
 /// ★ 子菜单本身由调用方恒挂载，**这里永不使用"（脚本数 > 0）才加子菜单"的写法**：
-///   入口跟着配置漂移，用户会以为功能坏了。
+/// 入口跟着配置漂移，用户会以为功能坏了。
 pub(super) fn lua_submenu_rows(items: &[(String, String)]) -> Vec<(i32, String, bool)> {
     if items.is_empty() {
         return vec![(0, LUA_SUB_EMPTY_HINT.to_string(), true)];
@@ -85,8 +84,8 @@ pub(super) fn show_context_menu(rc: &Rc<RefCell<PinCanvas>>, x: i32, y: i32) {
     if pin_was_transformed(rc, seq) {
         crate::platform::win_util::menu_append(menu, CMD_RESTORE, "恢复原图");
     }
-    // ★ 取色 = 开关（用户口径 2026-10-02："选项前面打勾，再选一次就退出"）：吸管激活时
-    //   打勾，再选一次即退出。
+    // ★ 取色 = 开关（用户口径："选项前面打勾，再选一次就退出"）：吸管激活时
+    // 打勾，再选一次即退出。
     let picking = rc.borrow().pick.get();
     if picking {
         crate::platform::win_util::menu_append_checked(menu, CMD_PICK, "取色");
@@ -95,9 +94,9 @@ pub(super) fn show_context_menu(rc: &Rc<RefCell<PinCanvas>>, x: i32, y: i32) {
     }
     crate::platform::win_util::menu_separator(menu);
     // 透明度子菜单：10%~100%，10% 一档（用户口径）。
-    // ★ 当前档位打勾（2026-09-29 用户反馈：Ctrl+滚轮调过透明度后，菜单里看不出
-    //   现在是哪档）。alpha_pct 恒是 ALPHA_STEP 的整数倍（滚轮与菜单都按步进走），
-    //   直接按值比对即可。
+    // ★ 当前档位打勾（用户反馈：Ctrl+滚轮调过透明度后，菜单里看不出
+    // 现在是哪档）。alpha_pct 恒是 ALPHA_STEP 的整数倍（滚轮与菜单都按步进走），
+    // 直接按值比对即可。
     let alpha_sub = crate::platform::win_util::menu_submenu(menu, "透明度");
     if alpha_sub != 0 {
         let cur_alpha = rc.borrow().alpha_pct.get();
@@ -113,11 +112,11 @@ pub(super) fn show_context_menu(rc: &Rc<RefCell<PinCanvas>>, x: i32, y: i32) {
         }
     }
     // ── 脚本：Lua 扩展（`assets/lua` 里声明了 menu 的脚本），子菜单项 ID=基底+稳定索引 ──
-    // ★ 透明度与脚本之间只留一条间隔线（2026-09-26 用户口径：两条太挤）。
+    // ★ 透明度与脚本之间只留一条间隔线（用户口径：两条太挤）。
     // ★ 子菜单**恒挂载**，一个脚本都没勾开时才"留空"（挂一条灰色占位项，而不是把整个
-    //   子菜单撤掉：撤掉 = 用户以为功能坏了 / 入口随配置漂移）。
-    //   哪些脚本在里面由 `lua_ext_menu_items` 决定（= 磁盘扫描 ∧ `image_active` 开关），
-    //   这里不再自己加第二道闸——两道闸同号才会一致。
+    // 子菜单撤掉：撤掉 = 用户以为功能坏了 / 入口随配置漂移）。
+    // 哪些脚本在里面由 `lua_ext_menu_items` 决定（= 磁盘扫描 ∧ `image_active` 开关），
+    // 这里不再自己加第二道闸——两道闸同号才会一致。
     let lua_items = rc.borrow().rt.borrow().lua_ext_menu_items();
     crate::platform::win_util::menu_separator(menu);
     let lua_sub = crate::platform::win_util::menu_submenu(menu, "脚本");
@@ -140,10 +139,10 @@ pub(super) fn show_context_menu(rc: &Rc<RefCell<PinCanvas>>, x: i32, y: i32) {
     crate::platform::win_util::menu_append(menu, CMD_SAVE, "另存为（当前画面）…");
     crate::platform::win_util::menu_append(menu, CMD_CLOSE, "关闭");
 
-    // ★ 子菜单防遮挡（2026-09-26 用户口径）：锚点太靠屏幕右缘时，「透明度 / 脚本」
-    //   的子菜单会被 Windows 向左翻转、盖住父菜单。把锚点往屏内挪，给子菜单留出
-    //   向右展开的空间（宽度用宁大勿小的估算，见 `est_menu_width`）。根级标签必须与
-    //   上面逐字一致——它就在同一个函数里，改一处忘另一处编译不报错、这里会估错。
+    // ★ 子菜单防遮挡（用户口径）：锚点太靠屏幕右缘时，「透明度 / 脚本」
+    // 的子菜单会被 Windows 向左翻转、盖住父菜单。把锚点往屏内挪，给子菜单留出
+    // 向右展开的空间（宽度用宁大勿小的估算，见 `est_menu_width`）。根级标签必须与
+    // 上面逐字一致——它就在同一个函数里，改一处忘另一处编译不报错、这里会估错。
     let dpi = crate::platform::display::dpi_scale();
     let root_cols = [
         "顺时针 90°",
@@ -215,7 +214,7 @@ pub(super) fn show_context_menu(rc: &Rc<RefCell<PinCanvas>>, x: i32, y: i32) {
     }
 }
 
-/// 「取色」菜单开关（用户口径 2026-10-02："选项前面打勾，再选一次就退出"）：吸管未激活
+/// 「取色」菜单开关（用户口径："选项前面打勾，再选一次就退出"）：吸管未激活
 /// 则进入，已激活则退出。菜单项在激活时打勾（见 `show_context_menu`）。
 pub(super) fn toggle_pin_pick(rc: &Rc<RefCell<PinCanvas>>) {
     if rc.borrow().pick.get() {
@@ -227,8 +226,8 @@ pub(super) fn toggle_pin_pick(rc: &Rc<RefCell<PinCanvas>>) {
 }
 
 /// 进入吸管模式（右键菜单「取色」）：悬停显示光标下图片像素的颜色、单击复制。
-/// ★ 不再换光标（2026-10-02 用户口径："光标变化不要了，维持原来的"——自绘吸管光标
-///   观感反而更差，已删）。
+/// ★ 不再换光标（用户口径："光标变化不要了，维持原来的"——自绘吸管光标
+/// 观感反而更差，已删）。
 /// 重绘出口与 `transform_pin` 同款——菜单任务里没有 `EventCtx`，
 /// 用 `request_relayout` 踢一帧。
 pub(super) fn enter_pin_pick(rc: &Rc<RefCell<PinCanvas>>) {

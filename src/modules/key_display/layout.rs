@@ -128,7 +128,7 @@ static MEASURED_ADVANCE: std::sync::RwLock<Option<std::collections::HashMap<(cha
 ///
 /// ★ 容量封顶 [`MEASURED_ADVANCE_CAP`]：键 = (字符 × 字号)，字号档位理论无限
 /// （虚拟键盘可自定义字号），不封顶就是理论缓涨。超限整体清空——缓存miss只是
-/// 回退分类表，正确性不受影响（泄露审计 2026-09-30）。
+/// 回退分类表，正确性不受影响（泄露审计 ）。
 pub fn set_measured_advance(c: char, font_px: f32, width: f32) {
     let mut guard = MEASURED_ADVANCE.write().unwrap_or_else(|e| e.into_inner());
     let m = guard.get_or_insert_with(std::collections::HashMap::new);
@@ -158,14 +158,14 @@ fn measured_advance(c: char, font_px: f32) -> Option<f32> {
         .copied()
 }
 
-/// 字符推进宽度（px）。2026-09-22 起按 Segoe UI 16px 的实测墨宽分类校准
+/// 字符推进宽度（px）。 起按 Segoe UI 16px 的实测墨宽分类校准
 /// （**宁宽勿窄**：表值 ≥ 真实墨宽，否则键名墨迹压过后续空格段——
 /// "LMB x5" 显示成 "LMBx5" 的事故根因）。此前所有 ASCII 一律 0.5×字号，
 /// M/W 等宽字形（真实墨宽 ≈0.85-0.92×字号）严重超出推进量。
 /// render::advance 与两处 FakeMetrics 都委托本表——三方一张表，不再漂移。
 pub fn char_advance(c: char, font_px: f32) -> f32 {
     // ★ 真实测量优先（DirectWrite 同源）：缓存命中 = 该字符的推进宽与实际渲染
-    //   完全一致；未命中（测试/离线/新字符首帧前）回退分类表——宁宽勿窄。
+    // 完全一致；未命中（测试/离线/新字符首帧前）回退分类表——宁宽勿窄。
     if let Some(w) = measured_advance(c, font_px) {
         return w;
     }
@@ -238,7 +238,7 @@ fn word_wrap(text: &str, max_w: f32, metrics: &mut dyn TextMeasure, font_px: f32
     lines
 }
 
-/// X 位置计算。☆ 2026-09-21 起偏移收敛为两根（水平/垂直，同画中画放大）：
+/// X 位置计算。☆ 起偏移收敛为两根（水平/垂直，同画中画放大）：
 /// 方位下拉已决定左右，旧的 left/right 两根里永远有一根是无效项。
 /// 水平偏移 = 贴定的那条边往屏内挪的屏幕宽度百分比。
 fn compute_x(
@@ -262,7 +262,7 @@ mod tests {
 
     impl TextMeasure for FakeMetrics {
         fn measure(&mut self, s: &str, size_pt: f32) -> TextMetrics {
-            // 与 render::advance 同一张字宽表（2026-09-22 统一）。
+            // 与 render::advance 同一张字宽表（统一）。
             TextMetrics {
                 width: text_advance(s, size_pt),
                 ascent: size_pt * 0.8,
@@ -272,7 +272,7 @@ mod tests {
     }
 
     /// ★ 字宽表"宁宽勿窄"校准：Segoe UI 16px 的实测墨宽（px）——表值低于墨宽，
-    ///   键名就会压过后面的空格段（"LMB x5" 显示成 "LMBx5" 的事故根因）。
+    /// 键名就会压过后面的空格段（"LMB x5" 显示成 "LMBx5" 的事故根因）。
     #[test]
     fn advance_never_underestimates_real_ink_width() {
         let cases = [
@@ -526,7 +526,7 @@ mod tests {
     #[test]
     fn text_block_is_vertically_centered() {
         // 「A A A A」= 4×12.48 字宽 + 3×6.4 空格 = 69.1 ≤ 可用 80，再加第 5 个就要
-        // 88 > 80（字宽表 2026-09-22 校准后：大写 0.78、空格 0.40）；
+        // 88 > 80（字宽表校准后：大写 0.78、空格 0.40）；
         // 故 `4*n` 个词稳定换出 `n` 行 —— 行数是这条用例的自变量，不能靠巧合。
         for lines in [1usize, 2, 5] {
             let text = vec!["A"; lines * 4].join(" ");

@@ -1,4 +1,5 @@
-// 本文件由 从 recorder.rs 纯移动拆出（零行为改动）；分段线沿用原文件的 `───` 标题。
+//! GIF 录制通路：预热期收集直方图 → 一次定调色板 → 逐帧量化与帧间差量写入。
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -12,18 +13,18 @@ use super::*;
 
 /// 定调色板前要**先看多少帧**。
 ///
-/// # ★★ 为什么不能只看首帧（2026-09-20 用户报告「颜色都不太对 + 纯色飘带多了边框」）
+/// # ★★ 为什么不能只看首帧（用户报告「颜色都不太对 + 纯色飘带多了边框」）
 ///
 /// GIF 的全局色表写在**文件头**，落笔之后整段录制都无法更改。所以"用哪一帧选色"
 /// 就等于"这段录制的颜色上限"。而取首帧恰恰是最糟的选择：
 ///
-///  · 录 GIF 前的倒计时里鼠标基本不动，等录制真正开始，拖尾（`fade_duration` 默认
-///    3 秒）**刚好褪干净** —— 首帧里没有拖尾；
-///  · 用户一动鼠标飘带才出现，此时色表早已定稿。飘带是**半透明**的，它压在不同
-///    背景上会合成出一整族颜色；这族颜色在色表里**一个都没有**，于是只能落到最近的
-///    保色底上 → 色相偏了（"颜色都不太对"）；
-///  · 更难看的是**抗锯齿边缘**：飘带轮廓那 1px 是它与背景的过渡色，同样不在色表里，
-///    被量化到某个"亮度相近但色相不同"的槽上 → 一条纯色飘带**凭空多出一圈边框**。
+/// · 录 GIF 前的倒计时里鼠标基本不动，等录制真正开始，拖尾（`fade_duration` 默认
+/// 3 秒）**刚好褪干净** —— 首帧里没有拖尾；
+/// · 用户一动鼠标飘带才出现，此时色表早已定稿。飘带是**半透明**的，它压在不同
+/// 背景上会合成出一整族颜色；这族颜色在色表里**一个都没有**，于是只能落到最近的
+/// 保色底上 → 色相偏了（"颜色都不太对"）；
+/// · 更难看的是**抗锯齿边缘**：飘带轮廓那 1px 是它与背景的过渡色，同样不在色表里，
+/// 被量化到某个"亮度相近但色相不同"的槽上 → 一条纯色飘带**凭空多出一圈边框**。
 ///
 /// 攒够一段再定表，这些"开始之后才出现"的颜色就是**精确色**。
 pub(super) const PALETTE_WARMUP_FRAMES: usize = 12;
@@ -60,9 +61,9 @@ pub(super) fn flush_warmup(
         pal.len(),
         accents.len()
     );
-    // ★ 无限循环**恒开**（用户口径 2026-09-20）：不再是可选项。
-    //   GIF 的用途（演示操作、表情包）默认就该循环播放，"播一遍就停在最后一帧"
-    //   几乎没人想要。`RecOptions::gif_loop` 只为旧配置兼容保留，不再被读取。
+    // ★ 无限循环**恒开**（用户口径）：不再是可选项。
+    // GIF 的用途（演示操作、表情包）默认就该循环播放，"播一遍就停在最后一帧"
+    // 几乎没人想要。`RecOptions::gif_loop` 只为旧配置兼容保留，不再被读取。
     let mut w = GifWriter::create(path, out_w, out_h, &pal, true)
         .map_err(|e| format!("创建 GIF 失败: {e}"))?;
     let mut q = Quantizer::new(pal);
@@ -71,8 +72,8 @@ pub(super) fn flush_warmup(
         idx.clear();
         q.map_into(&rgb, &mut idx);
         // ★ 走**帧间差量**那条路（见 `GifWriter::write_frame_delta`）：画面没动的帧不写，
-        //   变化只写包围盒。屏幕录制里绝大多数时间是"某一小块在动"，这一步同时省了
-        //   字节和 LZW 的工作量；静止画面直接零成本。
+        // 变化只写包围盒。屏幕录制里绝大多数时间是"某一小块在动"，这一步同时省了
+        // 字节和 LZW 的工作量；静止画面直接零成本。
         w.write_frame_delta(&idx, dt)
             .map_err(|e| format!("写 GIF 帧失败: {e}"))?;
     }
@@ -90,13 +91,20 @@ pub(super) unsafe fn run_gif(
 ) -> std::result::Result<(), String> {
     let mut sess = Session::open(opts)?;
     let (out_w, out_h) = sess.out_size();
-    stats.set_out_size(out_w, out_h);
+    // ★ GIF 边框（用户口径，与截图共用「边框线」档位）：在**降采样后**逐帧
+    // 垫边，全部下游（调色板直方图 / 预热缓存 / 量化器 / GifWriter 尺寸 / 横幅输出
+    // 尺寸）吃的都是加框后的帧与尺寸——产物 = 选区 + ring 层 1px。ring>0 时每帧多
+    // 一次行级拷贝；边框像素恒定不动，`write_frame_delta` 的帧间差量会让它的字节成本
+    // 在首帧后归零。`gif_border_ring` 手改成 >2 也按 2 处理（档位表只有 0/1/2）。
+    let ring = opts.gif_border_ring.min(2);
+    let (frame_w, frame_h) = (out_w + ring * 2, out_h + ring * 2);
+    stats.set_out_size(frame_w, frame_h);
     // 读回用的中转纹理（CPU 可映射）。
     let staging = create_staging_texture(&sess.device, sess.src_w, sess.src_h)?;
 
     // 档位由配置层（`GIF_FPS_LABELS`）定，这里只挡住"手改配置改出来的非法值"。
     // ★ 上限是 50 不是 30：GIF 延时的单位是 10ms，50 帧正好是 20ms 一帧，
-    //   再高就会落进"浏览器把 <20ms 当 100ms 播"的坑（见 `core::gif_enc` 模块头）。
+    // 再高就会落进"浏览器把 <20ms 当 100ms 播"的坑（见 `core::gif_enc` 模块头）。
     let fps = opts.fps.clamp(1, 50);
     let frame_dur = Duration::from_nanos(1_000_000_000 / fps as u64);
     let mut reserve_ms = 12.0f32;
@@ -104,7 +112,10 @@ pub(super) unsafe fn run_gif(
     let start = Instant::now();
     stats.mark_started(start);
 
-    let mut writer: Option<GifWriter> = None;
+    // ★ GIF 通路的"出错也要收尾"守卫，与 MP4 侧的
+    // 与 MP4 侧 `SinkFinisher` 同形：任何早退路径的 Drop 都会补跑 finish，
+    // 避免留下播放器打不开的半截 GIF。
+    let mut finisher: Option<GifFinisher> = None;
     let mut quant: Option<Quantizer> = None;
     let mut indices: Vec<u8> = Vec::new();
     let mut prev_cs: i64 = 0;
@@ -133,6 +144,18 @@ pub(super) unsafe fn run_gif(
             sess.src_h,
         )?;
         let rgb = gif_enc::downscale_bgra_to_rgb(&bgra, sess.src_w, sess.src_h, out_w, out_h);
+        let rgb = if ring > 0 {
+            gif_enc::pad_rgb(
+                &rgb,
+                out_w,
+                out_h,
+                ring,
+                opts.gif_border_inner,
+                opts.gif_border_outer,
+            )
+        } else {
+            rgb
+        };
 
         // 延时按**真实间隔**给（GIF 的延时单位是 10ms，只能取整；用差分让累积误差不漂）。
         let now_cs = (Instant::now() - start).as_millis() as i64 / 10;
@@ -142,20 +165,21 @@ pub(super) unsafe fn run_gif(
         if quant.is_none() {
             // ── 预热期：本帧先攒起来，一帧都不写 ─────────────────────────
             // ★ 直方图收的是**全像素**（见 `gif_enc::Hist`）：抽点统计会让色表看不见
-            //   某些列上的颜色，于是"颜色对不对"取决于画面落在屏幕哪一侧。
+            // 某些列上的颜色，于是"颜色对不对"取决于画面落在屏幕哪一侧。
             hist.add_rgb(&rgb);
             warm_bytes += rgb.len();
             warm.push((rgb, delay_cs));
             let enough =
                 warm.len() >= PALETTE_WARMUP_FRAMES || warm_bytes >= PALETTE_WARMUP_MAX_BYTES;
             if enough {
-                let (w, q) =
-                    flush_warmup(&opts.path, out_w, out_h, fps, &hist, &accents, &mut warm)?;
+                let (w, q) = flush_warmup(
+                    &opts.path, frame_w, frame_h, fps, &hist, &accents, &mut warm,
+                )?;
                 warm_bytes = 0;
                 // 直方图用完即弃：之后每帧直接量化，留着它只是白占 512KB。
                 hist = gif_enc::Hist::new();
                 quant = Some(q);
-                writer = Some(w);
+                finisher = Some(GifFinisher(Some(w)));
             }
         } else {
             let q = match quant.as_mut() {
@@ -164,10 +188,13 @@ pub(super) unsafe fn run_gif(
             };
             indices.clear();
             q.map_into(&rgb, &mut indices);
-            if let Some(w) = writer.as_mut() {
+            if let Some(f) = finisher.as_mut() {
+                let w =
+                    f.0.as_mut()
+                        .ok_or_else(|| "GIF 写入器已被收尾".to_string())?;
                 // ★ 走**帧间差量**那条路（见 `GifWriter::write_frame_delta`）：画面没动的帧不写，
-                //   变化只写包围盒。屏幕录制里绝大多数时间是"某一小块在动"，这一步同时省了
-                //   字节和 LZW 的工作量；静止画面直接零成本。
+                // 变化只写包围盒。屏幕录制里绝大多数时间是"某一小块在动"，这一步同时省了
+                // 字节和 LZW 的工作量；静止画面直接零成本。
                 w.write_frame_delta(&indices, delay_cs)
                     .map_err(|e| format!("写 GIF 帧失败: {e}"))?;
             }
@@ -181,21 +208,26 @@ pub(super) unsafe fn run_gif(
 
     // 预热期还没攒满就被停掉（按得太快）：攒下的那些帧一样要定表写出去，不能白录。
     if quant.is_none() && !warm.is_empty() {
-        let (w, _) = flush_warmup(&opts.path, out_w, out_h, fps, &hist, &accents, &mut warm)?;
-        writer = Some(w);
+        let (w, _) = flush_warmup(
+            &opts.path, frame_w, frame_h, fps, &hist, &accents, &mut warm,
+        )?;
+        finisher = Some(GifFinisher(Some(w)));
     }
 
-    match writer {
-        Some(w) => {
+    match finisher {
+        Some(mut f) => {
+            let Some(w) = f.0.take() else {
+                return Ok(()); // 守卫已收尾过（早退路径），无可再收
+            };
             let written = w.frames();
             w.finish().map_err(|e| format!("GIF 收尾失败: {e}"))?;
             // ★ 采集帧数与写入帧数**分开报**：走差量之后两者不再相等（静止帧不进文件），
-            //   差值本身就是"这段录屏有多静"的量化指标 —— 排查"产物太大"时，
-            //   这一行是第一手判据（差得少 = 画面一直在动，省不下来）。
+            // 差值本身就是"这段录屏有多静"的量化指标 —— 排查"产物太大"时，
+            // 这一行是第一手判据（差得少 = 画面一直在动，省不下来）。
             log::info!("GIF 录制完成，采集 {tick} 帧 → 写入 {written} 帧");
             Ok(())
         }
-        // 一帧都没录到（起手就被停）：写一个 1×1 的空 GIF，免得留下 0 字节文件让
+        // 一帧都没录到（手就被停）：写一个 1×1 的空 GIF，免得留下 0 字节文件让
         // `finish` 报"空文件"这种误导性的原因。
         None => {
             let pal = Palette::from_colors([[0u8, 0, 0]].iter())
@@ -205,6 +237,23 @@ pub(super) unsafe fn run_gif(
             let _ = w.write_frame(&[0u8; 4], 100);
             w.finish().map_err(|e| format!("GIF 收尾失败: {e}"))?;
             Ok(())
+        }
+    }
+}
+
+/// `GifWriter` 的收尾守卫（与 MP4 侧 [`super::mp4::SinkFinisher`] 同形）。
+///
+/// 持有写入器；**Drop 时若 `finish()` 还没被显式跑过，就补跑一次** —— 把录制中途
+/// 异常早退时已写入的部分收成"可播放"的 GIF（写终结符），而不是留下播放器打不开
+/// 的半截文件。显式收尾路径把内部的 `Option` 取走（`take()`），Drop 便不再重复。
+struct GifFinisher(Option<GifWriter>);
+
+impl Drop for GifFinisher {
+    fn drop(&mut self) {
+        if let Some(w) = self.0.take() {
+            if let Err(e) = w.finish() {
+                log::warn!("GIF 收尾失败（已录部分可能不可播放）: {e}");
+            }
         }
     }
 }

@@ -369,14 +369,14 @@ pub struct StyleTokensDoc {
     pub gap: Option<f32>,
     pub font_size: Option<f32>,
     pub depth: Option<f32>,
-    /// 已废弃字段（2026-11-24 全局化）：下沉幅度一律来自
+    /// 已废弃字段（全局化）：下沉幅度一律来自
     /// `virtual_keyboard.press_sink`（`VkConfig::press_sink_for`），风格里写了也**不被渲染消费**。
     /// 保留仅为解析兼容（tests/vk_assets.rs 钉住"风格不再声明 press_sink"）。
     pub press_sink: Option<f32>,
-    /// 按下色相偏移（度，2026-11-25）：皮肤图案按住时的 hue 旋转增量——普通按下色
+    /// 按下色相偏移（度）：皮肤图案按住时的 hue 旋转增量——普通按下色
     /// 叠层会遮蔽图案（用户实测），色相旋转保留图案全貌；0 = 不偏。仅皮肤位图消费。
     pub press_hue: Option<f32>,
-    /// **地图图**（2026-11-26，用户拍板）：一张整图当「虚拟画布」，每颗键按自己在
+    /// **地图图**：一张整图当「虚拟画布」，每颗键按自己在
     /// 布局里的**位置比例**从这张图上切一块当键帽底面，键与键之间留空（透明）。
     ///
     /// 与 role 级 `image` 的区别：role 级是「一整张图铺满每颗键」（九宫格/整图拉伸），
@@ -399,7 +399,7 @@ pub struct StylePaintDoc {
     pub side: Option<String>,
     pub radius: Option<f32>,
     pub depth: Option<f32>,
-    /// 皮肤位图（2026-11-24）：PNG/SVG 文件名，相对 **style 文件所在目录**解析；
+    /// 皮肤位图：PNG/SVG 文件名，相对 **style 文件所在目录**解析；
     /// 纯文件名优先找同名文件夹 `<style_id>/<名>`。声明后该角色底面交给位图（详见 `skin.rs`），
     /// 且键帽色/按下色/描边色/圆角全部退场（仅作缺图时的矢量回退）。
     pub image: Option<String>,
@@ -407,7 +407,7 @@ pub struct StylePaintDoc {
     /// 甚至透明，单靠 `text` 一色会被图案吞掉；描边先画、文字后画，两色保证可读。
     /// 空串/不写 = 不描边，矢量键帽与鼠标 poly 键一律不吃。
     pub text_outline: Option<String>,
-    /// 九宫格切片 `[左, 上, 右, 下]`（2026-11-24）：每边 **0..50 的百分比**，占源图
+    /// 九宫格切片 `[左, 上, 右, 下]`：每边 **0..50 的百分比**，占源图
     /// 宽（左/右）或高（上/下）的比例。声明后宽键（Space 6.25u 等）不再整图拉伸——
     /// 四角不变形、边单向拉伸、中心双向拉伸。用百分比而非像素：同一组值对不同分辨率
     /// 的皮肤图（128px / 512px / SVG viewBox）效果一致，换图不用重调。不声明 = 整图拉伸。
@@ -519,9 +519,9 @@ struct AssetProbe {
 /// 解析一份 v2 资产。没有 `kind` 时返回 [`AssetError::LegacyFormat`]。
 pub fn parse_asset(text: &str, origin: &str) -> Result<AssetDoc, AssetError> {
     // ★ 剥 UTF-8 BOM（EF BB BF）。Windows 记事本 / PowerShell `Set-Content -Encoding UTF8`
-    //   都默认写 BOM，而 serde_json 会在第 1 行第 1 列直接报 "expected value"——
-    //   用户看到的是"文件明明有效，布局/风格却不出现"，且诊断只有一句看不懂的解析错误。
-    //   解析层统一不认 BOM，别让保存工具的默认行为决定资产能不能加载。
+    // 都默认写 BOM，而 serde_json 会在第 1 行第 1 列直接报 "expected value"——
+    // 用户看到的是"文件明明有效，布局/风格却不出现"，且诊断只有一句看不懂的解析错误。
+    // 解析层统一不认 BOM，别让保存工具的默认行为决定资产能不能加载。
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let probe: AssetProbe = serde_json::from_str(text).map_err(|e| AssetError::Parse {
         origin: origin.to_string(),
@@ -1328,7 +1328,7 @@ mod tests {
         assert_eq!(body.widgets[0].kind, "mouse");
     }
 
-    /// ★ 2026-11-22：独立 indicator 让纯 poly 布局（编辑器导出物）也能带方向提示。
+    /// ★ 独立 indicator 让纯 poly 布局（编辑器导出物）也能带方向提示。
     #[test]
     fn indicator_accepts_valid_and_rejects_bad() {
         let good = r#"{"schema":1,"kind":"layout","id":"b","name":"B",
@@ -1432,7 +1432,7 @@ mod tests {
         }
     }
 
-    /// id = 文件名 + 配置键：允许大写与中文（2026-11-29 用户口径），
+    /// id = 文件名 + 配置键：允许大写与中文（用户口径），
     /// 但仍不许路径分隔符、空白与 `_`/`-` 开头（这些会真的弄坏文件名/路径）。
     #[test]
     fn id_allows_uppercase_and_cjk_but_not_path_chars() {
@@ -1451,7 +1451,7 @@ mod tests {
     }
 
     /// ★ 记事本 / PowerShell 默认写 UTF-8 BOM（EF BB BF）。serde 会在第 1 行第 1 列
-    ///   直接报 "expected value"——用户看到的是"文件有效却不出现"。解析层必须剥掉。
+    /// 直接报 "expected value"——用户看到的是"文件有效却不出现"。解析层必须剥掉。
     #[test]
     fn utf8_bom_is_stripped_before_parse() {
         let text = format!("\u{feff}{}", layout_json(""));

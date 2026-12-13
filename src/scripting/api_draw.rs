@@ -342,8 +342,8 @@ impl UserData for DrawListCtx {
         );
 
         // 悬浮标图片：把宿主预加载的位图以 (x,y) 为**中心**贴出，尺寸 = 图片原始宽高 × `scale`。
-        // ★ 2026-09-22 改：第三个参数从"边长"改成"缩放倍数"——早先按正方形铺，非方图会被
-        //   拉变形（或被裁），现在宽高按原比例一起缩放，鼠标落在图片正中。
+        // ★ 改：第三个参数从"边长"改成"缩放倍数"——早先按正方形铺，非方图会被
+        // 拉变形（或被裁），现在宽高按原比例一起缩放，鼠标落在图片正中。
         // 位图由 `set_hover_image` 在每帧绘制前注入（未设置或无图时静默跳过）。
         methods.add_method_mut(
             "image",
@@ -609,7 +609,7 @@ impl UserData for DrawListCtx {
             },
         );
 
-        // ── 文字（2026-09-28 新增：供「随机文字」这类特效用）──
+        // ── 文字（新增：供「随机文字」这类特效用）──
         //
         // ★ 两个入口的唯一区别是**锚点**：`text` 给的是排版盒左上角（与 `DrawCmd::Text`
         // 同义），`text_centered` 给的是**几何中心**（`DrawCmd::TextCentered`）。
@@ -667,9 +667,21 @@ impl UserData for DrawListCtx {
                     LensMode::Difference { .. } => radius,
                 };
                 let side = (half * 2.0).round().max(2.0) as i32;
+                if !x.is_finite()
+                    || !y.is_finite()
+                    || x < i32::MIN as f32
+                    || x > i32::MAX as f32
+                    || y < i32::MIN as f32
+                    || y > i32::MAX as f32
+                {
+                    return Ok(false);
+                }
+                let x = x.round() as i64;
+                let y = y.round() as i64;
+                let half_side = i64::from(side / 2);
                 let rect = ScreenRect {
-                    x: x.round() as i32 - side / 2,
-                    y: y.round() as i32 - side / 2,
+                    x: (x - half_side).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+                    y: (y - half_side).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
                     w: side,
                     h: side,
                 };
@@ -690,8 +702,8 @@ impl UserData for DrawListCtx {
                 };
                 let d = radius.round();
                 let dest = Rect {
-                    x: x - d,
-                    y: y - d,
+                    x: x as f32 - d,
+                    y: y as f32 - d,
                     w: d * 2.0,
                     h: d * 2.0,
                 };
@@ -712,6 +724,11 @@ pub fn register_draw_api(lua: &Lua) -> mlua::Result<()> {
         "hsv_to_rgb",
         lua.create_function(
             |_, (h, s, v): (f32, f32, f32)| -> mlua::Result<(u8, u8, u8)> {
+                // ★ 入口归一：API.md 写明 h 单位度（0–360），360 是
+                // 合法输入——旧实现落 else 分支返回蓝色（h=0 是红）；负色相在 Rust
+                // 截断 % 下算出负分量。rem_euclid 一行归正；出厂脚本传值本就在
+                // [0,360) 内不受影响（此前靠 spray.lua 自己取模绕开，注释已同步改口径）。
+                let h = h.rem_euclid(360.0);
                 let c = v * s;
                 let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
                 let m = v - c;

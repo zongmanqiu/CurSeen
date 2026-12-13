@@ -2,7 +2,7 @@
 //!
 //! 背景：E2E 截图取证（BitBlt + 像素差分）会被同机的实时桌面活动污染（用户正在用机）。
 //! 本测试把同样的操作路径收敛为进程内精确断言：
-//!   1. 用户真实配置（Ctrl+Alt+G 进入、三支笔的颜色/粗细/线型）能被解析并生效；
+//!   1. 用户真实配置能被解析；进入键与三支笔的被测字段在内存中固定，避免个人设置干扰；
 //!   2. 工具栏「画笔3」按钮的几何中心与 E2E 点击坐标一致，且点击后 active_pen 切换；
 //!   3. 画笔3（#00FF00FF dashed）落笔后，渲染出的 DrawList 里存在**不透明绿色**墨迹指令。
 
@@ -129,6 +129,23 @@ fn real_config() -> Config {
     //   Hotkeys::default()` 覆盖其余字段（画笔 1..9 等仍是出厂单键）。
     cfg.drawing.hotkeys = DrawingHotkeys::default();
     cfg.drawing.hotkeys.draw_hk_screen = "Alt+G".into();
+    // 颜色/宽度/线型是本文件的输入，不是“真实配置冒烟”：用户改过笔色或宽度时，
+    // 不能让与链路无关的个人数据把下面的颜色与 clamp 断言弄红。真实文件仍被解析
+    // （保留配置反序列化覆盖），只覆盖被测字段。
+    let pens = &mut cfg.drawing.pens;
+    while pens.len() < 3 {
+        pens.push(curseen_ui::core::config::Pen {
+            color: "#000000FF".into(),
+            width: 4,
+            style: "solid".into(),
+        });
+    }
+    pens[0].color = "#000000FF".into();
+    pens[0].width = 333; // 绘制层必须 clamp 到 100
+    pens[0].style = "dotted".into();
+    pens[2].color = "#00FF00FF".into();
+    pens[2].width = 4;
+    pens[2].style = "dashed".into();
     cfg
 }
 
@@ -178,9 +195,9 @@ fn real_config_pipeline_produces_green_ink_for_pen3() {
     });
     m.set_ui_scale(1.0);
 
-    // ① Ctrl+Alt+G 进入标注（用户配置的 draw_hk_screen）
+    // ① Alt+G 进入标注（real_config 显式构造的 draw_hk_screen）
     m.tick(&tick16(), &cfg, &screen_hotkey_event(&cfg));
-    assert!(m.controller().is_drawing(), "Ctrl+Alt+G 应进入标注模式");
+    assert!(m.controller().is_drawing(), "Alt+G 应进入标注模式");
 
     // ② 点击工具栏「画笔3」（16 按钮布局下的 pen3 中心：新增马赛克按钮后左移 19px）
     m.tick(&tick16(), &cfg, &mouse_down(736, 1025));

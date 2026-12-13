@@ -46,8 +46,8 @@ function on_click(x, y, t, p)
     local v = spd * rng(0.35, 1.0)
     local r, g, b
     if rainbow then
-      -- 色轮等分再加抖动；★ 取模保证 h 落在 0..360（Lua 的 % 是向下取整，负数也回正），
-      -- 免得 hsv_to_rgb 收到负色相时和宿主（Rust 的 % 是截断）算出不同颜色。
+      -- 色轮等分再加抖动；取模保证 h 落在 0..360。宿主 hsv_to_rgb 已在入口
+      -- rem_euclid 归一（2026-12-05），这里的 % 只是防御性保留，语义与宿主一致。
       local h = ((i - 1) * 360.0 / n + rng(-14.0, 14.0)) % 360.0
       r, g, b = hsv_to_rgb(h, 0.85, 1.0)
     else

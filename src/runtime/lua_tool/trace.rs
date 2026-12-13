@@ -9,12 +9,12 @@
 //! ```
 //!
 //! ★ 为什么不用 `FxCore`（四宿主共用的生产核心）：它把每一次 `call_*` 的错误都 `let _ =`
-//!   吞掉了。对"跑着别崩"是对的，对"告诉我哪一行错了"是致命的——AI 迭代时最需要的就是
-//!   那条带行号的 Lua 报错。这里每一步都 `?` 上来，错误带帧号。
+//! 吞掉了。对"跑着别崩"是对的，对"告诉我哪一行错了"是致命的——AI 迭代时最需要的就是
+//! 那条带行号的 Lua 报错。这里每一步都 `?` 上来，错误带帧号。
 //!
 //! ★ 像素与坐标口径与真机一致：`screen_w/h` 是逻辑像素，`mouse_x/y` 与绘制坐标同一空间，
-//!   `elapsed` 是**秒**（`FIXED_DT` 累加），`wall_ms` 是墙钟毫秒。任何一个换单位，
-//!   "离屏通过、真机不对"就会重现（本项目历史上踩过 1000 倍的那次）。
+//! `elapsed` 是**秒**（`FIXED_DT` 累加），`wall_ms` 是墙钟毫秒。任何一个换单位，
+//! "离屏通过、真机不对"就会重现（本项目历史上踩过 1000 倍的那次）。
 //!
 //! ★ 一帧 = 1/60 秒 = 两个 1/120 子步：与 `FxCore::advance(1/60)` 交付的子步数一致。
 
@@ -115,8 +115,8 @@ impl Host {
 /// 合成输入的行为轮廓。
 ///
 /// ★ 为什么不止一种：`HoverDot/locate`（晃动定位）平时**什么都不画**，只有"先静止够久、
-///   再左右回摆"才弹环。只给一条"移动→停住"的轨迹，它必然一条指令都产不出，工具就会把
-///   一个正确的脚本判成 fail。判据自己先错，比没有判据更糟。
+/// 再左右回摆"才弹环。只给一条"移动→停住"的轨迹，它必然一条指令都产不出，工具就会把
+/// 一个正确的脚本判成 fail。判据自己先错，比没有判据更糟。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Profile {
     /// 横向 S 曲线扫过画面，然后停住（大多数跟随类 / 轨迹类脚本）。
@@ -330,8 +330,8 @@ impl Report {
         if total_cmds == 0 {
             if self.uses_image {
                 // ★ 图片类脚本（`HoverDot/png` 那样全靠 `ctx:image`）在离屏里**没有位图**，
-                //   零指令是正确行为。这里若判 fail，工具会指着出厂脚本说"它坏了"，
-                //   而 AI 会照着去改一个没坏的东西——判据自己先错比没有判据更糟。
+                // 零指令是正确行为。这里若判 fail，工具会指着出厂脚本说"它坏了"，
+                // 而 AI 会照着去改一个没坏的东西——判据自己先错比没有判据更糟。
                 notes.push(format!(
                     "整段（{} 帧）零指令：脚本用的 `ctx:image` 在离屏里没有位图（要真机 + 已导入的\
                      图片），产量类判据一律跳过。`verdict=pass` 只代表「能加载、参数合法、不空转」，\
@@ -390,7 +390,7 @@ impl Report {
             "frames": self.frames_total,
             "verdict": if checks.passed() { "pass" } else { "fail" },
             // ★ `judged=false` = 这类脚本在本环境里**判不了**（缺位图 / 键音那种非逐帧契约）。
-            //   单看 `pass` 会读成"验过了"，而它其实只是"没发现错"。
+            // 单看 `pass` 会读成"验过了"，而它其实只是"没发现错"。
             "judged": !self.uses_image,
             "uses_image": self.uses_image,
             "checks": {
@@ -662,6 +662,10 @@ pub fn render_frame(
     use windui::render::{DibTarget, RenderTarget};
     use windui::text::DWriteEngine;
 
+    // 与 `lua_trace` 的帧数上限同量级：`at` 直接当 `Vec::with_capacity` 和循环上界，
+    // 传入 u32::MAX 会为数十亿个 Step 分配内存，本机工具也不能这样 OOM。
+    const MAX_SHOT_FRAME: u32 = 20_000;
+    let at = at.min(MAX_SHOT_FRAME.saturating_sub(1));
     let cap = at.saturating_add(1).max(2);
     let steps = plan(opt.profile, cap, opt.screen.0, opt.screen.1);
     let mut d = Driver::new(root, id, opt)?;

@@ -1,10 +1,9 @@
-// 本文件由 从 clipboard_history.rs 纯移动拆出（零行为改动）。
+//! 历史面板窗：布局与绘制、命中路由、粘贴注入（`SendInput`）与面板几何回报。
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
@@ -15,7 +14,7 @@ use super::*;
 
 // ── 行内类型图标（矢量手绘）───────────────────────────────────────────
 
-/// ★ 2026-09-24 用户定案：整体翻成**浅灰底 + 暗色文字**（原深灰底 30/42/64/86 + 亮字
+/// ★ 用户定案：整体翻成**浅灰底 + 暗色文字**（原深灰底 30/42/64/86 + 亮字
 /// 被明确否掉）。档次一路**往下压**：底 240 → 行 250（比底还浅一档，卡片才浮得出来）
 /// → 悬停 226 → 选中 200；文字 34 / 次要说明 104 全在暗端。
 pub(crate) const C_BG: (u8, u8, u8) = (240, 240, 243);
@@ -114,8 +113,8 @@ pub(crate) unsafe fn frame_rect(dc: HDC, brush: HBRUSH, l: i32, t: i32, r: i32, 
 /// 条目类型图标：在 `ICON_W` 见方的格子（左上角 `x,y`）里**手绘**，不碰任何符号字体。
 ///
 /// ★ 为什么手绘而不是"找个现成图标"：① 旧版是 T/F/I/L 字母块，用户直接说"图标不太对"；
-///   ② 换 Segoe UI Symbol 又有回退风险——顶栏字形刚因为把结尾 NUL 一起递给 `DrawTextW`
-///   而多画出豆腐块（见 [`text16`]）；③ 矢量顺带把**颜色**也用上，四类一眼分开。
+/// ② 换 Segoe UI Symbol 又有回退风险——顶栏字形刚因为把结尾 NUL 一起递给 `DrawTextW`
+/// 而多画出豆腐块（见 [`text16`]）；③ 矢量顺带把**颜色**也用上，四类一眼分开。
 ///
 /// 几何纪律（与便签 `draw_icon` 同）：横平竖直的笔画一律 `FillRect` + 显式矩形（GDI 宽笔
 /// 端点会向右/下多铺一像素，笔画两端不对称）；斜线只允许 45°，像素阶梯最干净。
@@ -143,9 +142,9 @@ pub(crate) unsafe fn draw_kind_icon(
         // 链接：地球仪（外圈 + 赤道 + 本初子午线）。
         //
         // ★ 旧版是"两个环 + 中间一横"的链环，24px 下两个小环挤成一团，用户直接说"太丑
-        //   陋"。改成地球仪：三个椭圆**互为相切**——外圈 18px，赤道 rx=9/ry=2（在左右
-        //   极点与外圈重合），子午线 rx=5/ry=9（在上下极点与外圈重合）。三个都画满格，
-        //   不用裁剪区也不用算弦长，笔画端点天然落在圆上。
+        // 陋"。改成地球仪：三个椭圆**互为相切**——外圈 18px，赤道 rx=9/ry=2（在左右
+        // 极点与外圈重合），子午线 rx=5/ry=9（在上下极点与外圈重合）。三个都画满格，
+        // 不用裁剪区也不用算弦长，笔画端点天然落在圆上。
         Kind::Link => {
             let null_brush = HBRUSH(GetStockObject(NULL_BRUSH).0);
             let prev = SelectObject(dc, HGDIOBJ(null_brush.0));
@@ -186,7 +185,7 @@ pub(crate) unsafe fn draw_kind_icon(
 
 // ── 自由函数：剪贴板写回 ───────────────────────────────────────────────
 
-/// ★ 模块外的纯文本复制入口（截屏取色 2026-10-02）。
+/// ★ 模块外的纯文本复制入口（截屏取色 ）。
 ///
 /// 走同一条 [`write_text`]：`CF_TEXT` + 自写屏蔽（我们写回触发的剪贴板更新
 /// 不会被自己的历史收录——一段色值进历史只是噪声）。
@@ -194,45 +193,63 @@ pub fn copy_text(s: &str) {
     unsafe { write_text(s) };
 }
 
-pub(crate) unsafe fn write_text(s: &str) {
+pub(crate) unsafe fn write_text(s: &str) -> bool {
     let Some(hg) = alloc_utf16_block(s) else {
-        return;
+        return false;
     };
-    // ★ 走进程级门禁（2026-10-13）：`EmptyClipboard()` 会把 `clip-thumb` 正在读的
-    //   那块内存抽走 —— 它是 use-after-free，不是"读失败"。
-    let opened = crate::platform::clipboard::with_clipboard(|| unsafe {
-        let _ = EmptyClipboard();
-        SetClipboardData(CF_TEXT_U, Some(HANDLE(hg.0)));
+    // ★ 走进程级门禁：`EmptyClipboard()` 会把 `clip-thumb` 正在读的
+    // 那块内存抽走 —— 它是 use-after-free，不是"读失败"。
+    let ok = crate::platform::clipboard::with_clipboard(|| unsafe {
+        if EmptyClipboard().is_err() {
+            return None;
+        }
+        if SetClipboardData(CF_TEXT_U, Some(HANDLE(hg.0))).is_err() {
+            return Some(false);
+        }
         crate::platform::screenshot::set_self_shield_opened();
-        Some(())
-    })
-    .is_some();
-    if !opened {
-        let _ = GlobalFree(Some(hg));
+        Some(true)
+    });
+    match ok {
+        Some(true) => true,
+        Some(false) => {
+            let _ = GlobalFree(Some(hg));
+            false
+        }
+        None => {
+            let _ = GlobalFree(Some(hg));
+            false
+        }
     }
 }
 
-pub(crate) unsafe fn write_files(files: &[String]) {
+pub(crate) unsafe fn write_files(files: &[String]) -> bool {
     // DROPFILES 构造统一走 `screenshot::alloc_hdrop`（pFiles=20, fWide=TRUE）——与
     // 图片条目"粘贴为文件"（`to_clipboard_with_files`）共用同一份字节布局，两边
     // 不再各写一份、也不会漂移。
     let hg = match crate::platform::screenshot::alloc_hdrop(files) {
         Ok(h) => h,
-        Err(_) => return,
+        Err(_) => return false,
     };
-    // ★ 走进程级门禁（2026-10-13）：`EmptyClipboard()` 会把 `clip-thumb` 正在读的
-    //   那块内存抽走 —— 它是 use-after-free，不是"读失败"。
-    let opened = crate::platform::clipboard::with_clipboard(|| unsafe {
-        let _ = EmptyClipboard();
-        SetClipboardData(CF_HDROP_U, Some(HANDLE(hg.0)));
+    // ★ 走进程级门禁：`EmptyClipboard()` 会把 `clip-thumb` 正在读的
+    // 那块内存抽走 —— 它是 use-after-free，不是"读失败"。
+    let ok = crate::platform::clipboard::with_clipboard(|| unsafe {
+        if EmptyClipboard().is_err() {
+            return None;
+        }
+        if SetClipboardData(CF_HDROP_U, Some(HANDLE(hg.0))).is_err() {
+            return Some(false);
+        }
         // 明示"复制"语义（防目标把粘贴解释成移动、把文件搬走）+ 自写屏蔽。
         crate::platform::screenshot::set_preferred_drop_effect_copy();
         crate::platform::screenshot::set_self_shield_opened();
-        Some(())
-    })
-    .is_some();
-    if !opened {
-        let _ = GlobalFree(Some(hg));
+        Some(true)
+    });
+    match ok {
+        Some(true) => true,
+        _ => {
+            let _ = GlobalFree(Some(hg));
+            false
+        }
     }
 }
 
@@ -249,8 +266,8 @@ pub(crate) fn reg_fmt(name: &str) -> u32 {
 /// 拒绝名单（重写会毁掉它们，一律不动板）：
 /// - `CF_HDROP`：文件板（文件语义不是我们能"搬走重放"的）；
 /// - OLE 嵌入族（Embed Source / Link Source / Object Descriptor / Ole Private Data /
-///   Embedded Object / Link Source Descriptor）：Excel、Word、PowerPoint 复制时放的
-///   "可粘回原程序的对象"，重写即毁；
+/// Embedded Object / Link Source Descriptor）：Excel、Word、PowerPoint 复制时放的
+/// "可粘回原程序的对象"，重写即毁；
 /// - `FileName(W)`：与文件语义绑定的引用格式；
 /// - 自写屏蔽命中（self_fmt 在板上）= 这是我们自己刚写回的板，绝不再动（防回环）。
 pub(crate) unsafe fn clipboard_is_bare_image(self_fmt: u32) -> bool {
@@ -309,7 +326,7 @@ pub(crate) unsafe fn alloc_byte_block(bytes: &[u8]) -> Option<HGLOBAL> {
     Some(hg)
 }
 
-/// 捕获成功后的**上板重写**（2026-11-10 二轮口径）：把板上那张裸图替换为
+/// 捕获成功后的**上板重写**（二轮口径）：把板上那张裸图替换为
 /// **文件引用（CF_HDROP）+ 像素（CF_DIB）+ PNG**，板上原有的文本 / CF_HTML 原样
 /// 搬走。目的：不进面板、直接 Ctrl+V 的粘贴也成立——桌面 / 资源管理器贴出文件，
 /// 聊天框等认位图的宿主照旧拿像素。
@@ -317,7 +334,7 @@ pub(crate) unsafe fn alloc_byte_block(bytes: &[u8]) -> Option<HGLOBAL> {
 /// 三道安全阀（缺一不动板）：
 /// ① [`clipboard_is_bare_image`]：OLE 嵌入 / 文件列表来源绝不碰；
 /// ② 序列号两验（这里一次 + 开板后一次）：读图或搬运期间用户复制了新内容就放弃，
-///    绝不拿旧图盖新板；
+/// 绝不拿旧图盖新板；
 /// ③ 写不进（板被占）就放弃，板上保留来源原样——重写是增强，不是必需。
 ///
 /// 返回 true = 板已被替换。失败/放弃全部静默（这是后台增强路径，不值得打扰用户）。
@@ -423,7 +440,7 @@ pub(crate) unsafe fn maybe_rewrite_board(
 }
 
 pub(crate) unsafe fn read_files_opened() -> Option<Vec<String>> {
-    // ★ 走进程级门禁（2026-10-13）：读 CF_HDROP 期间不许有写者 `EmptyClipboard()`。
+    // ★ 走进程级门禁：读 CF_HDROP 期间不许有写者 `EmptyClipboard()`。
     crate::platform::clipboard::with_clipboard(|| unsafe {
         if IsClipboardFormatAvailable(CF_HDROP_U).is_err() {
             return None;
@@ -439,7 +456,7 @@ pub(crate) unsafe fn read_files_opened() -> Option<Vec<String>> {
         if ptr.is_null() {
             return None;
         }
-        let _unlock = MemoryUnlocker(ptr as *mut u8);
+        let _unlock = MemoryUnlocker(hg);
         parse_dropfiles(std::slice::from_raw_parts(ptr as *const u8, total))
     })
 }
@@ -451,12 +468,12 @@ pub(crate) const MAX_DROP_FILES: usize = 512;
 
 /// 在**已锁定的剪贴板缓冲**里解析 DROPFILES 的文件列表；`None` = 结构不可信，跳过。
 ///
-/// ★ 为什么不再用 `DragQueryFileW`（2026-10-11 崩溃实测）：剪贴板里的 CF_HDROP 是
-///   **别的进程**放的，头里的 `pFiles`（字符串区起点）完全可能是乱写的；shell32 的
-///   `DragQueryFileW` 直接拿它去解引用，实测在一次启动扫描上读到无效堆地址 →
-///   0xC0000005，故障点在 `Windows.Storage.dll!DragQueryFileAorW`（系统 DLL 内部，
-///   我们既拦不住也救不回来）。数据本来就已经锁在我们手里，自己按界解析就够了，
-///   顺带不再依赖 shell32 这条链。
+/// ★ 为什么不再用 `DragQueryFileW`（崩溃实测）：剪贴板里的 CF_HDROP 是
+/// **别的进程**放的，头里的 `pFiles`（字符串区起点）完全可能是乱写的；shell32 的
+/// `DragQueryFileW` 直接拿它去解引用，实测在一次启动扫描上读到无效堆地址 →
+/// 0xC0000005，故障点在 `Windows.Storage.dll!DragQueryFileAorW`（系统 DLL 内部，
+/// 我们既拦不住也救不回来）。数据本来就已经锁在我们手里，自己按界解析就够了，
+/// 顺带不再依赖 shell32 这条链。
 pub(crate) fn parse_dropfiles(buf: &[u8]) -> Option<Vec<String>> {
     if buf.len() < DROPFILES_HEADER + 2 {
         return None;
@@ -550,7 +567,7 @@ pub(crate) unsafe fn thread_focus_of(target: HWND) -> HWND {
     }
 }
 
-/// 清除系统的「应用启动中」锁存（2026-10-07 深夜定案，转圈根因终局）。
+/// 清除系统的「应用启动中」锁存（深夜定案，转圈根因终局）。
 ///
 /// 机制：explorer 双击启动 → 自提权重启后，系统一直认为该进程"还没处理过任何
 /// 真实输入"，鼠标悬停面板就显示启动转圈（用户实测：手动点一下标题栏立刻消失；
@@ -612,7 +629,7 @@ pub(crate) unsafe fn send_one_key(vk: u16, flags: KEYBD_EVENT_FLAGS) -> bool {
 /// ★ textus 式 Ctrl+V（照抄 textus src/paste.rs send_ctrl_key(VK_V)）：
 /// **逐个单事件** SendInput、每键间隔 10ms、左 Ctrl(0x11) + EXTENDEDKEY、
 /// 中途失败也保证 Ctrl 抬起。QQ 等 CEF/Qt 应用对"一次 SendInput 打包四事件"
-/// 的注入序列不认（2026-10-07 实测落空+报错误音），逐键发才吃。
+/// 的注入序列不认（实测落空+报错误音），逐键发才吃。
 pub(crate) unsafe fn send_paste_keys_textus() {
     const VK_CTRL: u16 = 0x11; // VK_CONTROL（左）
     const VK_KEY_V: u16 = 0x56;
@@ -634,7 +651,7 @@ pub(crate) unsafe fn send_paste_keys_textus() {
     }
 }
 
-/// 注入一次无害的 Alt 按下+抬起（ down/up 相邻，中间无其它键，不会组成组合键）。
+/// 注入一次无害的 Alt 按下+抬起（down/up 相邻，中间无其它键，不会组成组合键）。
 ///
 /// 用途见 [`Self::do_paste`]：向系统证明"用户刚操作过"，换取一次前台切换许可。
 pub(crate) unsafe fn send_alt_tap() {
@@ -643,31 +660,6 @@ pub(crate) unsafe fn send_alt_tap() {
         inputs[i].r#type = INPUT_KEYBOARD;
         inputs[i].Anonymous.ki = KEYBDINPUT {
             wVk: VIRTUAL_KEY(VK_MENU_R as u16),
-            wScan: 0,
-            dwFlags: if *up {
-                KEYBD_EVENT_FLAGS(0x0002)
-            } else {
-                KEYBD_EVENT_FLAGS(0)
-            },
-            time: 0,
-            dwExtraInfo: 0,
-        };
-    }
-    let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
-}
-
-pub(crate) unsafe fn send_ctrl_v() {
-    let mut inputs: [INPUT; 4] = std::mem::zeroed();
-    let seq: [(u32, bool); 4] = [
-        (VK_CONTROL_R, false),
-        (VK_V_R, false),
-        (VK_V_R, true),
-        (VK_CONTROL_R, true),
-    ];
-    for (i, (vk, up)) in seq.iter().enumerate() {
-        inputs[i].r#type = INPUT_KEYBOARD;
-        inputs[i].Anonymous.ki = KEYBDINPUT {
-            wVk: VIRTUAL_KEY(*vk as u16),
             wScan: 0,
             dwFlags: if *up {
                 KEYBD_EVENT_FLAGS(0x0002)
@@ -722,7 +714,7 @@ pub(crate) unsafe fn draw_shot_to(hdc: HDC, dx: i32, dy: i32, dw: i32, dh: i32, 
 /// 每个像素方向上的超采样数（4 → 每像素 16 个采样点 → 17 级灰阶）。
 pub(crate) const ARROW_SS: i32 = 4;
 
-/// 箭头边长上限（按钮格是 `ACT_W`=22，铺满会顶到格边显得笨重 —— 2026-09-29 用户
+/// 箭头边长上限（按钮格是 `ACT_W`=22，铺满会顶到格边显得笨重 —— 用户
 /// 口径："向上箭头图标特别好，就是太大了，要缩小一点点"）。16 是 22 格的 ~0.73，
 /// 四边各留 3px 余量，视觉上与旁边 🗑/★ 的视觉重量相当。
 pub(crate) const ARROW_PX: i32 = 16;
@@ -827,8 +819,8 @@ pub(crate) fn work_rect_at(x: i32, y: i32) -> RECT {
 /// 主显示器的工作区（"居中"的基准）。
 ///
 /// ★ 不能拿 [`work_rect_at`] 顶替：那个要一个点，而"没记忆、首次打开"恰恰是**没有点**
-///   （跟着光标走才需要点）。取 `MONITOR_DEFAULTTOPRIMARY` 才稳：光标可能在别的屏上，
-///   但新用户第一次开面板就该落在这块屏幕的正中。
+/// （跟着光标走才需要点）。取 `MONITOR_DEFAULTTOPRIMARY` 才稳：光标可能在别的屏上，
+/// 但新用户第一次开面板就该落在这块屏幕的正中。
 pub(crate) fn work_rect_primary() -> RECT {
     unsafe {
         let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
@@ -856,11 +848,11 @@ pub(crate) fn lparam_y(l: LPARAM) -> i32 {
     ((l.0 as u32) >> 16) as i16 as i32
 }
 
-pub(crate) struct MemoryUnlocker(*mut u8);
+pub(crate) struct MemoryUnlocker(HGLOBAL);
 impl Drop for MemoryUnlocker {
     fn drop(&mut self) {
         unsafe {
-            let _ = GlobalUnlock(HGLOBAL(self.0 as *mut _));
+            let _ = GlobalUnlock(self.0);
         }
     }
 }
@@ -880,7 +872,7 @@ unsafe extern "system" fn listener_proc(
         return LRESULT(0);
     }
     if msg == WM_DESTROY {
-        // 退出前把待重写的历史落盘（§4.6）：防抖窗口内的删除/收藏不能丢。
+        // 退出前把待重写的历史落盘：防抖窗口内的删除/收藏不能丢。
         let mgr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ClipboardMgr;
         if !mgr.is_null() {
             (*mgr).flush_rewrite(true);
@@ -919,7 +911,7 @@ unsafe extern "system" fn cmd_proc(
                 }
                 CMD_CLEAR => (*mgr).clear(),
                 // ★ 异步补采当前剪贴板（见 show_panel）：仅唤醒消息泵去跑 capture()，
-                //   此时面板已经可见、正在抽消息，不会因同步解码图片而转圈。
+                // 此时面板已经可见、正在抽消息，不会因同步解码图片而转圈。
                 CMD_CAPTURE => {
                     let t0 = std::time::Instant::now();
                     (*mgr).capture();
@@ -976,8 +968,8 @@ unsafe extern "system" fn panel_proc(
         }
         WM_ERASEBKGND => {
             // ★ 闪烁的另一半：默认流程会在 `WM_PAINT` 前先把客户区擦一遍（"擦"和"画"
-            //   之间那几毫秒，屏幕上是空白/旧色）。绘制走双缓冲、每帧都铺满整个客户区，
-            //   这一趟擦除纯属多余——直接吞掉。
+            // 之间那几毫秒，屏幕上是空白/旧色）。绘制走双缓冲、每帧都铺满整个客户区，
+            // 这一趟擦除纯属多余——直接吞掉。
             LRESULT(1)
         }
         WM_COMMAND => {
@@ -1043,7 +1035,7 @@ unsafe extern "system" fn panel_proc(
                 let y = lparam_y(lparam);
                 // 顶栏按钮：置顶 / 收起 / 关闭（放大镜区走 NCHITTEST 拖动，到不了这）
                 // ★ 命中走 [`top_btn_at`]——跟绘制、悬停共用同一份几何，不会出现
-                //   "画在一处、点在另一处"（旧版这里自己又抄了一遍算式）。
+                // "画在一处、点在另一处"（旧版这里自己又抄了一遍算式）。
                 if let Some(i) = top_btn_at(x, y) {
                     // 自右往左：0=关闭 1=收起 2=置顶
                     match i {
@@ -1091,8 +1083,8 @@ unsafe extern "system" fn panel_proc(
                             log::info!("剪贴板: 行点击 recopy gi={gi}");
                             (*mgr).recopy_entry(gi);
                         } else {
-                            // ★ 单击即粘（2026-10-07 用户定案：双击粘贴档废弃）。防误触
-                            //   靠"动作钮区先于行判定"挡住，扫历史误触的成本可接受。
+                            // ★ 单击即粘（用户定案：双击粘贴档废弃）。防误触
+                            // 靠"动作钮区先于行判定"挡住，扫历史误触的成本可接受。
                             log::info!("剪贴板: 行点击 paste gi={gi} x={x} y={y} row={row}");
                             (*mgr).selected = vi as usize;
                             (*mgr).paste_selected();
@@ -1146,7 +1138,7 @@ unsafe extern "system" fn panel_proc(
                         }
                     }
                     REWRITE_TIMER => {
-                        // 历史重写防抖到点（§4.6）：一次性把窗口内合并的变更落盘。
+                        // 历史重写防抖到点：一次性把窗口内合并的变更落盘。
                         KillTimer(Some((*mgr).panel), REWRITE_TIMER);
                         (*mgr).flush_rewrite(true);
                     }
@@ -1157,8 +1149,8 @@ unsafe extern "system" fn panel_proc(
                     }
                     TARGET_POLL_TIMER if IsWindowVisible((*mgr).panel).as_bool() => {
                         // ★ 粘贴目标轮询（见 [`TARGET_POLL_TIMER`]）：只记**外部**窗口
-                        //   （本进程任何窗口 / 系统菜单 #32768 都不算）。这里不 kill ——
-                        //   周期计时器随 show/hide 挂/摘。
+                        // （本进程任何窗口 / 系统菜单 #32768 都不算）。这里不 kill ——
+                        // 周期计时器随 show/hide 挂/摘。
                         let fg = GetForegroundWindow();
                         if !fg.is_invalid() && fg != (*mgr).panel {
                             let mut pid = 0u32;
@@ -1183,12 +1175,12 @@ unsafe extern "system" fn panel_proc(
             if (wparam.0 as u16) == 0 {
                 // WA_INACTIVE：失焦自动隐藏（blur-hide）；置顶时不隐藏。
                 if !mgr.is_null() {
-                    // ★★ 失焦时**刷新粘贴目标**（2026-10-07 粘不出去的根因修复）：
-                    //   `last_foreground` 原本只在 show_panel 记一次并冻结。置顶面板下
-                    //   用户"点目标应用 → 点面板行粘贴"，目标仍是**开面板那一刻**的窗口
-                    //   ⇒ Ctrl+V 切到一个过期窗口（日志全 ok=true 但用户看着没粘上）。
-                    //   有效粘贴目标跟着前台走：谁抢走焦点谁就是新目标。
-                    //   只记外部窗口（系统菜单 / 自己的其它窗口不算）。
+                    // ★★ 失焦时**刷新粘贴目标**（粘不出去的根因修复）：
+                    // `last_foreground` 原本只在 show_panel 记一次并冻结。置顶面板下
+                    // 用户"点目标应用 → 点面板行粘贴"，目标仍是**开面板那一刻**的窗口
+                    // ⇒ Ctrl+V 切到一个过期窗口（日志全 ok=true 但用户看着没粘上）。
+                    // 有效粘贴目标跟着前台走：谁抢走焦点谁就是新目标。
+                    // 只记外部窗口（系统菜单 / 自己的其它窗口不算）。
                     let new_fg = GetForegroundWindow();
                     if !new_fg.is_invalid() && new_fg != (*mgr).panel {
                         let mut buf = [0u16; 64];
@@ -1229,14 +1221,14 @@ unsafe extern "system" fn panel_proc(
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => {
-            // ★ 2026-10-07 晚间实测推翻"点击不抢焦点"方案（原 MA_NOACTIVATE 已删）：
-            //   驱动实验对照（temp/panel_drive + 取证日志）：面板被激活的点击（TIM 走完
-            //   失活→再激活周期）粘贴到货；MA_NOACTIVATE 让 TIM 保持前台的点击反而
-            //   MISS——写回剪贴板触发 TIM 自己的剪贴板助手气泡弹出又消，前台被打成
-            //   0x0 悬空、TIM 内部焦点丢在已销毁的气泡上，Ctrl+V 落空报错误音。
-            //   textus（TIM 下粘贴可靠）正是故意让窗口激活（见其 main.rs：不设
-            //   WS_EX_NOACTIVATE）。所以这里**不再拦截**，让面板正常激活，切前台
-            //   回目标应用交给 do_paste 的既有流程。
+            // ★ 间实测推翻"点击不抢焦点"方案（原 MA_NOACTIVATE 已删）：
+            // 驱动实验对照（temp/panel_drive + 取证日志）：面板被激活的点击（TIM 走完
+            // 失活→再激活周期）粘贴到货；MA_NOACTIVATE 让 TIM 保持前台的点击反而
+            // MISS——写回剪贴板触发 TIM 自己的剪贴板助手气泡弹出又消，前台被打成
+            // 0x0 悬空、TIM 内部焦点丢在已销毁的气泡上，Ctrl+V 落空报错误音。
+            // textus（TIM 下粘贴可靠）正是故意让窗口激活（见其 main.rs：不设
+            // WS_EX_NOACTIVATE）。所以这里**不再拦截**，让面板正常激活，切前台
+            // 回目标应用交给 do_paste 的既有流程。
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -1309,8 +1301,8 @@ unsafe extern "system" fn edit_subclass(
 /// 建窗：失败只记日志并返回 `None`，**绝不 panic**。
 ///
 /// ★★ 这条线程一 panic，`CMD_HWND` 就永远不会被设置，主线程会一直等下去：进程在任务
-///   管理器里活着，但没有托盘图标、点不开任何界面，用户只能强杀（2026-10-12 实测）。
-///   所以建窗失败改成**降级**——本模块本次不可用，其余功能照常起来。
+/// 管理器里活着，但没有托盘图标、点不开任何界面，用户只能强杀（实测）。
+/// 所以建窗失败改成**降级**——本模块本次不可用，其余功能照常起来。
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn create_clip_window(
     ex: WINDOW_EX_STYLE,
@@ -1352,11 +1344,11 @@ pub(crate) fn run() {
         let hinst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
         let mut mgr = ClipboardMgr::new();
         // ★ `mgr.load()` 挪到 CMD_HWND.set 之后（见下方注释）——`ensure_started()`
-        //   在主线程上忙等这个句柄，load 放在前面等于让主线程替后台线程的启动买单。
+        // 在主线程上忙等这个句柄，load 放在前面等于让主线程替后台线程的启动买单。
         let mgr_ptr = &mut mgr as *mut ClipboardMgr;
 
         // 注册类（★ 用**非短路**的 `&`：四个都要真跑一遍，好让每个失败都留下日志，
-        //   而不是第一个失败就把后面三个的原因吞掉）
+        // 而不是第一个失败就把后面三个的原因吞掉）
         let classes_ok = register_class("CurSeenClipCmd", cmd_proc, hinst)
             & register_class("CurSeenClipListener", listener_proc, hinst)
             & register_class("CurSeenClipPanel", panel_proc, hinst)
@@ -1423,13 +1415,13 @@ pub(crate) fn run() {
         SetWindowLongPtrW(panel, GWLP_USERDATA, mgr_ptr as isize);
         mgr.panel = panel;
 
-        // ★ 窗口级圆角（2026-09-25 UI 统一，与面板卡片/控件的对齐见 ui/tokens.rs）：
-        //   Win11 用 DWM 合成期硬件圆角（抗锯齿），GDI 的方角 FillRect **无需改动**——
-        //   DWM 裁四角的效果与系统对普通窗的做法完全一致。Win10（build<22000）上属性
-        //   号 33 无合法占用、返回 E_INVALIDARG 被丢弃 → 自动降级方角，与 windui
-        //   frameless 分支 DONOTROUND 同一套机制（那边取值相反：内容即窗口要直角）。
-        //   本窗非 layered（WS_EX_TOPMOST|TOOLWINDOW 而已），DWM 圆角对其生效。
-        //   预览浮窗刻意不加：它显示的是图片内容，矩形就该是矩形。
+        // ★ 窗口级圆角（UI 统一，与面板卡片/控件的对齐见 ui/tokens.rs）：
+        // Win11 用 DWM 合成期硬件圆角（抗锯齿），GDI 的方角 FillRect **无需改动**——
+        // DWM 裁四角的效果与系统对普通窗的做法完全一致。Win10（build<22000）上属性
+        // 号 33 无合法占用、返回 E_INVALIDARG 被丢弃 → 自动降级方角，与 windui
+        // frameless 分支 DONOTROUND 同一套机制（那边取值相反：内容即窗口要直角）。
+        // 本窗非 layered（WS_EX_TOPMOST|TOOLWINDOW 而已），DWM 圆角对其生效。
+        // 预览浮窗刻意不加：它显示的是图片内容，矩形就该是矩形。
         let pref = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(
             panel,
@@ -1441,12 +1433,12 @@ pub(crate) fn run() {
         // 搜索框（原生 EDIT 子控件，真焦点）
         //
         // ★★ 用户第 3 点：文本不垂直居中。
-        //   * 单行 EDIT 用系统那套"按 ascent+descent 框居中"，Segoe UI 的 ascent 明显
-        //     大于 descent，字形**视觉重心**偏上——这是 Windows 的老毛病。
-        //   * 唯一能摁住文本行的通道是 `EM_SETRECT`，而它**只对多行 EDIT 生效**（单行
-        //     控件直接忽略）。所以这里改成多行 EDIT：`ES_MULTILINE` + `ES_AUTOHSCROLL`
-        //     （后者让多行也不自动换行，行为跟单行一致），**不带** `ES_WANTRETURN`
-        //     （回车不插换行，且子类里本来就把 VK_RETURN 吃掉了 → 走粘贴）。
+        // * 单行 EDIT 用系统那套"按 ascent+descent 框居中"，Segoe UI 的 ascent 明显
+        // 大于 descent，字形**视觉重心**偏上——这是 Windows 的老毛病。
+        // * 唯一能摁住文本行的通道是 `EM_SETRECT`，而它**只对多行 EDIT 生效**（单行
+        // 控件直接忽略）。所以这里改成多行 EDIT：`ES_MULTILINE` + `ES_AUTOHSCROLL`
+        // （后者让多行也不自动换行，行为跟单行一致），**不带** `ES_WANTRETURN`
+        // （回车不插换行，且子类里本来就把 VK_RETURN 吃掉了 → 走粘贴）。
         let edit_w = edit_right() - edit_left();
         let Some(edit) = create_clip_window(
             WINDOW_EX_STYLE(0),
@@ -1471,8 +1463,8 @@ pub(crate) fn run() {
             Some(LPARAM(1)),
         );
         // ★ 把文本行摁到垂直居中（+1px 视觉补偿），左右各留 `EDIT_PAD_X`。
-        //   行高问的是**装进去之后**的字体度量——字体是在上面 `WM_SETFONT` 才给的，
-        //   必须排在它后面取。
+        // 行高问的是**装进去之后**的字体度量——字体是在上面 `WM_SETFONT` 才给的，
+        // 必须排在它后面取。
         let line_h = {
             let edc = GetDC(Some(edit));
             let old = SelectObject(edc, HGDIOBJ(mgr.font.0));
@@ -1524,11 +1516,11 @@ pub(crate) fn run() {
         // ★ 主线程此刻已解锁。历史元数据在这里载（纯文本行解析，毫秒级；不解码像素）。
         mgr.load();
 
-        // ★ 缩略图**不在这里解码**（2026-09-29 用户报"首次打开转圈好几秒"）：解码任务
-        //   通道与 worker 已在 `ClipboardMgr::new()` 建好；首开只解**可见行**——`show_panel`
-        //   / 滚动 / 切页 / 搜索时 `ensure_visible_thumbs` 把屏幕上那 ~20 行投递给 worker，
-        //   worker 独立线程解码后经 `WM_APP_THUMB_WAKE` 唤醒本循环抽通道、插 `thumbs`、
-        //   刷面板。面板线程全程在响应消息，光标不再转圈（且只首开缓存空时触发）。
+        // ★ 缩略图**不在这里解码**（用户报"首次打开转圈好几秒"）：解码任务
+        // 通道与 worker 已在 `ClipboardMgr::new()` 建好；首开只解**可见行**——`show_panel`
+        // / 滚动 / 切页 / 搜索时 `ensure_visible_thumbs` 把屏幕上那 ~20 行投递给 worker，
+        // worker 独立线程解码后经 `WM_APP_THUMB_WAKE` 唤醒本循环抽通道、插 `thumbs`、
+        // 刷面板。面板线程全程在响应消息，光标不再转圈（且只首开缓存空时触发）。
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -1542,7 +1534,7 @@ pub(crate) fn run() {
                 match m {
                     CapMsg::Thumb(id, shot, icon) => {
                         // ★ 面板已收起时的迟到回传只清在途、不入缓存（否则关板后
-                        //   在途解码又把像素塞回来，hide_panel 的清空白做）。
+                        // 在途解码又把像素塞回来，hide_panel 的清空白做）。
                         if PANEL_VISIBLE.load(Ordering::Relaxed) {
                             mgr.thumb_cache_put(id, shot, icon);
                             // 悬停预览的懒解回传：预览正挂着这条就补上大图并重绘预览窗。
@@ -1554,9 +1546,9 @@ pub(crate) fn run() {
                     CapMsg::Icon(id, icon) => {
                         // 图标落盘命中的快路径回传：只插图标表，720px 不解（要预览时再按需）。
                         // ★ 必须走 `icon_cache_put`（带 LRU 上限）：直接 insert 会绕过
-                        //   icons_order 与 THUMB_ICON_CAP（2026-11-16 外审揪出）。
-                        // ★ 与 Thumb 臂同款 PANEL_VISIBLE 守卫（外审二轮补）：关板后的
-                        //   在途回传不回填缓存，守住“关板归零”的口径。
+                        // icons_order 与 THUMB_ICON_CAP（揪出）。
+                        // ★ 与 Thumb 臂同款 PANEL_VISIBLE 守卫（二轮补）：关板后的
+                        // 在途回传不回填缓存，守住“关板归零”的口径。
                         if PANEL_VISIBLE.load(Ordering::Relaxed) {
                             mgr.icon_cache_put(id, icon);
                         }
@@ -1574,9 +1566,9 @@ pub(crate) fn run() {
                                 c.h,
                                 Some(c.thumb.clone()),
                                 // ★ 全尺寸原件：`full` 字段本来是给超限大文本留的，语义完全一致
-                                //   （"正文放盘上、条目里留个预览"），所以直接复用，不去新开字段。
-                                //   顺带白拿三条既有清理路径（`evict`/`clear`/`delete_entry`
-                                //   都在删 `full`），也不必担心它们误删——那里存的恒是我们自己创建的相对路径。
+                                // （"正文放盘上、条目里留个预览"），所以直接复用，不去新开字段。
+                                // 顺带白拿三条既有清理路径（`evict`/`clear`/`delete_entry`
+                                // 都在删 `full`），也不必担心它们误删——那里存的恒是我们自己创建的相对路径。
                                 c.full,
                                 None,
                             );
@@ -1590,6 +1582,22 @@ pub(crate) fn run() {
                             }
                         }
                     }
+                    CapMsg::TextCaptured(t) => {
+                        // 与图片路径同一入口：push 自带哈希去重（已存在 → 上浮，新 → 入账
+                        // +落盘元数据+刷面板）。正文/全文路径/富文本路径由 worker 整备
+                        // （capture_text_bg），这里零 IO——消息泵只做入账。
+                        mgr.push(
+                            t.kind,
+                            t.body,
+                            Vec::new(),
+                            None,
+                            0,
+                            0,
+                            None,
+                            t.full,
+                            t.html_rel,
+                        );
+                    }
                     CapMsg::FileThumb(id, cap) => {
                         mgr.in_flight.remove(&id);
                         // 回填的是"给这条补一张预览"，不是新内容：只动 `thumb` 相关，
@@ -1600,8 +1608,8 @@ pub(crate) fn run() {
                             if let Some(e) = mgr.entries.iter_mut().find(|e| e.id == id) {
                                 e.thumb = Some(c.rel);
                                 // ★ 刻意不写 `w`/`h`：那两个字段在条目里的语义是"我们持有的
-                                //   这张图的尺寸"，而我们在家里没存原图，只有这张 720px 预览。
-                                //   填上去会让人误以为列表里躺着的就是这个分辨率。
+                                // 这张图的尺寸"，而我们在家里没存原图，只有这张 720px 预览。
+                                // 填上去会让人误以为列表里躺着的就是这个分辨率。
                                 decoded = Some(c.thumb);
                             }
                         }
@@ -1611,7 +1619,7 @@ pub(crate) fn run() {
                                 let icon = downscale_to_icon(&shot, ICON_W);
                                 mgr.thumb_cache_put(id, shot, icon);
                             }
-                            // 回填 thumb 相对路径属于文件变更：记脏防抖（§4.6）。
+                            // 回填 thumb 相对路径属于文件变更：记脏防抖。
                             mgr.note_rewrite();
                             got = true;
                         }
@@ -1625,9 +1633,9 @@ pub(crate) fn run() {
                 }
             }
             // ★ 面板收起时不要刷新：`Icon` 回传在隐藏态刻意不填缓存（关板归零），
-            //   若这里仍 `refresh_panel`，懒加载会立刻把同一条图标任务重新投出去，
-            //   形成“投递 → 回传 → 再投递”的空转（实测两线程吃满 1.5 个核）。
-            //   重新开板时 `show_panel` 会自己刷新一次，不丢内容。
+            // 若这里仍 `refresh_panel`，懒加载会立刻把同一条图标任务重新投出去，
+            // 形成“投递 → 回传 → 再投递”的空转（实测两线程吃满 1.5 个核）。
+            // 重新开板时 `show_panel` 会自己刷新一次，不丢内容。
             if got && PANEL_VISIBLE.load(Ordering::Relaxed) {
                 mgr.refresh_panel();
             }
@@ -1641,36 +1649,36 @@ pub(crate) const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
 /// 注册窗口类；返回"这个类现在**可用**吗"。
 ///
 /// ★★ 老代码是 `let _ = register_class(..)` —— 失败被彻底吞掉，紧接着的
-///   `CreateWindowExW` 必报 1407「找不到窗口类」，再被 `.expect` 打成 panic，
-///   后台线程死掉 → `CMD_HWND` 永不设置 → 主线程死等 → 进程变成没有托盘的僵尸
-///   （2026-10-12 实测）。所以这里**必须出声**，并把结论交回调用方决定降级。
+/// `CreateWindowExW` 必报 1407「找不到窗口类」，再被 `.expect` 打成 panic，
+/// 后台线程死掉 → `CMD_HWND` 永不设置 → 主线程死等 → 进程变成没有托盘的僵尸
+/// （实测）。所以这里**必须出声**，并把结论交回调用方决定降级。
 /// ★ 1410「类已存在」不算失败：类是幂等的，重注一次无副作用。
 pub(crate) unsafe fn register_class(
     name: &str,
     wndproc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
     hinst: HINSTANCE,
 ) -> bool {
-    // ★★★ 类名缓冲**必须**先绑到局部变量（2026-10-13 根因修复）。
+    // ★★★ 类名缓冲**必须**先绑到局部变量（根因修复）。
     //
-    //   `wide(name)` 返回的是一个临时 `Vec<u16>`。把它直接写进 struct literal 里的话，
-    //   它在 `let wc = ...;` 这条语句结束的**分号处**就被 drop 了，下一句
-    //   `RegisterClassExW(&wc)` 拿到的是一块**已释放**的堆地址。因为这里用的是
-    //   `.as_ptr()`（裸指针，不产生借用），借用检查器**看不见**它，编译静默通过。
+    // `wide(name)` 返回的是一个临时 `Vec<u16>`。把它直接写进 struct literal 里的话，
+    // 它在 `let wc = ...;` 这条语句结束的**分号处**就被 drop 了，下一句
+    // `RegisterClassExW(&wc)` 拿到的是一块**已释放**的堆地址。因为这里用的是
+    // `.as_ptr()`（裸指针，不产生借用），借用检查器**看不见**它，编译静默通过。
     //
-    //   后果链条（与 2026-10-12 23:11:51 的现场逐字对应）：类被注成一个乱码名字
-    //   （或注册失败）→ `CreateWindowExW("CurSeenClipPanel")` 报 1407「找不到窗口类」
-    //   → `.expect()` panic → clip-cmd 线程死 → `CMD_HWND` 永不置位 → 主线程
-    //   `ensure_started()` 死等 → 进程活着、托盘出不来、单实例互斥被占 ⇒ **僵尸**。
+    // 后果链条（与 23:11:51 的现场逐字对应）：类被注成一个乱码名字
+    // （或注册失败）→ `CreateWindowExW("CurSeenClipPanel")` 报 1407「找不到窗口类」
+    // → `.expect()` panic → clip-cmd 线程死 → `CMD_HWND` 永不置位 → 主线程
+    // `ensure_started()` 死等 → 进程活着、托盘出不来、单实例互斥被占 ⇒ **僵尸**。
     //
-    //   ★ 时好时坏也解释得通：堆刚 free 时字节通常还在，侥幸能用；被复用时才暴露。
+    // ★ 时好时坏也解释得通：堆刚 free 时字节通常还在，侥幸能用；被复用时才暴露。
     let name_w = wide(name);
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         // ★ 不用 `CS_HREDRAW | CS_VREDRAW`：这两个 class style 会在**任何**尺寸变化时
-        //   强制整客户区重画一次；本模块每次 `SetWindowPos` 后都自己 `refresh_panel`，
-        //   那份"自动重画"是白付的，收起/展开（高度变化）时它会先闪一下旧高度的残影。
-        // ★ 要 `CS_DBLCLKS`：双击粘贴模式靠 `WM_LBUTTONDBLCLK` 触发粘贴（2026-09-30）。
-        //   命令窗共用本类，多收一条 DBLCLK 无害（没人处理它）。
+        // 强制整客户区重画一次；本模块每次 `SetWindowPos` 后都自己 `refresh_panel`，
+        // 那份"自动重画"是白付的，收起/展开（高度变化）时它会先闪一下旧高度的残影。
+        // ★ 要 `CS_DBLCLKS`：双击粘贴模式靠 `WM_LBUTTONDBLCLK` 触发粘贴。
+        // 命令窗共用本类，多收一条 DBLCLK 无害（没人处理它）。
         style: WNDCLASS_STYLES(CS_DBLCLKS.0),
         lpfnWndProc: Some(wndproc),
         hInstance: hinst,
@@ -1678,7 +1686,7 @@ pub(crate) unsafe fn register_class(
         ..Default::default()
     };
     // ★ 注意返回值是 **ATOM（u16）不是 Result**：0 才是失败，失败原因要自己问
-    //   `GetLastError`（windows crate 这个绑定不做转换）。
+    // `GetLastError`（windows crate 这个绑定不做转换）。
     if RegisterClassExW(&wc) != 0 {
         return true;
     }

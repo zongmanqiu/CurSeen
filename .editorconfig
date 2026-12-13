@@ -1,0 +1,46 @@
+# ---------------------------------------------------------------------------
+# CurSeen .editorconfig
+#
+# 作用与 .gitattributes 分工不同，两者都要在：
+#   .gitattributes 管**进出 git 的方向**（commit 时归一、checkout 时钉死）；
+#   .editorconfig 管**编辑器/IDE 落盘那一刻**，让工具别先写出 CRLF 再让 git 去救。
+#
+# ★ 为什么需要它：`.gitattributes` 已经把 `*.rs` 钉成 LF，但只要写入方（编辑器、
+#   脚本、AI 工具）在 Windows 上以文本模式写文件，磁盘上照样会出现 CRLF。git 在
+#   `status`/`diff` 时会把它归一化掉，于是**看起来没改**，而 `include_str!` 读到的是
+#   真实字节 —— 只有那几条做源码文本匹配的测试会莫名变红。判据由
+#   `tests/docs_consistency.rs::test_text_files_are_lf_on_disk` 守（读磁盘字节，
+#   不信 git 的归一化）。
+# ---------------------------------------------------------------------------
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+indent_style = space
+indent_size = 4
+
+# cmd.exe 要求 .bat/.cmd 必须 CRLF（LF 会让块语句与续行解析错乱，报错还指不到
+# 真问题）。与 .gitattributes 的同名条目保持一致，不要单独改一边。
+[*.{bat,cmd}]
+end_of_line = crlf
+
+# 含中文的脚本必须带 BOM：Windows PowerShell 5.1 读无 BOM 的 UTF-8 会按 ANSI 解码，
+# 中文全成乱码，现象却是"语法错误"。门禁按同一条校验（tests/file_policy.rs）。
+[*.ps1]
+charset = utf-8-bom
+
+# Markdown 行尾的两个空格是"硬换行"，去掉会改变渲染结果。
+[*.md]
+trim_trailing_whitespace = false
+
+# 补丁归档是上游原样文本，别让编辑器顺手格式化。
+[*.patch]
+insert_final_newline = false
+trim_trailing_whitespace = false
+
+# 随包数据与素材：**形状由导出工具决定**，编辑器不要擅自补末尾换行——虚拟键盘有
+# 「原样再导出一遍 = 官方文件逐字节相等」的判据，多一个换行就红。
+[{assets/**,docs/schemes/**}]
+insert_final_newline = false

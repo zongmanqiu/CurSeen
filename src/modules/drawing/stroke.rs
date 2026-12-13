@@ -154,7 +154,7 @@ impl LiveStroke {
     /// 间隔抽稀：保留首尾 + 奇数索引的点。
     ///
     /// ★ 首尾必须显式保留：只留奇数下标会把 `points[0]`（落笔点）丢掉，长度为奇数时
-    ///   连最后一个点（抬笔点）也丢 —— 超长笔迹的起笔端会被"啃掉"一段。
+    /// 连最后一个点（抬笔点）也丢 —— 超长笔迹的起笔端会被"啃掉"一段。
     fn thin(&mut self) {
         let mut kept = Vec::with_capacity(self.points.len().div_ceil(2));
         let last = self.points.len().saturating_sub(1);

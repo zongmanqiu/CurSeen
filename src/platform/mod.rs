@@ -33,6 +33,7 @@ pub mod text_raster;
 pub mod tool_proxy;
 pub mod topmost;
 pub mod unzip;
+pub mod wgc_capture;
 pub mod win_util;
 pub mod window_probe;
 pub mod working_set;

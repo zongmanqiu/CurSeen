@@ -13,8 +13,8 @@ pub const GITEE_API: &str = "https://gitee.com/api/v5/repos/qiuzongman/curseen/r
 pub const RELEASE_BASE: &str = "https://gitee.com/qiuzongman/curseen/releases/download";
 /// Gitee 对空 UA 会拒绝，带一个明确的 UA（与 Python 同款）。
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) CurSeen/2.0";
-/// 响应体上限：1.0.0 更新包实测 27MB（2026-10-08），给到 64MB 足够且仍有界。
-/// ★ 下载**没有全局超时**（2026-10-08 拍板取消，判据见 `downloader` 头注与测试），别与这里的 10s 混用。
+/// 响应体上限：1.0.0 更新包实测 27MB，给到 64MB 足够且仍有界。
+/// ★ 下载**没有全局超时**（拍板取消，判据见 `downloader` 头注与测试），别与这里的 10s 混用。
 pub(crate) const MAX_BODY: u64 = 64 * 1024 * 1024;
 /// 单次请求超时。
 const TIMEOUT_SECS: u64 = 10;
@@ -106,8 +106,8 @@ fn fallback_url(tag: &str, v: Version) -> Option<String> {
 /// 更新包只允许来自两个官方仓库（Gitee / GitHub）。
 ///
 /// 理由：`browser_download_url` 来自 Release API / `update.json`，仓库若被控可被回填
-/// 任意地址；`ureq` 默认跟随重定向、且支持 `file:` 协议，裸放开就是 SSRF 面。这里在
-/// **下载前**卡一道前缀白名单。`update.json` 的来源由 `manifest` 模块另行校验。
+/// 任意地址。这里在**下载前**卡一道前缀白名单；HTTP 客户端同时禁止自动重定向，
+/// 避免首 URL 合法、跳转目标脱离白名单。`update.json` 来源由 `manifest` 另行校验。
 pub(crate) fn is_safe_update_url(url: &str) -> bool {
     super::manifest::is_safe_download_url(url)
 }
@@ -163,7 +163,7 @@ pub(crate) fn get_text(url: &str) -> Result<String, String> {
 /// 构造本身委托给 [`crate::platform::http::agent`]——TLS provider 只能在那一处配，
 /// 见该函数的文档（自配一个 Agent 会让 HTTPS 在运行期 panic）。
 pub(crate) fn agent() -> ureq::Agent {
-    crate::platform::http::agent(std::time::Duration::from_secs(TIMEOUT_SECS))
+    crate::platform::http::update_agent(Some(std::time::Duration::from_secs(TIMEOUT_SECS)))
 }
 
 #[cfg(test)]

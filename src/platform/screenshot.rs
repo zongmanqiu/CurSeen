@@ -4,9 +4,9 @@
 //!
 //! 两者要的东西不一样：
 //! - **截图**是一次性的、低频的、要的是"简单可靠"——`BitBlt` 一次抓完，三十行，不需要
-//!   D3D 设备、不需要处理 `DXGI_ERROR_ACCESS_LOST` 重建，多显示器与负坐标原点也天然支持。
+//! D3D 设备、不需要处理 `DXGI_ERROR_ACCESS_LOST` 重建，多显示器与负坐标原点也天然支持。
 //! - **录屏**是每秒几十次的持续负载，DXGI Desktop Duplication 能"只在屏幕变化时给帧"
-//!   且帧可以直接作为 D3D 纹理喂给硬件编码器，无需每帧 `Map`/`Unmap` 拷回内存。
+//! 且帧可以直接作为 D3D 纹理喂给硬件编码器，无需每帧 `Map`/`Unmap` 拷回内存。
 //!
 //! 所以两条路各用各的，不强求统一后端——统一只会让截图路径背上一整套 D3D 生命周期。
 //!
@@ -69,11 +69,11 @@ const SRCCOPY_CAPTUREBLT: ROP_CODE = ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0);
 /// 抓一块虚拟桌面区域（**物理像素**坐标，原点可以是负的）。
 ///
 /// `CAPTUREBLT` 是必需的：屏幕上任何靠 `UpdateLayeredWindow` 提交的内容（**包括
-/// CurSeen 自己的全屏覆盖层**，以及其它用分层窗的软件），不带它都抓不全——2026-09-20
+/// CurSeen 自己的全屏覆盖层**，以及其它用分层窗的软件），不带它都抓不全——
 /// 的实测细节见下面"别再试'干净抓屏'那套"。因此凡是"要把屏幕上真有的东西都录/截下来"
 /// 的场景，一律走这一个函数。
 ///
-/// # ⚠ 别再试"干净抓屏"那套（2026-09-20 实测，别重复研究一遍）
+/// # ⚠ 别再试"干净抓屏"那套（实测，别重复研究一遍）
 ///
 /// 本项目一度有一条 `grab_clean`（纯 `SRCCOPY`、不带 `CAPTUREBLT`），给画中画放大用，
 /// 主张"分层窗口默认不被 `BitBlt` 捕获，于是自身覆盖层天然被排除"。**这个前提是错的**：
@@ -92,8 +92,8 @@ pub fn grab(rect: ScreenRect) -> Result<Shot> {
 /// 抓一张**藏掉某个窗口之后**的桌面，抓完立刻把它放回来。
 ///
 /// ★ 为什么要用它：透明幕布（屏幕标注不再冻结屏幕）出图时，背景只能现抓一张桌面 ——
-///   而我们的覆盖层此刻正铺满整屏，直接抓会**把工具栏一起拍进产物**。藏 → 抓 → 显是
-///   一次同步操作（几十毫秒），且发生在"会话马上结束"的那一瞬。
+/// 而我们的覆盖层此刻正铺满整屏，直接抓会**把工具栏一起拍进产物**。藏 → 抓 → 显是
+/// 一次同步操作（几十毫秒），且发生在"会话马上结束"的那一瞬。
 ///
 /// 找不到那个窗口就按普通抓屏处理（不藏不显）；抓屏失败照旧返回 `Err`。
 /// 用 `SW_SHOWNOACTIVATE` 放回来：出图不该顺手抢一次前台焦点。
@@ -123,7 +123,7 @@ pub fn grab_hiding(title: &str, rect: ScreenRect) -> Result<Shot> {
 }
 
 /// 抓屏主体：`rop` 是历史上区分分层窗口的开关——★ 实测两种 rop 都照样抓到分层窗
-/// （见本文件上方的实测注与《踩坑记录-5》§二十七），自我排除靠 WDA，不靠 rop。
+/// 自我排除靠 WDA，不靠 rop。
 fn grab_with(rect: ScreenRect, rop: ROP_CODE) -> Result<Shot> {
     let w = rect.w.max(1);
     let h = rect.h.max(1);
@@ -256,14 +256,14 @@ pub fn encode_png(shot: &Shot) -> Result<Vec<u8>> {
 /// `clipboard_history` 原样搬来）。
 ///
 /// ★ 脚本读图**不**走这里：`ext:load_image` / `ext:set_image(路径)` 走
-///   [`crate::platform::image_decode`]——WIC、**原尺寸**、任意 WIC 认得的格式。
-///   别把脚本接回这条：它只认 PNG，而 `clipboard_history` 那条 WIC 缩略图路会把图缩到
-///   720 宽（见 `decode_image_with_target` 的 `Some(THUMB_MAX_W)`）。
+/// [`crate::platform::image_decode`]——WIC、**原尺寸**、任意 WIC 认得的格式。
+/// 别把脚本接回这条：它只认 PNG，而 `clipboard_history` 那条 WIC 缩略图路会把图缩到
+/// 720 宽（见 `decode_image_with_target` 的 `Some(THUMB_MAX_W)`）。
 /// 颜色类型分支（RGBA / RGB / 灰度 / 调色板）逐一显式处理：调色板图不展开就会拿到
 /// **索引值**而不是颜色（那条坑在剪贴板缩略图那儿的注释里记着）。
 ///
 /// ★ 拿到的 `Shot` 转位图时**必须**用 [`crate::core::backdrop::shot_to_bitmap_alpha`]：
-///   文件解出来的 α 是内容，而 `shot_to_bitmap` 那一档按抓屏语义把 α 一律刷成 255。
+/// 文件解出来的 α 是内容，而 `shot_to_bitmap` 那一档按抓屏语义把 α 一律刷成 255。
 pub fn load_png(path: &std::path::Path) -> Option<Shot> {
     decode_png_bytes(&std::fs::read(path).ok()?)
 }
@@ -277,15 +277,15 @@ pub fn decode_png_bytes(bytes: &[u8]) -> Option<Shot> {
     use std::io::Cursor;
     let mut dec = png::Decoder::new(Cursor::new(bytes));
     // ★ 统一归一化到 8 位：`IDENTITY` 会把 16 位 PNG 按每像素 8 字节原样给出，
-    //   下面的 `chunks_exact(4)` 会把它当 8 位逐字节搬运（颜色静默错乱、只填 1/4 缓冲）；
-    //   调色板/低位深灰度也需要 EXPAND 展开成真实颜色。`normalize_to_color8` =
-    //   EXPAND | STRIP_16（见 png 0.18 文档），与函数头"调色板/灰度/16 位逐一处理"的
-    //   承诺对齐。
+    // 下面的 `chunks_exact(4)` 会把它当 8 位逐字节搬运（颜色静默错乱、只填 1/4 缓冲）；
+    // 调色板/低位深灰度也需要 EXPAND 展开成真实颜色。`normalize_to_color8` =
+    // EXPAND | STRIP_16（见 png 0.18 文档），与函数头"调色板/灰度/16 位逐一处理"的
+    // 承诺对齐。
     dec.set_transformations(png::Transformations::normalize_to_color8());
     let mut r = dec.read_info().ok()?;
     // ★ 先看 IHDR 再分配：这里也吃剪贴板来的字节（别的进程塞的），
-    //   一个头部声明 6 万×6 万的小文件就够把 `output_buffer_size()` 撑成天文数字。
-    //   上界与 DIB 那条路取同一个 16384。
+    // 一个头部声明 6 万×6 万的小文件就够把 `output_buffer_size()` 撑成天文数字。
+    // 上界与 DIB 那条路取同一个 16384。
     if r.info().width == 0
         || r.info().height == 0
         || r.info().width > 16384
@@ -534,7 +534,7 @@ pub(crate) unsafe fn set_preferred_drop_effect_copy() {
 
 /// 把一帧放到剪贴板：**CF_DIB（像素）+ CF_HDROP（文件引用）双格式**。
 ///
-/// # 为什么图片要带上文件（2026-11-10 用户口径）
+/// # 为什么图片要带上文件（用户口径）
 /// 在别的软件里复制的图片，板上常常只有像素、没有"文件"——粘进只认文件的目标
 /// （网页上传框、部分办公软件）就是"图片无法上传"。图片条目的原件既然按内容哈希
 /// 落盘在剪贴板文件夹（`temp/clipboard/images/<hash>.png`），写回时把这份文件一并
@@ -556,8 +556,8 @@ pub fn to_clipboard_with_files(shot: &Shot, files: &[String]) -> Result<()> {
         alloc_hdrop(files).ok()
     };
     unsafe {
-        // ★ 进程级门禁：与 [`put_dib`] 同一条纪律（2026-10-13，`EmptyClipboard` 会把
-        //   `clip-thumb` 正在读的那块内存抽走）。
+        // ★ 进程级门禁：与 [`put_dib`] 同一条纪律（`EmptyClipboard` 会把
+        // `clip-thumb` 正在读的那块内存抽走）。
         let r = crate::platform::clipboard::with_clipboard(|| {
             let _ = EmptyClipboard();
             let mut any = false;
@@ -610,10 +610,10 @@ pub fn to_clipboard_with_files(shot: &Shot, files: &[String]) -> Result<()> {
 /// （`Shot` 本来就是这个通道序）。两条路都只过一趟整帧。
 ///
 /// ★★ 不变量先钉死，再碰 `unsafe`。`Shot` / `RgbaBitmap` 都是**公开且外部可构造**
-///    的结构（PNG 解码、缩略图缩放、剪贴板回读都会造一个），一旦像素缓冲比 `w*h*4`
-///    短，下面那段逐行拷贝就会读越界——在 `unsafe` 里越界就是 0xC0000005，且发布版
-///    无符号、现场只留一句"程序没了"（2026-09-29 剪贴板"复制置顶"一按即崩）。
-///    宁可这一笔不写。
+/// 的结构（PNG 解码、缩略图缩放、剪贴板回读都会造一个），一旦像素缓冲比 `w*h*4`
+/// 短，下面那段逐行拷贝就会读越界——在 `unsafe` 里越界就是 0xC0000005，且发布版
+/// 无符号、现场只留一句"程序没了"（剪贴板"复制置顶"一按即崩）。
+/// 宁可这一笔不写。
 ///
 /// 返回的句柄只有两条出路：交给剪贴板（`SetClipboardData` 成功即被接管，不许再
 /// `GlobalFree`），或由调用方 `GlobalFree`。失败路径上内存由本函数自收，调用方拿到的
@@ -665,12 +665,12 @@ pub(crate) fn alloc_dib(w: i32, h: i32, src: &[u8], swap_rb: bool) -> Result<HGL
 fn put_dib(w: i32, h: i32, src: &[u8], swap_rb: bool) -> Result<()> {
     let hg = alloc_dib(w, h, src, swap_rb)?;
     unsafe {
-        // ★★★ 必须走进程级门禁（2026-10-13 根因修复）：`EmptyClipboard()` 会释放
-        //   剪贴板上现有的数据块，而 `clip-thumb` 线程同一时刻可能正拿着那块的指针
-        //   逐行 memcpy —— Windows 对**同进程内**的并发 `OpenClipboard` 不提供互斥
-        //   （探针实测两个线程能同时打开），不加锁就是 use-after-free。
-        //   返回值 `Some(None)` = 成功；`Some(Some(msg))` = 失败且内存已回收；
-        //   `None` = 剪贴板开不了（内存还归我们，交给下面回收）。
+        // ★★★ 必须走进程级门禁（根因修复）：`EmptyClipboard()` 会释放
+        // 剪贴板上现有的数据块，而 `clip-thumb` 线程同一时刻可能正拿着那块的指针
+        // 逐行 memcpy —— Windows 对**同进程内**的并发 `OpenClipboard` 不提供互斥
+        // （探针实测两个线程能同时打开），不加锁就是 use-after-free。
+        // 返回值 `Some(None)` = 成功；`Some(Some(msg))` = 失败且内存已回收；
+        // `None` = 剪贴板开不了（内存还归我们，交给下面回收）。
         let r = crate::platform::clipboard::with_clipboard(|| {
             let _ = EmptyClipboard();
             // `SetClipboardData` 成功后剪贴板接管内存，不能再 GlobalFree。
@@ -944,13 +944,13 @@ mod tests {
     /// 跑法：`PERF_ROUNDS=200 cargo test --release --lib perf_probe_screenshot_paths -- --ignored --nocapture --test-threads=1`
     ///
     /// ★ 对照臂也是**生产函数**（借用版 `shot_to_bitmap` / 默认档 `encode_png`），不另写
-    ///   一份等价实现——探针只该量产品，不该量它的复刻。`shot.clone()` 只为让同一帧喂给
-    ///   多个分支，落在计时区间之外。`PERF_REVERSE=1` 把成对的臂倒过来跑，
-    ///   用来排除"后跑的那一臂吃到热缓存"。
+    /// 一份等价实现——探针只该量产品，不该量它的复刻。`shot.clone()` 只为让同一帧喂给
+    /// 多个分支，落在计时区间之外。`PERF_REVERSE=1` 把成对的臂倒过来跑，
+    /// 用来排除"后跑的那一臂吃到热缓存"。
     ///
     /// ★ 的剪贴板两臂只量**写入**（`to_clipboard` / `to_clipboard_rgba`），
-    ///   `bitmap_to_shot` 单独一臂——旧端点 = 两者相加。这条探针会真的改写剪贴板
-    ///   （每轮 2 次，共 2n 次），只在手动跑时执行。
+    /// `bitmap_to_shot` 单独一臂——旧端点 = 两者相加。这条探针会真的改写剪贴板
+    /// （每轮 2 次，共 2n 次），只在手动跑时执行。
     #[cfg(windows)]
     #[test]
     #[ignore]

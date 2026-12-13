@@ -31,12 +31,19 @@ pub struct TempUsage {
 
 /// 递归深度上限。
 ///
-/// 目录**符号链接**不会造成环路：`DirEntry::metadata()` 不跟随链接，链接会被当成
-/// 普通文件（记它自身的长度），自然不再往下走。但 Windows 的**目录联接（junction）**
-/// 在 `is_dir()` 眼里就是目录，一个指回上层的联接能让"把每个目录都走一遍"变成死循环
-/// ——统计线程会一直转，而且没有任何界面反馈。加一层上限是最便宜的保险：真踩到也只
-/// 是少数几层没算到，不会把线程挂在那里。
+/// 当前 Rust 的 `DirEntry::metadata()` 对符号链接与 Windows junction 都保留 reparse
+/// point 属性，`is_dir()`/`is_file()` 不会把它当普通目录或文件，因此内部链接不会把
+/// 遍历带出真实目录树；深度上限仍保留作额外保险。**根目录自身**是联接时需另行检查
+/// （见 `root_is_link`），因为入口的 `is_dir()` 会跟随它。
 const MAX_DEPTH: usize = 32;
+
+/// 根目录自身若是符号链接/目录联接，统计与删除都可能越出程序的 `temp/` 树。
+/// `symlink_metadata` 不跟随最终链接；普通目录返回 false。
+fn root_is_link(root: &Path) -> bool {
+    std::fs::symlink_metadata(root)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
 
 /// 递归统计 `root` 下所有文件的字节数与个数。
 ///
@@ -44,7 +51,7 @@ const MAX_DEPTH: usize = 32;
 /// 的展示信息，不该因为一个读不到的文件就整块失败。根目录不存在时返回
 /// `TempUsage { exists: false, .. }`。
 pub fn scan(root: &Path) -> TempUsage {
-    if !root.is_dir() {
+    if !root.is_dir() || root_is_link(root) {
         return TempUsage::default();
     }
     let mut usage = Usage::default();
@@ -59,8 +66,8 @@ pub fn scan(root: &Path) -> TempUsage {
         };
         for entry in entries.flatten() {
             // ★ 用 `DirEntry::metadata()` 而不是 `fs::metadata(entry.path())`：前者在
-            //   Windows 上直接复用 `read_dir` 已经拿回来的 `WIN32_FIND_DATA`，不额外
-            //   落盘；后者会给**每一个**条目再发一次 stat。
+            // Windows 上直接复用 `read_dir` 已经拿回来的 `WIN32_FIND_DATA`，不额外
+            // 落盘；后者会给**每一个**条目再发一次 stat。
             let Ok(md) = entry.metadata() else {
                 continue;
             };
@@ -94,17 +101,17 @@ pub struct CleanupReport {
     pub dirs: u64,
 }
 
-/// 自动清理（2026-09-28 用户口径）：删除 `root` 下**修改时间早于 `days` 天前**的
+/// 自动清理（用户口径）：删除 `root` 下**修改时间早于 `days` 天前**的
 /// 文件，随后自底向上把因此变空的子目录也删掉（**根目录永不删**）。
 ///
 /// - **每次程序启动执行一次**（`Runtime::new` 拉后台线程），面板开着不动它。
 /// - 尽力而为：单个文件/目录删不动（被占用、权限）就跳过并计数归零，不因一个
-///   录屏文件正被回放而整块失败。
+/// 录屏文件正被回放而整块失败。
 /// - 判据用**修改时间**（`mtime`）：录屏/截图产物写完即不再改，mtime 就是"何时产生"。
 pub fn cleanup_older_than(root: &Path, days: u32) -> std::io::Result<CleanupReport> {
     let mut report = CleanupReport::default();
-    if days == 0 || !root.is_dir() {
-        return Ok(report); // 0 = 永不
+    if days == 0 || !root.is_dir() || root_is_link(root) {
+        return Ok(report); // 0 = 永不；根是联接时拒绝越出 temp 树删除
     }
     let cutoff = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -287,6 +294,25 @@ mod tests {
             .expect("改 mtime 失败");
     }
 
+    #[test]
+    fn root_link_guard_detects_reparse_point_without_following_it() {
+        let root = scratch("root_link_guard");
+        assert!(!root_is_link(&root), "普通目录不能被误判为链接");
+        // 不实际创建 junction（需要额外权限/命令）；文件符号链接同样走 reparse
+        // attribute，至少验证函数对链接本身的判断，且不跟随到目标。
+        let target = root.join("target.txt");
+        write(&target, 1);
+        let link = root.join("link.txt");
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&target, &link).is_ok();
+        #[cfg(not(windows))]
+        let made = std::os::unix::fs::symlink(&target, &link).is_ok();
+        if made {
+            assert!(root_is_link(&link));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// ★ 主用例：旧文件删、新文件留、变空的子目录一并删、根目录永远在。
     #[test]
     fn cleanup_removes_old_files_and_empty_dirs_only() {
@@ -307,7 +333,7 @@ mod tests {
 
     /// ★ （用户口径 #5）：「文件夹很旧、里面有这两天的新文件」不许按文件夹清：
     /// 判据只看**每个文件**的 mtime——旧文件删、新文件留、仍非空的文件夹必留。
-    /// 这一条钉住的是"清理永远不是按文件夹为单位"的语义（用户 2026-11-16 重申）。
+    /// 这一条钉住的是"清理永远不是按文件夹为单位"的语义（用户重申）。
     #[test]
     fn cleanup_keeps_old_folder_that_still_has_a_fresh_file() {
         let root = scratch("cleanup_mixed_folder");

@@ -6,6 +6,8 @@
 //! （windui 局部呈现）。本探针走**生产同一套代码**（真实 `Runtime` 的
 //! `detect_spotlight_partial` 会自动把指令表换成增量版），对比两条路径的
 //! 清屏 / 推进 / 光栅 / 换序四段耗时。
+//! 口径限制：两组都调用同一个 `rt.render()`，其中的聚光灯指令检测与替换相同；
+//! 本探针只比较探针自身的清屏范围和 R/B 换序范围，**不是完整呈现路径 A/B**。
 //!
 //! 跑法：`cargo run --release --example spotlight_partial_probe`
 
@@ -166,7 +168,7 @@ fn measure(partial_mode: bool, w: u32, h: u32) -> Timing {
 }
 
 fn main() {
-    println!("聚光灯：整窗路径 vs 增量路径（{FRAMES} 帧均值，release，生产同一套 detect 代码）");
+    println!("聚光灯：清屏/换序的整窗 vs 局部对比（{FRAMES} 帧均值，release；两组共用 rt.render() 的指令替换，不是完整呈现路径 A/B）");
     println!();
 
     let _ = measure(false, 1920, 1080);

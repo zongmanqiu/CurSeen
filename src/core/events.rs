@@ -83,7 +83,7 @@ pub enum KeyCode {
 }
 
 impl KeyCode {
-    /// 规范显示名（弹窗用）：如 "Ctrl" / "Shift" / "A" / "F5" / "Num?" / "Up"
+    /// 规范显示名（弹窗/脚本用）：如 "Ctrl" / "Shift" / "A" / "F5" / "Num5" / "Up"
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Char(c) => match c {
@@ -151,7 +151,19 @@ impl KeyCode {
             Self::NumAdd => "Num+",
             Self::NumDot => "Num.",
             Self::NumEnter => "NumEnter",
-            Self::Num(_n) => "Num?",
+            Self::Num(n) => match n {
+                0 => "Num0",
+                1 => "Num1",
+                2 => "Num2",
+                3 => "Num3",
+                4 => "Num4",
+                5 => "Num5",
+                6 => "Num6",
+                7 => "Num7",
+                8 => "Num8",
+                9 => "Num9",
+                _ => "Num?",
+            },
             Self::VolumeUp => "Vol+",
             Self::VolumeDown => "Vol-",
             Self::VolumeMute => "Mute",
@@ -248,7 +260,7 @@ const fn build_char_table() -> [&'static str; 128] {
     }
     // 字母 A-Z：Shift+字母的 KeyDown 会产生大写字符（vk.rs 的 Shift 修正），此前
     // 表里没填——display_name 返回空串，击键回显在 Shift+字母时显示空标签，
-    // 击键音效的分类脚本也拿不到键名（2026-09-21）。小写表已就位，直接镜像。
+    // 击键音效的分类脚本也拿不到键名。小写表已就位，直接镜像。
     let mut c = b'A';
     while c <= b'Z' {
         table[c as usize] = table[(c + 32) as usize];
@@ -267,6 +279,31 @@ const fn build_char_table() -> [&'static str; 128] {
     table[b',' as usize] = ",";
     table[b'.' as usize] = ".";
     table[b'/' as usize] = "/";
+    // 上档符号（补全）：这 21 颗此前全落在 "" 初始值上——击键回显对
+    // `Shift+符号` 完全无反应（key_display 第三份映射同时把它们整条丢弃）、击键
+    // 音效脚本拿到空键名（只补了 A-Z 镜像，符号漏网的同类残留）。
+    // 95 个可打印 ASCII 到此全覆盖，回归锁见文件尾 tests::every_printable_ascii_has_a_display_name。
+    table[b'!' as usize] = "!";
+    table[b'"' as usize] = "\"";
+    table[b'#' as usize] = "#";
+    table[b'$' as usize] = "$";
+    table[b'%' as usize] = "%";
+    table[b'&' as usize] = "&";
+    table[b'(' as usize] = "(";
+    table[b')' as usize] = ")";
+    table[b'*' as usize] = "*";
+    table[b'+' as usize] = "+";
+    table[b':' as usize] = ":";
+    table[b'<' as usize] = "<";
+    table[b'>' as usize] = ">";
+    table[b'?' as usize] = "?";
+    table[b'@' as usize] = "@";
+    table[b'^' as usize] = "^";
+    table[b'_' as usize] = "_";
+    table[b'{' as usize] = "{";
+    table[b'|' as usize] = "|";
+    table[b'}' as usize] = "}";
+    table[b'~' as usize] = "~";
     table
 }
 
@@ -446,7 +483,7 @@ pub enum UiMsg {
     /// 为什么必须绕这一圈：windui 的窗**只能在 UI 线程开**，而脚本每次触发都在自己的
     /// 工作线程上跑（`scripting::ext_runner`）。旧做法是工作线程直接弹原生框、靠框自带的
     /// 嵌套消息泵阻塞（`platform::win_util::text_result_box`）——那套控件的滚动条和按钮
-    /// 与主窗口完全不同（用户 2026-10-27 指出）。换成宿主窗后，跨线程只能送**纯数据 +
+    /// 与主窗口完全不同（用户指出）。换成宿主窗后，跨线程只能送**纯数据 +
     /// 回复通道**，于是这个窗必然是模态同步的：工作线程 `recv` 等用户点按钮。
     ScriptDialog(std::sync::Arc<ScriptDialogSpec>),
     /// 脚本要把**它当初来自的那张贴图**换成另一张图（`ext:set_image`），见 [`ScriptImageSpec`]。
@@ -463,7 +500,7 @@ pub enum UiMsg {
     /// 而那正好是"按了热键屏幕一点反应都没有"的病。
     ///
     /// ★ 只用 `String`、没有回复通道：**它是反馈，不是业务结果**。送不到（总线没装 /
-    ///   应用正在退出）不算失败，也不该让脚本因此改变行为。
+    /// 应用正在退出）不算失败，也不该让脚本因此改变行为。
     Notice(String),
     /// 在线脚本库的用户动作（刷新清单 / 安装 / 卸载）。
     StoreAction(StoreAction),
@@ -474,8 +511,8 @@ pub enum UiMsg {
 /// 一次脚本回写：把 `hwnd` 那张贴图的像素换成 `bitmap`。
 ///
 /// ★ 语义与右键「旋转 / 镜像」**同一条缝**（`runtime::layer::pin::transform_pin`）：
-///   只换**视图**，不动 `OpenPin.content` 与贴图环里那份**出厂原图**（「恢复原图」与
-///   「上一个/下一个」的源），也不写盘。想回原样：贴图右键「恢复原图」。
+/// 只换**视图**，不动 `OpenPin.content` 与贴图环里那份**出厂原图**（「恢复原图」与
+/// 「上一个/下一个」的源），也不写盘。想回原样：贴图右键「恢复原图」。
 pub struct ScriptImageSpec {
     /// 目标贴图窗的句柄（= 脚本上下文里的 `ctx.hwnd`）。`0` = 不是从贴图触发的 ⇒ 直接失败。
     pub hwnd: isize,
@@ -529,15 +566,15 @@ impl std::fmt::Debug for ScriptImageSpec {
 /// 一个脚本要宿主弹的模态窗（`ext:result` = 只读正文，`ext:input` = 可编辑）。
 ///
 /// ★ **形状是刻意的**：只有"标题 + 正文/初值 + 一次性回复"，没有控件树、没有回调。
-///   跨线程送不了 Lua 函数（`Runtime` 非 `Send`，窗只能在 UI 线程开），所以窗内的事件
-///   全部在 Rust 侧闭合，值确定后一次性回给工作线程。这样既不需要"signal + 回调进 Lua"
-///   那座桥，也没有"脚本已退出但窗还开着"的生命周期问题。常驻 / 自定义界面不属于这里，
-///   那类需求走外部程序。
+/// 跨线程送不了 Lua 函数（`Runtime` 非 `Send`，窗只能在 UI 线程开），所以窗内的事件
+/// 全部在 Rust 侧闭合，值确定后一次性回给工作线程。这样既不需要"signal + 回调进 Lua"
+/// 那座桥，也没有"脚本已退出但窗还开着"的生命周期问题。常驻 / 自定义界面不属于这里，
+/// 那类需求走外部程序。
 pub struct ScriptDialogSpec {
     /// 显示在窗内标题带上的文字（脚本给的，如「图片体检」）。
     ///
     /// ★ **不是**窗口标题：`TopmostKeeper::guard_aux` 是按标题找窗的，动态标题守不住。
-    ///   窗口标题恒为 `ui::script_dialog` 里的两个静态常量之一。
+    /// 窗口标题恒为 `ui::script_dialog` 里的两个静态常量之一。
     pub title: String,
     /// 只读结果窗的正文。宿主按行切第一处分隔符自动排成两列（切不开的整行显示）。
     pub body: String,
@@ -747,4 +784,27 @@ pub enum StoreEvent {
     Uninstalled { id: String, files: u64 },
     /// 卸载失败。
     UninstallFailed { id: String, error: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 95 个可打印 ASCII 每个都必须有显示名（21 个上档符号曾没有
+    /// 名字——击键回显 Shift+符号直接丢键、音效脚本拿到空键名）。
+    #[test]
+    fn numpad_digits_have_distinct_script_names() {
+        for n in 0..=9 {
+            assert_eq!(KeyCode::Num(n).display_name(), format!("Num{n}"));
+        }
+    }
+
+    #[test]
+    fn every_printable_ascii_has_a_display_name() {
+        for b in 0x20u8..0x7f {
+            let c = b as char;
+            let name = KeyCode::Char(c).display_name();
+            assert!(!name.is_empty(), "0x{b:02x}（{c:?}）没有显示名");
+        }
+    }
 }

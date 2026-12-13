@@ -9,15 +9,15 @@ pub fn register_effect_api(lua: &Lua) -> mlua::Result<()> {
     // hex_to_rgb("#RRGGBB" / "#RRGGBBAA") -> (r, g, b, a)。
     //
     // ★★ 8 位的字节顺序是 **R,G,B,A**（与 `Argb::parse_hex`、windui
-    //   `Color::to_hex_string`、`config.json` 同一口径）。2026-09-25 前这里按
-    //   `#AARRGGBB` 拆，于是脚本里 `default = "#FF000040"`（红 + 25% 透明）被读成
-    //   不透明深蓝、`"#00FFCCBF"` 被读成全透明——画出来颜色完全不对。
+    // `Color::to_hex_string`、`config.json` 同一口径）。 前这里按
+    // `#AARRGGBB` 拆，于是脚本里 `default = "#FF000040"`（红 + 25% 透明）被读成
+    // 不透明深蓝、`"#00FFCCBF"` 被读成全透明——画出来颜色完全不对。
     //
-    // ★ 第四个返回值（2026-09-25 加）：颜色参数可以声明 `alpha = true` 让取色器带上
-    //   透明度条，此时落盘是 8 位 `#RRGGBBAA`，脚本靠这个 a 拿到"颜色自带的透明度"。
-    //   6 位串一律返回 255——这类脚本的透明度由独立的「不透明度」参数管，两套并存
-    //   会互相打架（见 `ParamDef::alpha`）。
-    //   老脚本写 `local r, g, b = hex_to_rgb(c)` 完全不受影响（多返回值自动截断）。
+    // ★ 第四个返回值（加）：颜色参数可以声明 `alpha = true` 让取色器带上
+    // 透明度条，此时落盘是 8 位 `#RRGGBBAA`，脚本靠这个 a 拿到"颜色自带的透明度"。
+    // 6 位串一律返回 255——这类脚本的透明度由独立的「不透明度」参数管，两套并存
+    // 会互相打架（见 `ParamDef::alpha`）。
+    // 老脚本写 `local r, g, b = hex_to_rgb(c)` 完全不受影响（多返回值自动截断）。
     globals.set(
         "hex_to_rgb",
         lua.create_function(|_, hex: String| -> mlua::Result<(u8, u8, u8, u8)> {
@@ -58,8 +58,8 @@ pub fn register_effect_api(lua: &Lua) -> mlua::Result<()> {
     // 指针位置（由 Rust 端每帧更新）。
     //
     // ★ `cursor_x/y` 是**正名**，`mouse_x/y` 是它的**别名**（老脚本零改动）。
-    //   此前点击效果宿主把 `mouse_x/y` 恒传 0，误用它的脚本会静默画到屏幕左上角；
-    //   统一后四类宿主都填真实指针（点击效果里 = 按下点）。见 `engine::update_env`。
+    // 此前点击效果宿主把 `mouse_x/y` 恒传 0，误用它的脚本会静默画到屏幕左上角；
+    // 统一后四类宿主都填真实指针（点击效果里 = 按下点）。见 `engine::update_env`。
     globals.set("cursor_x", 0f32)?;
     globals.set("cursor_y", 0f32)?;
     globals.set("mouse_x", 0f32)?;
@@ -73,12 +73,12 @@ pub fn register_effect_api(lua: &Lua) -> mlua::Result<()> {
     // 当前宿主标识：`trail` / `hover` / `clickfx` / `panel`（由 Rust 端每帧更新）。
     globals.set("host", "")?;
 
-    // rng(min, max) -> float  随机浮点数
+    // rng(min, max) -> float 随机浮点数
     //
     // ★ 空区间必须自己兜住：`rand::gen_range` 遇 `min >= max` 会 **panic**
     // （"cannot sample empty range"），而 panic 发生在渲染帧里等于整个进程闪退——
     // 蛛丝缠网的 `rng(1.0, math.max(1.0, 丝线粗细))` 在粗细取到 schema 下限 1 时正好
-    // 命中这条（2026-09-15 用户报告的"切换蛛丝缠网崩溃"）。脚本作者不该为一个随机数
+    // 命中这条（用户报告的"切换蛛丝缠网崩溃"）。脚本作者不该为一个随机数
     // 操心 rand 的 panic 语义，故在 API 这一层退化：区间为空时返回 `min`。
     //
     // NaN 同样要拦：`min..max` 含 NaN 时 rand 也会 panic，而脚本里的除法/上限计算
@@ -93,12 +93,16 @@ pub fn register_effect_api(lua: &Lua) -> mlua::Result<()> {
             if max.partial_cmp(&min) != Some(std::cmp::Ordering::Greater) {
                 return Ok(if min.is_nan() { 0.0 } else { min });
             }
+            // 合法的有限端点也可能让 `max - min` 溢出成 inf，rand 会在内部断言。
+            if !min.is_finite() || !max.is_finite() || !(max - min).is_finite() {
+                return Ok(min);
+            }
             let mut rng = rand::thread_rng();
             Ok(rng.gen_range(min..max))
         })?,
     )?;
 
-    // rng_int(min, max) -> int  随机整数（闭区间）
+    // rng_int(min, max) -> int 随机整数（闭区间）
     //
     // 同上：`min..=max` 在 `min > max` 时也会 panic，退化成返回 `min`。
     globals.set(
@@ -141,10 +145,10 @@ pub fn register_effect_api(lua: &Lua) -> mlua::Result<()> {
 
 /// 解析 `#RRGGBB` / `#RRGGBBAA` → (r, g, b, a)。
 ///
-/// ★ **只按字节解析**（2026-09-29）：此前的 `&h[0..2]` 系 str 切片在输入含多字节
-///   UTF-8 字符时会撞「byte index not on char boundary」panic——脚本作者完全可能
-///   写 `hex_to_rgb("红色")`（len=6 恰好命中 6 位分支），而 panic 发生在渲染帧里
-///   等于整个进程闪退。字节级解析对**任意**输入都不 panic，非法输入逐字节兜底。
+/// ★ **只按字节解析**：此前的 `&h[0..2]` 系 str 切片在输入含多字节
+/// UTF-8 字符时会撞「byte index not on char boundary」panic——脚本作者完全可能
+/// 写 `hex_to_rgb("红色")`（len=6 恰好命中 6 位分支），而 panic 发生在渲染帧里
+/// 等于整个进程闪退。字节级解析对**任意**输入都不 panic，非法输入逐字节兜底。
 fn parse_hex_rgba(hex: &str) -> (u8, u8, u8, u8) {
     fn nib(b: u8) -> Option<u8> {
         match b {

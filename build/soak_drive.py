@@ -5,7 +5,7 @@
 - ★ 执行环境会回收派生子进程 ⇒ 起 GUI、驱动、收尾**必须在同一个脚本里跑完**。
 - ★ 合成输入会持续重置系统空闲计时器，另外每 60s 调一次 SetThreadExecutionState
   双保险 —— 熄屏/锁屏会让桌面复制 ACCESS_LOST，2h 测试死在半路。
-- ★ 打字进记事本沙箱（强杀退出，不保存），绝不往用户的编辑器里打字。
+- ★ 打字进记事本沙箱；收尾只向本次启动的窗口发 WM_CLOSE，绝不按映像名强杀。
 - ★ 音效类功能不开（半夜吵人）；声音通路由 soak_link 探针内部的 WASAPI 管线覆盖。
 - ★ 探针跑完把产物改名移到 <ROOT>/长测产物/，用户早上直接看。
 
@@ -173,24 +173,26 @@ def enable_features() -> None:
 
 
 # ───────────────────────── 记事本沙箱 ─────────────────────────
-def start_notepad() -> int:
-    """起记事本并返回它的主窗口 hwnd。
+def start_notepad() -> tuple[int, int]:
+    """起记事本并返回 (主窗口 hwnd, 本次启动进程 pid)；无法确认归属时 hwnd=0。
 
     ★ 不能用 GetForegroundWindow 抓：CurSeen 面板会抢前台（实测抓到的是面板
     hwnd=0x1730856，打字全打进了被测程序）。按 pid 枚举窗口才可靠。
+    ★ Win11 的 notepad 可能经 app alias 中转（pid 对不上）。此时不再退回前台法：
+    前台窗口可能属于别的进程，后续输入和关闭都可能误伤。
     """
     proc = subprocess.Popen(["notepad.exe"])
     time.sleep(2.5)
     hwnd = _find_window_by_pid(proc.pid)
     if not hwnd:
-        # Win11 的 notepad 可能经 app alias 中转（pid 对不上），退回前台法
-        hwnd = u32.GetForegroundWindow()
-        print("!! 按 pid 没找到记事本窗口，退回前台法（务必核对截图）", flush=True)
+        print("!! 按 pid 没找到本次启动的记事本窗口；跳过记事本操作与自动关闭",
+              flush=True)
+        return 0, proc.pid
     SW_MAXIMIZE = 3
     u32.ShowWindow(hwnd, SW_MAXIMIZE)
     u32.SetForegroundWindow(hwnd)
     time.sleep(0.5)
-    return hwnd
+    return hwnd, proc.pid
 
 
 def _find_window_by_pid(pid: int) -> int:
@@ -207,6 +209,24 @@ def _find_window_by_pid(pid: int) -> int:
 
     u32.EnumWindows(cb, 0)
     return found[0] if found else 0
+
+
+def close_notepad(hwnd: int, pid: int) -> None:
+    """只关闭已核对 pid 的沙箱窗口；无法确认归属时跳过，不按映像名强杀。"""
+    if not hwnd or not u32.IsWindow(hwnd):
+        print(f"!! 跳过关闭记事本：hwnd=0x{hwnd:X} 无效，无法核对 pid={pid}",
+              flush=True)
+        return
+    owner = wintypes.DWORD()
+    u32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+    if owner.value != pid:
+        print(f"!! 跳过关闭记事本：hwnd=0x{hwnd:X} 属于 pid={owner.value}，"
+              f"不是本次启动的 pid={pid}", flush=True)
+        return
+    WM_CLOSE = 0x0010
+    if not u32.PostMessageW(hwnd, WM_CLOSE, 0, 0):
+        print(f"!! 向本次启动的记事本 hwnd=0x{hwnd:X} 发送 WM_CLOSE 失败",
+              flush=True)
 
 
 def notepad_rect(hwnd: int):
@@ -401,14 +421,13 @@ def main() -> int:
     print("curseen.exe 已启动，等 6s 初始化…", flush=True)
     time.sleep(6)
 
-    hwnd = start_notepad()
-    print(f"记事本沙箱 hwnd=0x{hwnd:X}", flush=True)
+    hwnd, notepad_pid = start_notepad()
+    print(f"记事本沙箱 hwnd=0x{hwnd:X} pid={notepad_pid}", flush=True)
 
     if dry:
         base = os.path.join(ROOT, "temp", f"soak_dry_{stamp}")
         activity_round(hwnd, 1, shots=[base + "_a_trail.png", base + "_b_ripple.png"])
-        subprocess.run(["taskkill", "/F", "/IM", "notepad.exe"],
-                       capture_output=True)
+        close_notepad(hwnd, notepad_pid)
         print("== 预演结束（curseen.exe 保持运行）==", flush=True)
         return 0
 
@@ -445,7 +464,7 @@ def main() -> int:
           flush=True)
 
     # ── 收尾：关沙箱与被测 exe，改名产物 ──
-    subprocess.run(["taskkill", "/F", "/IM", "notepad.exe"], capture_output=True)
+    close_notepad(hwnd, notepad_pid)
     subprocess.run(["taskkill", "/F", "/IM", "curseen.exe"], capture_output=True)
 
     os.makedirs(OUTDIR, exist_ok=True)

@@ -2,23 +2,23 @@
 //! 参数 schema 与绘制全由脚本定义；「图片」类型（stem=png）的位图/动画帧由控制器预加载，
 //! 脚本经 `ctx:image(...)` 贴出（见 `scripting::api_draw`）。
 //!
-//! ★ 2026-09-26 多开改造：启用列表（`config.trail.hover_active`）里**每个脚本一个实例**，
+//! ★ 多开改造：启用列表（`config.trail.hover_active`）里**每个脚本一个实例**，
 //! 全部跟随鼠标同时显示。悬浮标本体只持有宿主环境（开关/指针/时钟/屏幕），脚本状态
 //! （引擎/参数/媒体/续帧请求）全在 [`HoverDotInstance`] 里。
 //!
 //! ★ 实例 id 相对 `assets/lua`（内置脚本带 `HoverDot/` 前缀）——引擎根统一是 lua 根，
 //! id 前缀就是路径。`scripts/` 区的复合脚本（`role="composite"`）**不**走这里，见
-//! `modules::trail::companion`（2026-09-26 用户口径：特效脚本不收录进悬浮标下拉）。
+//! `modules::trail::companion`（用户口径：特效脚本不收录进悬浮标下拉）。
 //!
 //! 静态 PNG 走 `load_png`（原样宽高）；GIF 走 `core::gif` 逐帧解码，动画期间报
 //! `has_animation()` = true 以驱动持续重绘。脚本缺失/损坏时该实例退化（png 有内建 blit
 //! 兜底），绝不拖垮其它实例与进程。
 //!
-//! ★ 2026-09-27 四宿主统一：**驱动序列只有一份实现**（[`FxCore`](super::fx_core)）。
-//!   此前本宿主**只调 `draw`**——从不发 `on_move`、从不调 `step`。像流萤那样"靠
-//!   `on_move` 累积粒子、靠 `step` 推进动画"的脚本，在这里等于只给画笔不给事件，
-//!   永远画不出东西（用户报的「悬浮标里没效果」根因）。现在与拖尾 / 点击效果同一序列：
-//!   指针动了发 `on_move` → 每帧按 `FIXED_DT` 子步进 `step` → `draw`。
+//! ★ 四宿主统一：**驱动序列只有一份实现**（[`FxCore`](super::fx_core)）。
+//! 此前本宿主**只调 `draw`**——从不发 `on_move`、从不调 `step`。像流萤那样"靠
+//! `on_move` 累积粒子、靠 `step` 推进动画"的脚本，在这里等于只给画笔不给事件，
+//! 永远画不出东西（用户报的「悬浮标里没效果」根因）。现在与拖尾 / 点击效果同一序列：
+//! 指针动了发 `on_move` → 每帧按 `FIXED_DT` 子步进 `step` → `draw`。
 //! ★ `elapsed` 单位**秒**（此前是毫秒，与另外三类宿主差 1000 倍）。
 
 use std::collections::HashMap;
@@ -48,7 +48,7 @@ pub struct HoverDotInstance {
     /// 统一实例核心（`None` = 脚本加载失败，退化成内建 blit 兜底）。
     core: Option<FxCore>,
     /// ★ 宿主留一份参数副本：脚本核心为 `None` 时（加载失败），内建 blit 兜底仍要读
-    ///   `scale`/`opacity`。参数不能只存在核心里——否则"图还在、缩放却丢了"。
+    /// `scale`/`opacity`。参数不能只存在核心里——否则"图还在、缩放却丢了"。
     params: HashMap<String, Json>,
     /// 「图片」类型的静态位图（PNG；GIF 时为 None，动画走 `anim`）。
     pub image: Option<Rc<RgbaBitmap>>,
@@ -96,7 +96,7 @@ impl HoverDotInstance {
     /// 其余类型该实例静默无图 + 启动日志），**不 panic、不拖垮其它实例**。
     ///
     /// ★ 生产走 [`Self::load`] 的出厂根；测试用它指向临时目录（与 `Companion::load_in`
-    ///   同一套路）。根统一是 lua 根——id 自带目录前缀，归属由目录决定。
+    /// 同一套路）。根统一是 lua 根——id 自带目录前缀，归属由目录决定。
     pub fn load_in(root: &Path, id: &str) -> Self {
         let core = match FxCore::load(root, id, HOST) {
             Ok(c) => Some(c),
@@ -161,7 +161,7 @@ impl HoverDotInstance {
     /// 注入该实例的参数表（缺键由脚本内 `or 默认值` 兜底）。
     ///
     /// ★ 顺带作废上一帧的续帧请求：换参数（面板拖动）时旧脚本状态已经不适用，
-    ///   留着会把帧门钉成空转。
+    /// 留着会把帧门钉成空转。
     pub fn set_params(&mut self, params: HashMap<String, Json>) {
         if let Some(c) = self.core.as_mut() {
             c.set_params(params.clone());
@@ -197,8 +197,8 @@ impl HoverDotInstance {
     /// 生成该实例的绘制指令。返回本帧是否真的画了东西。
     ///
     /// ★ 驱动序列与拖尾 / 点击效果**逐字同源**（`FxCore`）：指针动了发 `on_move` →
-    ///   按 `FIXED_DT` 子步进 `step` → `draw`。此前这里只调 `draw`，事件驱动型脚本
-    ///  （流萤那类）在悬浮标下永远画不出东西。
+    /// 按 `FIXED_DT` 子步进 `step` → `draw`。此前这里只调 `draw`，事件驱动型脚本
+    /// （流萤那类）在悬浮标下永远画不出东西。
     ///
     /// 宿主环境（指针 / 时钟 / 墙钟 / 屏幕）由 [`HoverDot::draw`] 统一取好传入。
     fn draw(
@@ -221,10 +221,10 @@ impl HoverDotInstance {
         core.set_screen(screen.0, screen.1);
         core.set_wall_ms(wall_ms);
         // ★ 图片对所有实例可用（不只 `png`）：脚本 `ctx:image(...)` 读这张图。
-        //   没配图时是 None，`ctx:image` 不产出指令——脚本自己决定兜底形态。
+        // 没配图时是 None，`ctx:image` 不产出指令——脚本自己决定兜底形态。
         api_draw::set_hover_image(self.image.clone());
         // ★ 只在这一帧真的移动过才发 on_move：与拖尾"按采样点转发"同口径，
-        //   否则静止时每帧补发会把"累积池"型脚本按帧率灌满。
+        // 否则静止时每帧补发会把"累积池"型脚本按帧率灌满。
         if moved {
             core.move_to(pos.x, pos.y, None);
         }
@@ -267,8 +267,8 @@ impl HoverDotInstance {
                 .and_then(|v| v.as_f64())
                 .unwrap_or(default) as f32
         };
-        // ★ 「缩放」而不是「尺寸」（2026-09-22 改）：按图片**原始宽高**整体乘 scale，
-        //   宽高比因此不被破坏，鼠标落在图片正中。早先按正方形边长铺，非方图必然变形。
+        // ★ 「缩放」而不是「尺寸」（改）：按图片**原始宽高**整体乘 scale，
+        // 宽高比因此不被破坏，鼠标落在图片正中。早先按正方形边长铺，非方图必然变形。
         let scale = num("scale", 1.0).clamp(0.01, 1.0);
         let opacity = num("opacity", 1.0).clamp(0.0, 1.0);
 
@@ -376,8 +376,8 @@ impl HoverDot {
     /// 指针按下：刷新宿主位置并把 `on_press(button, x, y)` 转发给每个实例。
     ///
     /// ★ 四类宿主同契约（`FxCore` 文档表里早就写着悬浮标要转发按下），实现里此前漏了：
-    ///   「双层光标」的按下收缩回弹因此在悬浮标下**永远不触发**（参数拖着毫无反应）。
-    ///   未启用时直接返回——关着卡片的悬浮标不该收到任何事件。
+    /// 「双层光标」的按下收缩回弹因此在悬浮标下**永远不触发**（参数拖着毫无反应）。
+    /// 未启用时直接返回——关着卡片的悬浮标不该收到任何事件。
     pub fn press(&mut self, button: &'static str, x: f32, y: f32) {
         if !self.enabled {
             return;
@@ -394,8 +394,11 @@ impl HoverDot {
     }
 
     /// 是否任一实例有 GIF 动画进行中。
+    ///
+    /// 总开关关闭时实例和媒体会保留，以便重新开启后恢复；但它们不再绘制，
+    /// 不能继续把“动画中”报给帧门，否则关闭后仍会持续整屏重绘。
     pub fn has_animation(&self) -> bool {
-        self.instances.iter().any(|i| i.has_animation())
+        self.enabled && self.instances.iter().any(|i| i.has_animation())
     }
 
     /// 屏幕尺寸（脚本环境变量）。
@@ -417,8 +420,8 @@ impl HoverDot {
     /// 脚本请求的续帧间隔（毫秒）：各实例 `draw` 返回值解释结果的**合并**。
     ///
     /// ★ 取 **min** 而不是 max：这个值是"多久之后要下一帧"，要同时满足所有实例，
-    ///   必须按**最早**的那个截止时刻唤醒。取 max 会让"每帧都要画"的实例被"500ms
-    ///   之后"的实例拖成 2fps（多悬浮标同时启用时肉眼可见的卡顿）。
+    /// 必须按**最早**的那个截止时刻唤醒。取 max 会让"每帧都要画"的实例被"500ms
+    /// 之后"的实例拖成 2fps（多悬浮标同时启用时肉眼可见的卡顿）。
     ///
     /// ★ 未启用时一律 None：脚本停画之后残留的请求会把帧门钉成空转。
     pub fn next_frame_ms(&self) -> Option<u32> {
@@ -431,7 +434,7 @@ impl HoverDot {
     /// 生成绘制指令。返回本帧是否真的画了东西（脏区/续帧判据用）。
     ///
     /// ★ 帧间 dt 由**时间差**算（秒），指针是否移动由**坐标差**算：两者一起决定
-    ///   这一帧喂给脚本的 `step` 时长与 `on_move` 有无。
+    /// 这一帧喂给脚本的 `step` 时长与 `on_move` 有无。
     pub fn draw(&mut self, list: &mut DrawList) -> bool {
         if !self.enabled {
             return false;
@@ -692,7 +695,7 @@ end
         assert!(l0.cmds().is_empty(), "age 还没推进时脚本按设计不画");
 
         // ② 指针动了一下 + 时钟推进 → 必须画出来（悬浮标与拖尾同序列）。
-        //    池里此时 2 点：① 的出生点 + ② 的这一次移动。
+        // 池里此时 2 点：① 的出生点 + ② 的这一次移动。
         h.pos = Point::new(50.0, 60.0);
         h.set_time(1.0 / 60.0);
         let mut l1 = DrawList::new();
@@ -826,7 +829,7 @@ end
     /// 「晃动定位」全链路：不藏指针 / 不画中心圆点 / 静止够久 + 左右晃才弹环 / 3 秒淡出。
     ///
     /// ★ 判据取**真实脚本**（`assets/lua/HoverDot/locate.lua`），宿主只喂墙钟与指针位置——
-    ///   这样脚本的触发条件改坏了，这里是唯一会红的地方。
+    /// 这样脚本的触发条件改坏了，这里是唯一会红的地方。
     #[test]
     fn locate_ring_needs_idle_then_swing_and_fades_out() {
         let dir = hoverdot_dir();
@@ -887,7 +890,7 @@ end
         assert_eq!(n7, Some(32), "弹环后必须请求续帧，否则淡出会定格在屏上");
 
         // ②′ 环必须**跟着指针走**（需求 2）：环亮着时把指针挪走，环心要落在**新**位置，
-        //     而不是钉在触发那一刻的坐标上（旧画法会让环"掉在后面"）。
+        // 而不是钉在触发那一刻的坐标上（旧画法会让环"掉在后面"）。
         h.pos = Point::new(900.0, 640.0);
         let mut lmove = DrawList::new();
         h.draw(&mut lmove);
@@ -915,9 +918,9 @@ end
     /// 「屏幕标尺」刻度必须**等距**，且「细分刻度」开关必须真的改变刻度数量。
     ///
     /// ★ 旧版把刻度算成「网格间距的一半 / 五分之一」：网格 100 时小刻度落在 20px、
-    ///   中刻度落在 50px，20 不整除 50 → 一格里出现 20/20/10/10/20/20 的忽宽忽窄，
-    ///   用户看到的就是"刻度不均匀、细分刻度时灵时不灵"。这里把"均匀"钉成判据：
-    ///   **所有刻度的并集必须等距**（开细分 = 每 10px 一根；关细分 = 每 50px 一根）。
+    /// 中刻度落在 50px，20 不整除 50 → 一格里出现 20/20/10/10/20/20 的忽宽忽窄，
+    /// 用户看到的就是"刻度不均匀、细分刻度时灵时不灵"。这里把"均匀"钉成判据：
+    /// **所有刻度的并集必须等距**（开细分 = 每 10px 一根；关细分 = 每 50px 一根）。
     #[test]
     fn ruler_ticks_are_uniform_and_fine_switch_matters() {
         /// 取横向刻度（竖短线，长度 ≤30px 排除贯穿屏幕的主线）的 (x, 长度)。
@@ -998,7 +1001,7 @@ end
         );
     }
 
-    /// ★★ 回归锁（2026-11-09 用户报「悬浮标 · 弹簧挂件：鼠标不动，球就停止，很诡异」）。
+    /// ★★ 回归锁（用户报「悬浮标 · 弹簧挂件：鼠标不动，球就停止，很诡异」）。
     ///
     /// 病根不是物理：悬浮标的帧是**按需**的，指针一停就不出帧，而"弹簧把珠子拉回平衡位"
     /// 是时间驱动的 —— 没有帧等于把摆到一半的链子钉在半空。修法是脚本自己 `return` 续帧

@@ -1,6 +1,6 @@
 //! 侧边栏导航组件。
 //!
-//! 七个分类：**鼠标 · 键盘 · 屏幕 · 工具 · 脚本 · 设置 · 关于**（2026-09-25 重排）。
+//! 七个分类：**鼠标 · 键盘 · 屏幕 · 工具 · 脚本 · 设置 · 关于**（重排）。
 //!
 //! # 分类判据（用户口径）
 //!
@@ -8,9 +8,9 @@
 //!
 //! · 拖尾 / 悬浮标 / 点击效果 / 点击声音 → 操作的是鼠标（指针位置、鼠标键）→ 鼠标页；
 //! · 击键回显 / 击键音效 / 虚拟键盘 → 操作的是键盘 → 键盘页（虚拟键盘显示在屏上，
-//!   但它是键盘，归键盘）；
+//! 但它是键盘，归键盘）；
 //! · 屏幕标注（画它）/ 放大镜（放大它）/ 截图与贴图 / GIF录制 / 视频录制（抓它）
-//!   → 操作的都是屏幕画面 → 屏幕页。
+//! → 操作的都是屏幕画面 → 屏幕页。
 //!
 //! 上一版把「截图」留在屏幕页而把「GIF / 录屏」单独开一个「录制」页，是人为割裂：
 //! 三者共用框选与采集管线（`recorder::Session`），差别只在产物是一帧、多帧还是视频。
@@ -55,9 +55,9 @@ pub const NAV_ABOUT: usize = 6;
 
 /// 侧边栏宽度（逻辑像素）。
 ///
-/// ★ 2026-09-25 从 180 收窄到 110，再收到 66：标签刻意全是 2 字中文（见下），
+/// ★ 从 180 收窄到 110，再收到 66：标签刻意全是 2 字中文（见下），
 /// 2 字 × `tokens::FONT_MD`（14） = 28px + 左右内边距 13×2 + 选中指示条 3 = **下限 57**。
-/// 66 是 2026-09-28 字号统一（导航从 16 降到 14）之后仍然沿用的值——下限降到 57 也不
+/// 66 是字号统一（导航从 16 降到 14）之后仍然沿用的值——下限降到 57 也不
 /// 收窄：这个宽度会牵动内容区宽度与全项目控件列的 x，收益（省 9px）不值得冒这个险。
 pub const NAV_WIDTH: i32 = 66;
 
@@ -72,18 +72,27 @@ pub const NAV_IDS: [&str; 7] = [
 ];
 
 /// 创建侧边栏导航。
-pub fn build_nav(current: Signal<usize>) -> Element {
+///
+/// ★ `visited` = **已访问过的页**（内容区按页惰性建树用）：点一页就把它的下标记进去，
+/// 那一页的控件树此刻才建出来。没访问过的页**一棵节点都不建**（省下面板内存），
+/// 访问过的页留在树上（滚动位置、搜索词、展开态都还在，来回切页不丢状态）。
+pub fn build_nav(current: Signal<usize>, visited: Signal<Vec<usize>>) -> Element {
     let mut col = Element::col().width(NAV_WIDTH).bg(to_color(tokens::NAV_BG));
 
     for (idx, label) in LABELS.iter().enumerate() {
-        col = col.child(nav_item(current, idx, label));
+        col = col.child(nav_item(current, visited, idx, label));
     }
 
     col
 }
 
 /// 单个导航项：选中指示条 + 名称。
-fn nav_item(current: Signal<usize>, idx: usize, label: &'static str) -> Element {
+fn nav_item(
+    current: Signal<usize>,
+    visited: Signal<Vec<usize>>,
+    idx: usize,
+    label: &'static str,
+) -> Element {
     let selected = current.map(move |c| *c == idx);
 
     Element::row()
@@ -104,7 +113,15 @@ fn nav_item(current: Signal<usize>, idx: usize, label: &'static str) -> Element 
         .cross(Align::Center)
         .height(40)
         .clickable()
-        .on_click(move |_ctx| current.set(idx))
+        .on_click(move |_ctx| {
+            current.set(idx);
+            // ★ 记一次"访问过"：内容区据此把那页的控件树建出来（已建的不重复建）。
+            let mut seen = visited.get();
+            if !seen.contains(&idx) {
+                seen.push(idx);
+                visited.set(seen);
+            }
+        })
 }
 
 /// 获取当前页面名称

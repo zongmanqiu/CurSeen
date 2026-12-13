@@ -1,4 +1,6 @@
-// 本文件由 从 clipboard_history.rs 纯移动拆出（零行为改动）。
+//! 剪贴板历史的对外 API：启动/配置同步、面板显隐与几何、置顶项、待办状态。
+//!
+//! `modules::clipboard` 与脚本只经这里发命令，不直接碰管理器内部。
 
 use std::collections::hash_map::DefaultHasher;
 use std::ffi::c_void;
@@ -10,7 +12,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use windows::core::{Interface, HSTRING, PCWSTR};
-use windows::Win32::Foundation::*;
 
 // 兄弟子模块同属本模块命名空间，glob 互引（未用不告警）。
 use super::panel::*;
@@ -20,10 +21,10 @@ use super::*;
 ///
 /// ★ 用户担心"以后有 123454 条，装得下吗"。计数区宽度是固定的（搜索框固定后剩下的
 /// 那一条），所以数字本身也必须有长度上界：
-///   * `< 1 万` 原样显示（日常就是这个量级，精确值更有用）；
-///   * `<= 99.9 万` 用「万」取整（123454 → `"12万"`）；
-///   * 再大一律收成 `"99万+"`（`usize::MAX` 那 20 位数字不可能显示，也不能让它撑破
-///     顶栏）。
+/// * `< 1 万` 原样显示（日常就是这个量级，精确值更有用）；
+/// * `<= 99.9 万` 用「万」取整（123454 → `"12万"`）；
+/// * 再大一律收成 `"99万+"`（`usize::MAX` 那 20 位数字不可能显示，也不能让它撑破
+/// 顶栏）。
 pub(crate) fn compact_num(n: usize) -> String {
     if n < 10_000 {
         format!("{n}")
@@ -53,8 +54,8 @@ pub(crate) fn count_text(total: usize, shown: usize) -> String {
 /// 走，不去争 1024 / 1000 那笔换算账。
 ///
 /// ★ 字数是有硬约束的：这条 borrow 的是顶栏那条**计数**空位（宽 94px，见
-///   [`count_fits_its_slot_even_when_the_number_gets_long`]），汉字比数字贵得多，所以
-///   只写"已占 N GB"而不是"图片原件已占用 N GB"——后者实测 102px，会直接画到三颗按钮上。
+/// [`count_fits_its_slot_even_when_the_number_gets_long`]），汉字比数字贵得多，所以
+/// 只写"已占 N GB"而不是"图片原件已占用 N GB"——后者实测 102px，会直接画到三颗按钮上。
 pub(crate) fn warn_bytes_text(b: u64) -> String {
     const GB: u64 = 1024 * 1024 * 1024;
     if b >= GB {
@@ -70,6 +71,8 @@ pub(crate) enum TopNotice {
     Storage(u64),
     /// 粘贴的文件条目其外部原文件已全部不在原处——这次粘贴**没有**执行。
     SrcMissing,
+    /// 全文读取或剪贴板写回失败，已中止粘贴，避免把旧内容发进目标窗口。
+    PasteFailed,
 }
 
 /// 源文件失效的告知文案。★ 硬约束同 [`warn_bytes_text`]：借用的计数槽位宽度有限，
@@ -81,6 +84,7 @@ pub(crate) fn notice_text(n: &TopNotice) -> String {
     match n {
         TopNotice::Storage(b) => warn_bytes_text(*b),
         TopNotice::SrcMissing => SRC_MISSING_NOTICE.to_string(),
+        TopNotice::PasteFailed => "粘贴失败：未写入剪贴板".to_string(),
     }
 }
 
@@ -105,7 +109,7 @@ pub(crate) const fn edit_format_rect(w: i32, line_h: i32) -> RECT {
 
 /// 顶栏的**可拖动矩形**（`WM_NCHITTEST` 的单一来源）：顶栏除交互控件外**整条都能
 /// 按住拖窗**——含放大镜、左侧空白、右侧那条计数、以及顶栏上下那圈 `GAP`
-/// （用户口径 2026-09-27：只有搜索框与三颗按钮属于交互控件，其余都该能拖）。
+/// （用户口径：只有搜索框与三颗按钮属于交互控件，其余都该能拖）。
 ///
 /// 右边界取 [`count_rect`] 的 right（三颗按钮左沿），上边界取 0（顶栏上方那条 `GAP`）
 /// ——"整条顶栏 + 外圈"都属于标题栏，比旧版（只有放大镜那 28px）才好拖得多。
@@ -121,9 +125,9 @@ pub(crate) const fn title_drag_rect() -> RECT {
 /// 屏幕（客户区）坐标是否落在"可按住拖窗"的顶栏区域（纯函数，可单测）。
 ///
 /// ★ 唯一的例外是 **搜索框**：它是**原生 EDIT 子窗**，抢了 `HTCAPTION` 就等于把点击
-///   从 EDIT 手里偷走——点进去不聚焦、也选不中文字（旧版只放大镜子那块区域，正因
-///   为如此才没出这个 bug）。三颗按钮由 [`top_btn_at`] 在 `WM_LBUTTONDOWN` 里处理，
-///   走默认的 `HTCLIENT` 即可。
+/// 从 EDIT 手里偷走——点进去不聚焦、也选不中文字（旧版只放大镜子那块区域，正因
+/// 为如此才没出这个 bug）。三颗按钮由 [`top_btn_at`] 在 `WM_LBUTTONDOWN` 里处理，
+/// 走默认的 `HTCLIENT` 即可。
 pub(crate) const fn title_drag_at(x: i32, y: i32) -> bool {
     let r = title_drag_rect();
     if y < r.top || y >= r.bottom || x < r.left || x >= r.right {
@@ -141,14 +145,16 @@ pub(crate) const fn title_drag_at(x: i32, y: i32) -> bool {
 ///
 /// 几何单一来源：绘制、悬停、点击三处都走它，免得"画在 A 处、点在 B 处"。
 pub(crate) const fn top_btn_at(x: i32, y: i32) -> Option<i32> {
-    if y < TOP_Y || y > TOP_B {
+    if y < TOP_Y || y >= TOP_B {
         return None;
     }
+    // 按钮是半开区间 [right-(i+1)*w, right-i*w)。左缘那 1px 不能用 d/w，
+    // 否则 x 恰好落在边界时会被算进右边相邻的按钮。
     let d = PANEL_W - GAP - x;
-    if d < 0 || d > BTN_W * 3 {
+    if d <= 0 || d > BTN_W * 3 {
         return None;
     }
-    Some(d / BTN_W)
+    Some((d - 1) / BTN_W)
 }
 
 /// 滚动条轨道矩形（纯函数）。
@@ -163,9 +169,7 @@ pub(crate) const fn scroll_track() -> RECT {
 
 // 虚拟键原始值（稳定，避免依赖枚举变体名称）。
 pub(crate) const VK_SHIFT_R: u32 = 0x10;
-pub(crate) const VK_CONTROL_R: u32 = 0x11;
 pub(crate) const VK_MENU_R: u32 = 0x12;
-pub(crate) const VK_V_R: u32 = 0x56;
 pub(crate) const VK_UP_R: u32 = 0x26;
 pub(crate) const VK_DOWN_R: u32 = 0x28;
 pub(crate) const VK_RETURN_R: u32 = 0x0D;
@@ -176,7 +180,7 @@ pub(crate) const MAX_TEXT_BYTES: usize = 100 * 1024;
 
 /// 超限大文本的**预览**保留字节数（按字符边界安全截断）。
 ///
-/// 用户口径（2026-09-29）：单条大文本不该整个塞进内存——全文落盘到
+/// 用户口径：单条大文本不该整个塞进内存——全文落盘到
 /// `texts/<内容哈希>.txt`，条目里只留这点预览供列表展示；粘贴/复制时从盘上读全文。
 pub(crate) const TEXT_PREVIEW_BYTES: usize = 400;
 
@@ -205,7 +209,7 @@ pub(crate) const MAX_IMAGE_FILE_BYTES: u64 = FILE_THUMB_MAX_BYTES;
 
 /// 全尺寸原件目录（`images/`）的**告知线**：达到就对用户提示一次。
 ///
-/// 为什么不设硬上限（2026-10-02 用户口径）：剪贴板历史是"我不想丢的东西"，为了省空间
+/// 为什么不设硬上限（用户口径）：剪贴板历史是"我不想丢的东西"，为了省空间
 /// 偷偷停止保存原件，会让同一张图第一次粘贴有分辨率、过些天就没有——不可预测比占空间更糟。
 /// 所以这里只**告知**，不出手清理，删什么由用户自己点。
 pub(crate) const IMG_DIR_WARN_BYTES: u64 = 5 * 1024 * 1024 * 1024;
@@ -249,7 +253,7 @@ impl ImgBudget {
     /// 计入本次写入的 `n` 字节；返回 `true` = 该提示了（且保证**每个进程只提示一次**）。
     pub(crate) fn add(&mut self, n: u64, dir: &std::path::Path) -> bool {
         self.pending += n;
-        if self.pending.max(self.known) >= IMG_DIR_RECOUNT_BYTES || n == 0 {
+        if self.pending >= IMG_DIR_RECOUNT_BYTES || n == 0 {
             self.known = images_dir_bytes(dir);
             self.pending = 0;
         }
@@ -270,10 +274,10 @@ pub(crate) fn RGB(r: u8, g: u8, b: u8) -> COLORREF {
 
 // ── 跨线程命令派发 ─────────────────────────────────────────────────────
 /// 缩略图缓存的 LRU 上限（条）。面板可见行 ~15-20，三屏余量足够翻回浏览；
-/// 按 ~1.1MB/条算峰值 ~55MB 且有界（2026-11-16 用户实测拖滚动条涨内存的对策）。
+/// 按 ~1.1MB/条算峰值 ~55MB 且有界（用户实测拖滚动条涨内存的对策）。
 pub(crate) const THUMB_CACHE_CAP: usize = 48;
 /// 图标位图的 LRU 上限（条）。~2.3KB/条 × 512 = ~1.2MB，即使万条历史也不膨胀
-/// （2026-11-16 用户问 5000/10000 条的对策）；挤出的随时从盘上小图重解（亚毫秒）。
+/// （用户问 5000/10000 条的对策）；挤出的随时从盘上小图重解（亚毫秒）。
 pub(crate) const THUMB_ICON_CAP: usize = 512;
 
 pub(crate) static CMD_HWND: OnceLock<AtomicUsize> = OnceLock::new();
@@ -282,8 +286,8 @@ pub(crate) static ORIG_EDIT: AtomicUsize = AtomicUsize::new(0);
 /// 后台线程是否已"了结启动"（**成功建好窗、或明确失败，都置位**）。
 ///
 /// ★★ 主线程只能等这个，绝不能死等 [`CMD_HWND`]：建窗失败时后者永远不会被设置，
-///    死等的结果就是——进程在任务管理器里活着，但没有托盘图标、点不开任何界面，
-///    用户只能强杀（2026-10-12 实测）。失败也必须让启动继续走完。
+/// 死等的结果就是——进程在任务管理器里活着，但没有托盘图标、点不开任何界面，
+/// 用户只能强杀（实测）。失败也必须让启动继续走完。
 pub(crate) static START_DONE: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn mark_start_done() {
@@ -293,7 +297,7 @@ pub(crate) fn mark_start_done() {
 /// 历史面板当前是否可见。
 ///
 /// ★ 空闲工作集回收的判据之一：面板开着说明用户正在翻历史，此时裁工作集会让下一次
-///   悬停预览/滚动去缺页。由面板线程在 show/hide 时维护，读端是 UI 线程的低频对账。
+/// 悬停预览/滚动去缺页。由面板线程在 show/hide 时维护，读端是 UI 线程的低频对账。
 pub(crate) static PANEL_VISIBLE: AtomicBool = AtomicBool::new(false);
 
 pub fn panel_visible() -> bool {
@@ -305,7 +309,7 @@ pub fn panel_visible() -> bool {
 pub struct ClipCfg {
     pub enabled: bool,
     pub max_entries: usize,
-    /// 粘贴方法：**true = 双击粘贴**（出厂默认，2026-09-30 起），false = 单击粘贴（旧行为）。
+    /// 粘贴方法：**true = 双击粘贴**（出厂默认，起），false = 单击粘贴（旧行为）。
     /// 面板窗口记忆（config.json 的 `clipboard.panel`；`None` = 无记忆 → 首开居中）。
     pub panel: Option<crate::core::config::ClipPanelGeom>,
 }
@@ -321,7 +325,7 @@ pub(crate) enum TabKind {
     Fav,
 }
 
-/// 页签顺序（2026-09-24 用户定案）：全部 → 文本 → 链接 → 图片 → 文件 → ★收藏。
+/// 页签顺序（用户定案）：全部 → 文本 → 链接 → 图片 → 文件 → ★收藏。
 /// 文本在前因为它就是"最常翻的东西"，链接紧跟（URL 本质也是文本），图片/文件这两个
 /// 重体量的排后面，收藏永远在最右当"快捷视图"。
 pub(crate) const TABS: [(&str, TabKind); 6] = [
@@ -354,8 +358,10 @@ pub(crate) struct ClipEntry {
     /// 原图尺寸（图片显示用）。
     pub(crate) w: i32,
     pub(crate) h: i32,
-    /// 超限大文本的全文落盘路径（app-relative）；只有超 `MAX_TEXT_BYTES` 的文本条目有。
-    /// `text` 字段此时只存**预览**（前 [`TEXT_PREVIEW_BYTES`] 字节，按字符边界截断）。
+    /// 大文本全文或图片原件的落盘路径（app-relative）。
+    ///
+    /// 文本超过 `MAX_TEXT_BYTES` 时，`text` 只存预览（前 [`TEXT_PREVIEW_BYTES`] 字节，
+    /// 按字符边界截断）；图片条目也复用该字段保存原始分辨率 PNG，不能只按文本理解。
     #[serde(default)]
     pub(crate) full: Option<String>,
     /// 富文本保真（CF_HTML）落盘路径（app-relative，`texts/<内容哈希>.html`）。
@@ -367,19 +373,19 @@ pub(crate) struct ClipEntry {
     pub(crate) ts: u64,
     pub(crate) hash: u64,
     /// ★ 运行态：`files[]` 引用的外部文件是否**全部**不在原处（懒校验得出，
-    ///   **不落盘**——U 盘插回来就翻假，持久化会把暂时状态钉死）。
+    /// **不落盘**——U 盘插回来就翻假，持久化会把暂时状态钉死）。
     #[serde(skip)]
     pub(crate) missing: bool,
 }
 
 // ── 贴图素材（runtime 的「贴图」快捷键从这里取内容）─────────────────────
 //
-// ★ 为什么贴图改读这里（2026-11-11 用户报）：贴图原本只认自己那份**本次运行**的
-//   贴图环——环靠 250ms 轮询碰运气攒内容，重启即空，于是连续按贴图键只会在那一两条
-//   之间来回（用户原话："经过一个轮次以后就会重复贴图已经存在屏幕里的图"）。
-//   而剪贴板历史早就把图文按复制顺序存好了（还有盘上原件），顺序就是用户在面板里
-//   看到的顺序。所以贴图直接读它：图片解原件、文本栅格化、**文件条目跳过**
-//   （用户口径："文件可以不用"）。
+// ★ 为什么贴图改读这里（用户报）：贴图原本只认自己那份**本次运行**的
+// 贴图环——环靠 250ms 轮询碰运气攒内容，重启即空，于是连续按贴图键只会在那一两条
+// 之间来回（用户原话："经过一个轮次以后就会重复贴图已经存在屏幕里的图"）。
+// 而剪贴板历史早就把图文按复制顺序存好了（还有盘上原件），顺序就是用户在面板里
+// 看到的顺序。所以贴图直接读它：图片解原件、文本栅格化、**文件条目跳过**
+// （用户口径："文件可以不用"）。
 //
 // 为什么是一份镜像而不是让 runtime 直接读 `entries`：`entries` 归剪贴板线程独占，
 // 跨线程要么等消息（会卡 UI 线程），要么共享锁（面板线程每帧都在碰）。镜像是一份
@@ -444,7 +450,7 @@ pub fn pin_items() -> Vec<PinItem> {
 pub fn ensure_started() {
     START_ONCE.call_once(|| {
         // ★ 线程必须命名：崩溃报告按 `std::thread::current().name()` 标注出错线程
-        //   （见 `platform::crash::current_thread_label`），无名线程在报告里对不上号。
+        // （见 `platform::crash::current_thread_label`），无名线程在报告里对不上号。
         let spawned = std::thread::Builder::new()
             .name("clip-cmd".into())
             .spawn(run);
@@ -453,9 +459,9 @@ pub fn ensure_started() {
         }
     });
     // ★★ 等"有没有了结"，且**有上限**。以前是 `while CMD_HWND.get().is_none()` 死等：
-    //    后台线程一旦在建窗那步失败（老代码是 `.expect` → 线程 panic），CMD_HWND 永远
-    //    不会被设置，主线程就在这儿转一辈子 —— 托盘/覆盖层都没机会建出来，进程却活着
-    //    （2026-10-12 僵尸进程）。现在失败也只是让本模块本次不可用。
+    // 后台线程一旦在建窗那步失败（老代码是 `.expect` → 线程 panic），CMD_HWND 永远
+    // 不会被设置，主线程就在这儿转一辈子 —— 托盘/覆盖层都没机会建出来，进程却活着
+    // （僵尸进程）。现在失败也只是让本模块本次不可用。
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !START_DONE.load(Ordering::SeqCst) {
         if std::time::Instant::now() >= deadline {
@@ -468,9 +474,9 @@ pub fn ensure_started() {
 
 /// 推送配置（容量 / 启用）。每帧配置变化时才应调用。
 ///
-/// ★ 不隐式启动后台线程（2026-10-24）：剪贴板功能关着时，管理器线程、隐藏监听窗、
-///   系统剪贴板监听链一律不存在。需要它跑起来的调用方（启用边沿）先显式
-///   [`ensure_started`]，这里只负责投递。
+/// ★ 不隐式启动后台线程：剪贴板功能关着时，管理器线程、隐藏监听窗、
+/// 系统剪贴板监听链一律不存在。需要它跑起来的调用方（启用边沿）先显式
+/// [`ensure_started`]，这里只负责投递。
 pub fn set_config(cfg: ClipCfg) {
     let p = Box::into_raw(Box::new(cfg)) as isize;
     if let Some(a) = CMD_HWND.get() {
@@ -537,7 +543,7 @@ pub(crate) fn wide(s: &str) -> Vec<u16> {
 /// ★★★ windows-rs 的 `DrawTextW(hdc, lpchtext: &mut [u16], ..)` 拿 `lpchtext.len()` 当
 /// `cchText`，**不会**在 NUL 处停。把 [`wide`]（自带结尾 NUL）直接喂进去，那个 U+0000
 /// 就会被当成一个字符画出来——表现是"图标右侧紧贴一个长方形"（豆腐块）。顶栏四个按钮
-/// 和垃圾桶图标全中招（2026-09-24 用户报）。所有 `DrawTextW` 一律走这里。
+/// 和垃圾桶图标全中招（用户报）。所有 `DrawTextW` 一律走这里。
 pub(crate) fn text16(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
@@ -565,7 +571,7 @@ pub(crate) unsafe fn make_ui_font(px: i32) -> HFONT {
 /// 符号字体：**Segoe UI Symbol**（📌 ✕ 🔍 🗑 在里面都是单色轮廓字形，不会被回退成
 /// 彩色 emoji，颜色完全跟 `SetTextColor` 走——与便签 `platform::sticky` 同口径）。
 ///
-/// ★ 质量档用 **ANTIALIASED（灰阶抗锯齿）而不是 CLEARTYPE**（2026-09-28 用户二报
+/// ★ 质量档用 **ANTIALIASED（灰阶抗锯齿）而不是 CLEARTYPE**（用户二报
 /// "图标全是锯齿"）：ClearType 是**亚像素**渲染，靠红蓝边配平白底——那是给正文的；
 /// 套在 17px 的小图标上就是一圈彩色镶边 + 阶梯感。灰阶 AA 对图标才是正解。
 /// 实测（探针：同一 📌、同一 17px；脚本已随 `temp/` 一次性区清理）：
@@ -635,7 +641,7 @@ pub(crate) fn thumbnail_of(shot: &Shot, max_w: i32) -> Shot {
 
 /// 缩略图 → 列表**图标**位图（双边适配 ≤`max`，盒式均值）。
 ///
-/// # 为什么在解码入场时预缩（性能，2026-11-16 用户实测拖滚动条 CPU 15%）
+/// # 为什么在解码入场时预缩（性能，用户实测拖滚动条 CPU 15%）
 ///
 /// 面板每帧对每个可见行做 `StretchDIBits(≤720px → 24px)`，GDI 要读完整源图
 /// （~1.5MB/行/帧）——拖滚动条时全屏重绘 × ~20 行，这就是 CPU 大头。预缩成
@@ -727,22 +733,22 @@ pub(crate) fn is_image_ext(path: &str) -> bool {
 /// ★★★ WIC 的必经链路是 **`frame → scaler → converter → CopyPixels`**，三步都不能省：
 ///
 /// ① **`CopyPixels` 不做像素格式转换**——它只按你给的 stride 把源字节原样拷出来，
-///    "请求 BGRA" 不等于 "得到 BGRA"。2026-10-02 实测同一张图四种容器：JPEG/PNG/BMP
-///    的 alpha 是垃圾（25% 为 0，无法画），GIF 更彻底——它的原生格式是 `8bppIndexed`，
-///    拷出来的是**调色板索引**，中心像素 `[0,0,0,0]`（全透明），画上去一片空白。
-///    插上 [`IWICFormatConverter`] 显式转到 `GUID_WICPixelFormat32bppBGRA` 后，
-///    alpha 归位（全部 255）、颜色也对得上（背景白 `[255,255,255,255]`）。
-///    ★ 与录屏那条 MF 经验同型：「不显式声明 subtype/stride 就得不到 RGB32」——这里
-///      是「不显式过 converter 就得不到 BGRA」。请求的格式 ≠ 拿到的格式，两次都栽在这。
+/// "请求 BGRA" 不等于 "得到 BGRA"。 实测同一张图四种容器：JPEG/PNG/BMP
+/// 的 alpha 是垃圾（25% 为 0，无法画），GIF 更彻底——它的原生格式是 `8bppIndexed`，
+/// 拷出来的是**调色板索引**，中心像素 `[0,0,0,0]`（全透明），画上去一片空白。
+/// 插上 [`IWICFormatConverter`] 显式转到 `GUID_WICPixelFormat32bppBGRA` 后，
+/// alpha 归位（全部 255）、颜色也对得上（背景白 `[255,255,255,255]`）。
+/// ★ 与录屏那条 MF 经验同型：「不显式声明 subtype/stride 就得不到 RGB32」——这里
+/// 是「不显式过 converter 就得不到 BGRA」。请求的格式 ≠ 拿到的格式，两次都栽在这。
 ///
-/// ★★ 2026-10-02 追加实测，**别因此对 converter 掉以轻心**：这台机器上只拆掉
-///    converter 那一步，测试仍然通过——scaler 自身也会把调色板图转成 BGRA。但微软
-///    文档写的是 scaler 保持源像素格式，本机行为属于未文档化的实现细节；留着
-///    converter 是几乎不花钱的双重保险。（而**两个都拆**就一定炸：见那条测试的判据。）
+/// ★★ 追加实测，**别因此对 converter 掉以轻心**：这台机器上只拆掉
+/// converter 那一步，测试仍然通过——scaler 自身也会把调色板图转成 BGRA。但微软
+/// 文档写的是 scaler 保持源像素格式，本机行为属于未文档化的实现细节；留着
+/// converter 是几乎不花钱的双重保险。（而**两个都拆**就一定炸：见那条测试的判据。）
 ///
 /// ② **顺序必须是先 scaler 再 converter**。反过来的话会先把全尺寸解码出来再缩，
-///    4000×3000 实测峰值 **45.8MB**（decoder 会拉整幅缓冲）；先缩则全程只占
-///    720×540×4 = **1.48MB**，而且更快（同一张 big.jpg：全解 21ms → 先缩 9ms）。
+/// 4000×3000 实测峰值 **45.8MB**（decoder 会拉整幅缓冲）；先缩则全程只占
+/// 720×540×4 = **1.48MB**，而且更快（同一张 big.jpg：全解 21ms → 先缩 9ms）。
 pub(crate) fn decode_image_file(factory: &IWICImagingFactory, path: &str) -> Option<Shot> {
     decode_image_with_target(factory, path, Some(THUMB_MAX_W as u32))
 }
@@ -750,9 +756,9 @@ pub(crate) fn decode_image_file(factory: &IWICImagingFactory, path: &str) -> Opt
 /// 同一条 WIC 链，**目标宽度是参数**：`None` = 原尺寸（跳过 scaler）。
 ///
 /// ★ 为什么必须共用这一份：`frame → [scaler] → converter → CopyPixels` 的四步、
-///   以及"必须过 converter 才拿得到 BGRA"（见上面那段实测），都是这条链的**规则**；
-///   抄一份出来给"读图"用，等于让两条路各记一套规则——一条改了另一条不会红。
-///   共用之后唯一的差别就是缩放目标：缩略图给 `Some(720)`，读文件给 `None`。
+/// 以及"必须过 converter 才拿得到 BGRA"（见上面那段实测），都是这条链的**规则**；
+/// 抄一份出来给"读图"用，等于让两条路各记一套规则——一条改了另一条不会红。
+/// 共用之后唯一的差别就是缩放目标：缩略图给 `Some(720)`，读文件给 `None`。
 pub(crate) fn decode_image_with_target(
     factory: &IWICImagingFactory,
     path: &str,
@@ -830,7 +836,7 @@ pub(crate) fn decode_image_with_target(
 /// STA 互不影响。
 ///
 /// ★ 用守卫不手写配对：worker 平时跑 `recv()` 卡着不退出，但如果 SendError 让它
-///   掉出循环（面板关闭），退出路径也得回收——RAII 覆盖全部路径。
+/// 掉出循环（面板关闭），退出路径也得回收——RAII 覆盖全部路径。
 pub(crate) struct ComGuard {
     pub(crate) live: bool,
 }
@@ -886,6 +892,61 @@ pub(crate) fn capture_file_thumb_bg(
     })
 }
 
+/// worker 线程：捕获剪贴板文本（大文本全文落盘 + CF_HTML 原样字节落盘）。
+///
+/// 与 [`capture_image_bg`] 同构——重活（全文哈希、预览拼装、两次写盘）全在 worker，
+/// 面板线程只投递（`CapJob::TextCapture`）与入账（`CapMsg::TextCaptured` → `push`）。
+/// 判据与旧同步路径逐行对齐：超限判据 [`MAX_TEXT_BYTES`]、全文文件名 = **全文**内容
+/// 签名 `compute_sig(kind, &text, &[], 0, 0, None)`（`push` 的去重哈希掺的就是这个
+/// 路径串，必须同参重算）、html 文件名 = CF_HTML 字节的 `DefaultHasher`（沿用旧函数，
+/// 同内容落同名文件）。写盘失败各自降级（全文退截断内联、html 置 `None`），
+/// 不让 IO 问题拖垮整条捕获链。
+pub(crate) fn capture_text_bg(
+    kind: Kind,
+    text: String,
+    html: Option<Vec<u8>>,
+    texts_dir: &std::path::Path,
+) -> CapturedText {
+    // `texts_dir` 在 `ClipboardMgr::new()` 已建；worker 侧兜一次（测试临时目录也走这里）。
+    let _ = std::fs::create_dir_all(texts_dir);
+    // 超限大文本：全文落盘 `texts/<内容哈希>.txt`，条目只留预览——内存不再抱整篇。
+    let (body, full) = if text.len() > MAX_TEXT_BYTES {
+        let name = format!("{:016x}.txt", compute_sig(kind, &text, &[], 0, 0, None));
+        let path = texts_dir.join(&name);
+        match std::fs::write(&path, &text) {
+            Ok(_) => (
+                format!(
+                    "{}\n…（全文已存文件，共 {} 字节）",
+                    safe_prefix(&text, TEXT_PREVIEW_BYTES),
+                    text.len()
+                ),
+                Some(to_app_relative(&path)),
+            ),
+            Err(_) => (safe_prefix(&text, MAX_TEXT_BYTES).to_string(), None),
+        }
+    } else {
+        (text, None)
+    };
+    // 富文本保真（CF_HTML）：原样字节落盘（零解析零失真）；写失败 → None（粘贴回落纯文本）。
+    let html_rel = html.and_then(|blob| {
+        let name = format!("{:016x}.html", {
+            let mut hs = DefaultHasher::new();
+            blob.hash(&mut hs);
+            hs.finish()
+        });
+        let path = texts_dir.join(&name);
+        std::fs::write(&path, &blob)
+            .ok()
+            .map(|_| to_app_relative(&path))
+    });
+    CapturedText {
+        kind,
+        body,
+        full,
+        html_rel,
+    }
+}
+
 /// worker 线程：捕获当前剪贴板图片（DIB→RGBA 解码 + 缩略 + PNG 编码 + 落盘）。
 ///
 /// 返回 `None` = 自写屏蔽命中 / 剪贴板打开失败 / 已不是图片——与旧同步路径同一
@@ -908,17 +969,17 @@ pub(crate) fn capture_image_bg(
             return (None, 0); // 投递与执行之间剪贴板可能已变（判据与 `get_image` 同源）。
         }
         // ★ 重写判据的起点：读图前的序列号。读图可能耗时（逐行拷贝 + 解码），期间
-        //   用户复制了新内容的话，绝不能拿旧图去盖新板（`maybe_rewrite_board` 写前
-        //   还会在开板状态下再验一次）。
+        // 用户复制了新内容的话，绝不能拿旧图去盖新板（`maybe_rewrite_board` 写前
+        // 还会在开板状态下再验一次）。
         let seq0 = GetClipboardSequenceNumber();
         let shot = match get_image() {
             Some(s) => s,
             None => {
-                // ★ 这一行是 2026-11-09「RStudio 复制图片不进历史」唯一缺的证据：
-                //   以前这里只 `return (None, 0)`，于是"板上确实有图、读却是空"这种
-                //   失败在日志里一个字都没有（源程序只写 PNG/DIBV5、系统给 CF_DIB
-                //   合成一个"可用"的答复，真去 GetClipboardData 却可能拿不到）。
-                //   留着它，下次任何来源的同形故障都能一眼定位。
+                // ★ 这一行是 「RStudio 复制图片不进历史」唯一缺的证据：
+                // 以前这里只 `return (None, 0)`，于是"板上确实有图、读却是空"这种
+                // 失败在日志里一个字都没有（源程序只写 PNG/DIBV5、系统给 CF_DIB
+                // 合成一个"可用"的答复，真去 GetClipboardData 却可能拿不到）。
+                // 留着它，下次任何来源的同形故障都能一眼定位。
                 log::warn!("剪贴板: 板上图像格式存在但读不出像素，本次跳过");
                 return (None, 0);
             }
@@ -945,18 +1006,18 @@ pub(crate) fn capture_image_bg(
         }
         let path = dir.join(format!("{hash:016x}.png"));
         let _ = save_png(&thumb, &path);
-        // ★ 图标落盘（Ditto 式持久化， §4.3）：≤24px 小 PNG（~1-2KB）随缩略图一起
-        //   写进 `thumbs/icons/`。下次会话/重启后列表滚动只解这份小图，不再碰 720px。
+        // ★ 图标落盘：≤24px 小 PNG（~1-2KB）随缩略图一起
+        // 写进 `thumbs/icons/`。下次会话/重启后列表滚动只解这份小图，不再碰 720px。
         let icon = downscale_to_icon(&thumb, ICON_W);
-        // ★ 全尺寸原件：**恒存**（2026-11-10 用户口径——图片条目本质上都是"文件"，
-        //   剪贴板文件夹里必须有一份可上传的备份）。原实现只在**真的被降采样过**时才落：
-        //   `thumbnail_of` 对窄于阈值的图原样返回（见其首行 `shot.w <= max_w` 分支），
-        //   当时这份文件只喂粘贴的像素，再写一遍"纯属浪费"；现在它还是"粘贴为文件"
-        //   （CF_HDROP）的引用目标，而 `thumbs/` 在语义上是显示用的降采样区，不适合当
-        //   引用对象——`images/` 从此是"每个图片条目都有一份原件"的统一契约。窄图的
-        //   这一份与缩略图同像素，代价只是一次小 PNG 编码；同图反复复制有 `last` 缓存
-        //   与 push 哈希去重兜着，不会反复付。文件名沿用同一个哈希，覆盖同一文件。
-        //   PNG 字节只编一次：落盘（备份）与上板（重写时的 PNG 格式）共用同一份。
+        // ★ 全尺寸原件：**恒存**（用户口径——图片条目本质上都是"文件"，
+        // 剪贴板文件夹里必须有一份可上传的备份）。原实现只在**真的被降采样过**时才落：
+        // `thumbnail_of` 对窄于阈值的图原样返回（见其首行 `shot.w <= max_w` 分支），
+        // 当时这份文件只喂粘贴的像素，再写一遍"纯属浪费"；现在它还是"粘贴为文件"
+        // （CF_HDROP）的引用目标，而 `thumbs/` 在语义上是显示用的降采样区，不适合当
+        // 引用对象——`images/` 从此是"每个图片条目都有一份原件"的统一契约。窄图的
+        // 这一份与缩略图同像素，代价只是一次小 PNG 编码；同图反复复制有 `last` 缓存
+        // 与 push 哈希去重兜着，不会反复付。文件名沿用同一个哈希，覆盖同一文件。
+        // PNG 字节只编一次：落盘（备份）与上板（重写时的 PNG 格式）共用同一份。
         let png_bytes = encode_png(&shot).ok();
         let full = full_dir
             .and_then(|d| {
@@ -969,9 +1030,9 @@ pub(crate) fn capture_image_bg(
         let nbytes = full.1;
         let full_rel = Some(full.0).filter(|s| !s.is_empty());
         // ★ 图标文件名必须与 `push` 算出的**条目哈希**一致：`push` 的哈希是
-        //   `compute_sig ^ full_hash(&full) ^ full_hash(&html)`，而本函数的 `hash` 只到
-        //   `compute_sig ^ full_hash(&None)`。差一项就会写成 `icons/<捕获哈希>.png`、
-        //   读成 `icons/<条目哈希>.png` —— 图标缓存永不命中，删除时还留一堆孤儿。
+        // `compute_sig ^ full_hash(&full) ^ full_hash(&html)`，而本函数的 `hash` 只到
+        // `compute_sig ^ full_hash(&None)`。差一项就会写成 `icons/<捕获哈希>.png`、
+        // 读成 `icons/<条目哈希>.png` —— 图标缓存永不命中，删除时还留一堆孤儿。
         let icon_hash = hash ^ full_hash(&full_rel);
         let icons_dir = dir.join("icons");
         let _ = std::fs::create_dir_all(&icons_dir);
@@ -985,10 +1046,10 @@ pub(crate) fn capture_image_bg(
             full: full_rel,
         };
         *last = Some((hash, cap.clone()));
-        // ★ 捕获重写（2026-11-10 二轮口径）：不进面板的**直接粘贴**也要成立——捕获到
-        //   裸图后当场把板替换为"文件引用+像素(+PNG+原样文本/HTML)"，桌面/资源管理器
-        //   Ctrl+V 得文件、聊天框照旧得图片。备份没落成（编码/写盘失败）就没有文件
-        //   可引用，整单放弃——宁缺毋滥。
+        // ★ 捕获重写（二轮口径）：不进面板的**直接粘贴**也要成立——捕获到
+        // 裸图后当场把板替换为"文件引用+像素(+PNG+原样文本/HTML)"，桌面/资源管理器
+        // Ctrl+V 得文件、聊天框照旧得图片。备份没落成（编码/写盘失败）就没有文件
+        // 可引用，整单放弃——宁缺毋滥。
         if let (Some(bytes), Some(rel)) = (png_bytes.as_deref(), cap.full.as_deref()) {
             maybe_rewrite_board(self_fmt, seq0, &shot, bytes, &from_app_relative(rel));
         }
@@ -1017,14 +1078,14 @@ pub(crate) fn compute_sig(
     w.hash(&mut hasher);
     h.hash(&mut hasher);
     if let Some(s) = shot {
-        // ★★★ 采样必须**覆盖整张图**（2026-11-09 修）：旧实现取前 4096 **字节**
-        //   （= 前 1024 个像素，连 720 宽缩略图的一行半都不到）。RStudio 的 Plots
-        //   面板尺寸固定（每张图同宽同高）、R 图顶部又常是白边/标题 ⇒ 两张内容
-        //   完全不同的图在这段前缀上**逐字节相同**，签名相撞，`push` 判成"重复内容"
-        //   只把旧条目上浮、新图整条丢弃（用户报"切第二张图就不进剪贴板"，
-        //   且 `images/{hash}.png` 会被同名覆盖——他猜的"重名"正是这个机制）。
-        //   改成按像素步长均匀采 [`SIG_SAMPLES`] 个点：成本恒定（约 16 KB 读取），
-        //   覆盖面从"顶部一行半"变成整张图。
+        // ★★★ 采样必须**覆盖整张图**（修）：旧实现取前 4096 **字节**
+        // （= 前 1024 个像素，连 720 宽缩略图的一行半都不到）。RStudio 的 Plots
+        // 面板尺寸固定（每张图同宽同高）、R 图顶部又常是白边/标题 ⇒ 两张内容
+        // 完全不同的图在这段前缀上**逐字节相同**，签名相撞，`push` 判成"重复内容"
+        // 只把旧条目上浮、新图整条丢弃（用户报"切第二张图就不进剪贴板"，
+        // 且 `images/{hash}.png` 会被同名覆盖——他猜的"重名"正是这个机制）。
+        // 改成按像素步长均匀采 [`SIG_SAMPLES`] 个点：成本恒定（约 16 KB 读取），
+        // 覆盖面从"顶部一行半"变成整张图。
         let px = s.bgra.len() / 4;
         if px > 0 {
             let step = (px / SIG_SAMPLES).max(1);
@@ -1112,7 +1173,7 @@ pub(crate) fn content_line(e: &ClipEntry) -> String {
                 }
             }
         },
-        // 尺寸已在第一行（meta）里给过，第二行给**文件名**（2026-09-29 用户口径）：
+        // 尺寸已在第一行（meta）里给过，第二行给**文件名**（用户口径）：
         // 图片条目本来就落盘在 `temp/clipboard/thumbs/<id>.png`、条目只是"连接到那里"，
         // 把文件名亮出来，用户要去安装目录找这张图时直接照着抄；没有文件名的兜底标类型。
         Kind::Image => e
@@ -1170,9 +1231,9 @@ pub(crate) fn retry_decision(handled: bool, wanted: bool, done: u32) -> (u32, bo
 
 /// 这一条是不是"文件夹"：文件类条目里**每个**路径都是目录才画文件夹图标。
 ///
-/// 为什么只改图标不新开分类（2026-09-24 拍板）：一次 `CF_HDROP` 拷贝可以同时含文件和
+/// 为什么只改图标不新开分类（拍板）：一次 `CF_HDROP` 拷贝可以同时含文件和
 /// 文件夹，拆成两类就得给混合拷贝造一个"既属于文件又属于文件夹"的第三条路，页签反而
-/// 变啰嗦。分类保持 文本/链接/图片/文件 四项，靠图标把"拷的是整个文件夹"这件事说出来。
+/// 变啰嗦。分类保持文本/链接/图片/文件四项，靠图标把"拷的是整个文件夹"这件事说出来。
 pub(crate) fn entry_is_folder(e: &ClipEntry) -> bool {
     e.kind == Kind::File
         && !e.files.is_empty()
@@ -1207,12 +1268,18 @@ pub(crate) fn max_scroll(total: usize, rows: usize) -> usize {
 /// unix 秒 → "MM-DD HH:MM"（纯函数，civil_from_days 算法，避免引 chrono；按 UTC 算）。
 ///
 /// ★ 只给测试用：面板显示走 [`fmt_time_hm_local`]（要跟系统时区/DST）。留着它是因为
-///   这条纯函数把 `civil_from_days` 的日期换算钉在单测里，而 Win32 那条链路测不了纪元。
+/// 这条纯函数把 `civil_from_days` 的日期换算钉在单测里，而 Win32 那条链路测不了纪元。
 /// unix 秒 → 本地时区 "MM-DD HH:MM"（Win32 FileTime 链路，DST 由系统处理）。
 pub(crate) fn fmt_time_hm_local(ts: u64) -> String {
     unsafe {
-        // unix → FILETIME（1601 起 100ns）
-        let fts = ts * 10_000_000 + 116_444_736_000_000_000;
+        // unix → FILETIME（1601 起 100ns）。损坏/极端 JSONL 的时间戳不能让
+        // debug 构建溢出 panic；超出 FILETIME 范围时显示占位。
+        let Some(fts) = ts
+            .checked_mul(10_000_000)
+            .and_then(|v| v.checked_add(116_444_736_000_000_000))
+        else {
+            return "-- --:--".to_string();
+        };
         let ft = FILETIME {
             dwLowDateTime: (fts & 0xFFFF_FFFF) as u32,
             dwHighDateTime: (fts >> 32) as u32,
@@ -1248,7 +1315,7 @@ pub(crate) fn meta_line(e: &ClipEntry) -> String {
         Kind::Image => format!("{}×{}", e.w, e.h),
         Kind::File => {
             // ★ 外部引用失效时第一行直接说原因（第二行文件名转警示色见行绘制处）：
-            //   这条不是错误数据，删不得——U 盘插回来它就自己好了。
+            // 这条不是错误数据，删不得——U 盘插回来它就自己好了。
             if e.missing {
                 "源文件已不在".to_string()
             } else if entry_is_folder(e) {
@@ -1339,10 +1406,10 @@ pub(crate) enum CapJob {
         icon_path: Option<PathBuf>,
     },
     /// 只解一张**已落盘的小图标**（≤24px，~1-2KB）。面板线程没有 COM，WIC 解码
-    /// 必须在 worker（§4.3 图标持久化的回传通道）。
+    /// 必须在 worker。
     Icon(u64, PathBuf),
     /// 捕获当前剪贴板图片：DIB→RGBA 解码 + 缩略 + PNG 编码 + 落盘全在 worker。
-    /// （2026-09-29 用户报"打开面板悬停转圈好几秒"：旧实现这套同步跑在面板线程，
+    /// （用户报"打开面板悬停转圈好几秒"：旧实现这套同步跑在面板线程，
     /// 且去重在 `push` 里——同一张图每次开面板都白跑全套，消息泵停转 = 忙碌光标。）
     ///
     /// `full_dir` = 全尺寸原件目录（`images/`）；传 `None` 表示这一路不需要原件。
@@ -1354,7 +1421,7 @@ pub(crate) enum CapJob {
     /// 给**单个**图片文件补一张列表缩略图（见 [`is_image_ext`]）。
     ///
     /// ★ 注意这不复制文件本身：文件条目一向只是引用原路径（`files[]`），这里额外
-    ///   生成的是一张 720px 预览小图，落 `thumbs/`——粘回去仍走原文件，原分辨率不变。
+    /// 生成的是一张 720px 预览小图，落 `thumbs/`——粘回去仍走原文件，原分辨率不变。
     ///
     /// `id` = 已经入账的那条 File 条目。worker 只回填它的 `thumb`/`w`/`h`，
     /// **不动时间戳与顺序**：用户此刻已经在历史里看见它了，补一张预览不该让它重新上浮。
@@ -1363,12 +1430,27 @@ pub(crate) enum CapJob {
         path: PathBuf,
         dir: PathBuf,
     },
+    /// 捕获当前剪贴板**文本**：大文本全文落盘 + CF_HTML 原样字节落盘，全在 worker。
+    /// （原先这两次 `fs::write` 同步跑在消息泵线程——一次上 MB 的复制会把面板泵
+    /// 卡住一个写盘周期。）剪贴板读取（`get_text` / `clipboard_html::read`）必须留在
+    /// 泵线程（开板窗口的剪贴板访问语义），读到的裸数据**随任务一并下放**、不设
+    /// 暂存队列：一条任务带齐 text + html，worker 写完回传，`push` 去重语义不变。
+    TextCapture {
+        kind: Kind,
+        text: String,
+        /// CF_HTML 原样字节（`clipboard_html::read()` 的直传，零转换）。
+        html: Option<Vec<u8>>,
+        /// 全文 / html 的落盘目录（`texts/`）。★ 与 `Capture` 一样按任务传目录而不是
+        /// 在 worker 里记快照：`ClipboardMgr` 允许运行期改 `texts_dir`（测试与迁移都改），
+        /// 闭包捕获的是 `new()` 那一刻的值，会写到错误的目录去。
+        dir: PathBuf,
+    },
 }
 
 /// worker 回传（对应 [`CapJob`]），`run` 消息循环抽干。
 pub(crate) enum CapMsg {
     /// 缩略图解码完成；失败回传空 `Shot` 占位，避免面板对这条反复重试。
-    /// 第三参 = 预缩好的列表图标（≤24px，worker 顺手算好， 性能）。
+    /// 第三参 = 预缩好的列表图标（≤24px，worker 顺手算好，性能）。
     Thumb(u64, Shot, Shot),
     /// 小图标解码完成（图标落盘命中那条快路径）。
     Icon(u64, Shot),
@@ -1381,6 +1463,22 @@ pub(crate) enum CapMsg {
     /// 单文件图片的缩略图就绪。`None` = 不是图片 / 系统缺这类解码器（本机 WebP 就缺）/
     /// 文件超过 [`FILE_THUMB_MAX_BYTES`]——这几种情况都是"静默没有预览"，不该打扰用户。
     FileThumb(u64, Option<CapturedImg>),
+    /// 剪贴板文本捕获完成。与图片路径不同，这里**不会**是"拿不到就放弃"：文本在
+    /// 投递前已读出、随任务携带，worker 恒有数据；写盘失败也各自优雅降级（全文 →
+    /// 截断内联、html → `None`），与旧同步路径同一兜底，所以无需 Option 包裹。
+    TextCaptured(CapturedText),
+}
+
+/// worker 捕获完成的剪贴板文本（对应 [`CapJob::TextCapture`]）。面板线程收到后
+/// 走同一个 `push`（哈希去重语义不变：已存在 → 上浮，新 → 入账+落盘元数据）。
+pub(crate) struct CapturedText {
+    pub(crate) kind: Kind,
+    /// 入账正文：小文本=原文；超限大文本=预览 + "全文已存文件"提示。
+    pub(crate) body: String,
+    /// 超限大文本全文的落盘相对路径；`None` = 未超限，或写盘失败（退回截断内联）。
+    pub(crate) full: Option<String>,
+    /// CF_HTML 原样字节的落盘相对路径；`None` = 板上没有富文本，或写盘失败。
+    pub(crate) html_rel: Option<String>,
 }
 
 /// worker 捕获完成的剪贴板图片。面板线程收到后只做入账（`push` 同一套哈希去重）。
@@ -1393,7 +1491,7 @@ pub(crate) struct CapturedImg {
     pub(crate) h: i32,
     /// 已解码缩略图：入账即插 `thumbs`，首屏不用再解码。
     pub(crate) thumb: Shot,
-    /// 列表图标（≤24px，worker 顺手预缩， 性能）：面板直接贴小图，
+    /// 列表图标（≤24px，worker 顺手预缩，性能）：面板直接贴小图，
     /// 每帧不再从 720px 源读 ~1.5MB。
     pub(crate) icon: Shot,
     /// ★ 全尺寸原件路径（`images/<同一哈希>.png`，app 相对）。
@@ -1402,16 +1500,17 @@ pub(crate) struct CapturedImg {
     /// 用它是对的，但粘贴时若也用它写回，用户拿到的就是 720px 宽的重采样图，原分辨率
     /// 永久丢失（`Capture` 只在入账这一刻经手整张像素，错过就再也拿不回来）。
     ///
-    /// `None` 有两种成因，都算正常：一是这张图**没被降采样**（窄于 `THUMB_MAX_W`，
-    /// `thumbnail_of` 原样返回），`rel` 那份本身就是全尺寸，没必要再存一遍；二是写盘失败，
-    /// 此时自动退回旧行为（粘贴仍给缩略图），不让 IO 问题拖垮整条捕获链。
+    /// `None` 表示没有可用的原件副本（未传 full_dir、编码/写盘失败等）。当前实现
+    /// 只要编码和写盘成功就恒存 `images/`，即使图片窄于 `THUMB_MAX_W`；失败时
+    /// 自动退回旧行为（粘贴仍给缩略图），不让 IO 问题拖垮整条捕获链。
     pub(crate) full: Option<String>,
 }
 
 /// 流式读历史 JSONL：逐行解析（不把整文件读成一个大 String），返回条目 + next_id。
 ///
-/// ★ 行序不再严格等价时间序（见 [`append_jsonl_line`]）：载入后按 `ts` 降序**稳定**
-/// 排序还原 newest-first——同秒内的相对顺序保持文件序（同一秒先后本就不可辨）。
+/// ★ 行序不再严格等价时间序（见 [`append_jsonl_line`]）：载入后按 `(ts, id)` 双键
+/// 降序还原 newest-first。同秒复制很常见，文件追加序是旧→新，只按 ts 稳定排序会
+/// 在重启后把同秒顺序颠倒；id 单调递增，足以还原先后。
 /// 解不开的行静默跳过（崩溃留下的残行只会丢那一条，不会拖垮整个历史）。
 pub(crate) fn read_jsonl_sorted(path: &std::path::Path) -> (Vec<ClipEntry>, u64) {
     use std::io::BufRead as _;
@@ -1419,9 +1518,9 @@ pub(crate) fn read_jsonl_sorted(path: &std::path::Path) -> (Vec<ClipEntry>, u64)
     let mut next_id = 1u64;
     if let Ok(f) = std::fs::File::open(path) {
         // ★ 不能用 `lines().map_while(Result::ok)`：`lines()` 把非 UTF-8 当成 Err，
-        //   `map_while` 会在第一条坏行处**终止迭代**，之后追加的所有新条目都读不回来
-        //   （崩溃正好把一个多字节字符截断就会触发）。按字节切行、逐行判 UTF-8，
-        //   坏行只丢自己。
+        // `map_while` 会在第一条坏行处**终止迭代**，之后追加的所有新条目都读不回来
+        // （崩溃正好把一个多字节字符截断就会触发）。按字节切行、逐行判 UTF-8，
+        // 坏行只丢自己。
         for raw in std::io::BufReader::new(f).split(b'\n') {
             let Ok(raw) = raw else { continue };
             let Ok(line) = std::str::from_utf8(&raw) else {
@@ -1434,18 +1533,18 @@ pub(crate) fn read_jsonl_sorted(path: &std::path::Path) -> (Vec<ClipEntry>, u64)
             }
             if let Ok(e) = serde_json::from_str::<ClipEntry>(line) {
                 if e.id >= next_id {
-                    next_id = e.id + 1;
+                    next_id = e.id.saturating_add(1);
                 }
                 out.push(e);
             }
         }
     }
-    out.sort_by_key(|e| std::cmp::Reverse(e.ts));
+    out.sort_by_key(|e| (std::cmp::Reverse(e.ts), std::cmp::Reverse(e.id)));
     (out, next_id)
 }
 
 /// 流式写整表（临时文件 → rename 的前半段）：BufWriter 逐条 `to_writer`，
-/// 内存占用 ~一行，不拼全表大 String（§4.6）。
+/// 内存占用 ~一行，不拼全表大 String。
 pub(crate) fn write_jsonl_streaming(
     path: &std::path::Path,
     entries: &[ClipEntry],
@@ -1460,7 +1559,7 @@ pub(crate) fn write_jsonl_streaming(
     w.flush()
 }
 
-/// 新条目 **O(1) 追加一行**（§4.6）：每次捕获不再全表重写——万条历史下连续
+/// 新条目 **O(1) 追加一行**：每次捕获不再全表重写——万条历史下连续
 /// 复制从"每条全表 IO"变"每条一行"。行落在文件尾部（快照块之后），载入端靠
 /// [`read_jsonl_sorted`] 按 ts 还原顺序。同秒内多条的相对顺序在重启后保持文件序，
 /// 与写入顺序一致，无副作用。失败返回 Err（调用方退回全量重写兑底）。

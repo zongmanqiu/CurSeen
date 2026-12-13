@@ -4,7 +4,7 @@
 //! 进入运行时：转换成一个 `keyboard` bundle 后，和新资产走同一条渲染/风格路径。
 //!
 //! ★ 只转换**已经存在的语义**，不复活旧代码里被静默忽略的字段（驼峰 `stateStyles`
-//!   仍按旧行为不读）。
+//! 仍按旧行为不读）。
 
 use std::collections::BTreeMap;
 
@@ -275,11 +275,11 @@ fn style_body(old: &LegacyJson) -> StyleBody {
 
     if old.defaults.opacity.is_some() || old.defaults.scale.is_some() || old.defaults.hold.is_some()
     {
-        // ★ `keySize` 不再随窗口参数丢弃——2.3.0 起键帽基准就是风格
-        //   `tokens.unit`，旧方案的自定义键帽大小必须随 bundle 走，否则升级后
-        //   回退全局出厂 32。`scale` 是真全局（migrate_scale_to_settings 会把风格
-        //   里的 tokens.scale 抬升掉，写进 bundle 反而活不过下一次启动）；
-        //   `opacity`/`hold` 也各有现行全局归属，均不入风格。
+        // ★ `keySize` 不再随窗口参数丢弃——键帽基准就是风格
+        // `tokens.unit`，旧方案的自定义键帽大小必须随 bundle 走，否则升级后
+        // 回退全局出厂 32。`scale` 是真全局（migrate_scale_to_settings 会把风格
+        // 里的 tokens.scale 抬升掉，写进 bundle 反而活不过下一次启动）；
+        // `opacity`/`hold` 也各有现行全局归属，均不入风格。
         log::warn!("旧虚拟键盘方案的窗口参数（opacity/scale/hold）不进入风格，已按全局口径处理");
     }
 

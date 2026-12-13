@@ -5,22 +5,22 @@
 //! 打包 `PostMessageW` 回窗——等待回复期间界面全程不卡，标题栏读秒（`AI 写脚本 (Ns)`，
 //! Pecia `showTitleElapsed` 同款）。
 //!
-//! # 观感（2026-09-30 用户反馈定稿：全黑正文 + 平面黑框线）
+//! # 观感（用户反馈定稿：全黑正文 + 平面黑框线）
 //!
 //! - 正文**全部一种颜色**（近黑）：上一版「我的黑 / AI 红」靠 RichEdit
-//!   `EM_SETCHARFORMAT` 按段上色——需求取消后富文本没了存在理由，两个框都回归
-//!   普通 EDIT，**不再加载 riched20.dll**（少拉一条 DLL 依赖链；真机探针实测它
-//!   本身只占 ~0.4MB，内存大头是 Lua 引擎 + 窗机制，见探针内存里程碑）。
+//! `EM_SETCHARFORMAT` 按段上色——需求取消后富文本没了存在理由，两个框都回归
+//! 普通 EDIT，**不再加载 riched20.dll**（少拉一条 DLL 依赖链；真机探针实测它
+//! 本身只占 ~0.4MB，内存大头是 Lua 引擎 + 窗机制，见探针内存里程碑）。
 //! - **边框全部平面化、纯黑 1px**：EDIT 自带边框（WS_BORDER）在经典主题下画成
-//!   凹陷 3D 斜面（用户原话「有 3D 效果，很丑」）。两个 EDIT 都去掉系统边框，
-//!   由主窗在 `WM_PAINT` 里 `FrameRect` 画外圈 1px 黑线；按钮 `BS_OWNERDRAW`
-//!   自绘同样画 1px 黑框。悬停换浅灰底（`WM_MOUSEMOVE` + `TrackMouseEvent`，
-//!   子类化 BUTTON 实现——ownerdraw 按钮不送 hover 通知，只能自己记）。
+//! 凹陷 3D 斜面（用户原话「有 3D 效果，很丑」）。两个 EDIT 都去掉系统边框，
+//! 由主窗在 `WM_PAINT` 里 `FrameRect` 画外圈 1px 黑线；按钮 `BS_OWNERDRAW`
+//! 自绘同样画 1px 黑框。悬停换浅灰底（`WM_MOUSEMOVE` + `TrackMouseEvent`，
+//! 子类化 BUTTON 实现——ownerdraw 按钮不送 hover 通知，只能自己记）。
 //! - **滚动条按需出现**：EDIT 挂 `WS_VSCROLL` 后滚动条常驻；改用
-//!   [`update_vscroll`]（行数 × 行高 > 客户区高才 `ShowScrollBar`）在内容 /
-//!   尺寸变化时重算——超内容才出现，输入框与对话区行为一致（用户口径）。
+//! [`update_vscroll`]（行数 × 行高 > 客户区高才 `ShowScrollBar`）在内容 /
+//! 尺寸变化时重算——超内容才出现，输入框与对话区行为一致（用户口径）。
 //!
-//! # 消息块之间的空行（2026-09-30 用户反馈「依然 2 个空行」）
+//! # 消息块之间的空行（用户反馈「依然 2 个空行」）
 //!
 //! 旧实现只把 **AI 回复** trim，块与块之间靠「上一块尾部 `\n\n`」维持间隔——一旦
 //! 上一块尾部带多余换行（最常见：用户在输入框按了 Enter 再 Ctrl+Enter 发送，
@@ -33,7 +33,7 @@
 //! 输入框 `Ctrl+Enter` 发送（子类化 EDIT，仿 `sticky.rs` 的 `edit_wndproc` 链：原过程
 //! 存 `GWLP_USERDATA`），`Esc` 关窗；多轮上下文落在
 //! `<程序目录>/data/ai_chat/history.json`，关窗/重启后自动恢复，只有「清除」才清空
-//! （2026-10-31 用户口径：误关窗口后还能回来接着聊）。
+//! （用户口径：误关窗口后还能回来接着聊）。
 //!
 //! 状态（配置 + 历史 + 忙标记）挂**线程局部**：窗、泵、子类过程全在调用线程上
 //! 派发，thread_local 即可；同线程重复呼出（热键二连）把已开的窗提到前台，不重开。
@@ -79,10 +79,10 @@ const CI_DISPLAY: i32 = 1; // 顶部对话区（只读）
 const CI_BTN_CLEAR: i32 = 2; // 「清除」
 const CI_BTN_SEND: i32 = 3; // 「发送」
 const CI_EDIT: i32 = 4; // 底部输入框
-const CI_BTN_SAVE: i32 = 5; // 「保存…」：回复落盘（2026-10-08）
-const CI_BTN_COPY: i32 = 6; // 「复制」：回复进剪贴板（2026-10-08）
+const CI_BTN_SAVE: i32 = 5; // 「保存…」：回复落盘
+const CI_BTN_COPY: i32 = 6; // 「复制」：回复进剪贴板
 
-/// 开窗时对话区的**欢迎段**（2026-09-30 用户要求：进窗先知道这窗口是干嘛的）。
+/// 开窗时对话区的**欢迎段**（用户要求：进窗先知道这窗口是干嘛的）。
 /// ★ 只上屏、不入 [`ChatState::history`]——`build_body` 只发 history，欢迎语不会
 /// 被当作对话上下文发给模型；「清除」清空后重新显示这一段。
 const WELCOME: &str = "── CurSeen AI 写脚本 ──\n\
@@ -104,13 +104,13 @@ const CHAT_TIMER: usize = 1;
 /// 对话区字号：对齐面板 `FONT_MD(14)`（界面只有一种字号的用户口径）。
 const CHAT_FONT_PX: f32 = 14.0;
 
-/// 配色（2026-09-30 定稿：全黑正文 + 纯黑框线；platform 层不得反向引 `ui`，
+/// 配色（定稿：全黑正文 + 纯黑框线；platform 层不得反向引 `ui`，
 /// 故字面抄值并注明出处）。
 ///
 /// ★★ 通道顺序是 **`R,G,B,A`**（= `core::color::Rgba::to_array` 的 8 位字节序，
 /// **不是** `A,R,G,B`）。[`win_util::colorref`] 按 `c[0]=R, c[1]=G, c[2]=B` 组装
 /// COLORREF（`0x00BBGGRR`），末位 A 被忽略；一旦写成 `A,R,G,B`，近黑会变亮红——
-/// 它的症状是「颜色看着怪」**而不是报错**，肉眼极易放过去（2026-09-29 真机探针
+/// 它的症状是「颜色看着怪」**而不是报错**，肉眼极易放过去（真机探针
 /// 实测过一例）。改动这里任何一色后，跑 unit test `chat_colors_map_to_expected_colorrefs`。
 const CHAT_BG: [u8; 4] = [255, 255, 255, 255]; // 窗底白（tokens::BG）
 const CHAT_TEXT: [u8; 4] = [45, 52, 54, 255]; // 正文近黑（tokens::TEXT），全部消息一种色
@@ -243,7 +243,7 @@ struct ChatState {
     sys: String,
     /// 多轮历史，只含 user / assistant（system 每次请求现拼）。
     /// ★ 上限 [`HISTORY_MAX_TURNS`] 轮（超限丢最旧）：历史会被整体序列化进每次
-    /// 请求体，无上限 = 长会话内存与请求体线性膨胀（泄露审计 2026-09-30）。
+    /// 请求体，无上限 = 长会话内存与请求体线性膨胀（泄露审计 ）。
     history: Vec<(String, String)>,
     /// 有请求在飞（期间禁再发、忽略清除）。
     busy: bool,
@@ -257,13 +257,15 @@ struct ChatState {
 /// `ChatState` 的载体是 thread_local —— 新线程上那份永远为空。"同一个进程里同时只该
 /// 有一个 AI 对话窗"这条只能落在跨线程可见的地方。
 static CHAT_HWND: AtomicIsize = AtomicIsize::new(0);
+/// `CHAT_HWND` 的建窗占位：真实 HWND 是正数，0 表示无窗，-1 表示正在创建。
+const CHAT_CREATING: isize = -1;
 
 thread_local! {
     static CHAT: RefCell<Option<ChatState>> = const { RefCell::new(None) };
     /// 线程级 GDI 五件套：懒建一次复用；**泵结束（关窗）时整体 DeleteObject 回收**。
     /// ★ 本窗的调用线程是 `run_ext_detached` 每次新 spawn 的（ext_runner.rs），线程
     /// 用完即退——若只建不删，每次呼出泄 5 个 GDI 句柄（GDI 句柄是进程级的，线程
-    /// 退出不回收；进程上限 10000，约 2000 次呼出耗尽）。2026-09-30 泄露审计修复。
+    /// 退出不回收；进程上限 10000，约 2000 次呼出耗尽）。 泄露审计修复。
     static GDI: RefCell<Option<ChatGdi>> = const { RefCell::new(None) };
     /// 当前悬停的按钮 ID（ownerdraw 无 hover 通知，子类过程自己记）。
     static HOVER: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
@@ -328,7 +330,7 @@ fn release_chat_gdi() {
 
 /// 作用域守卫：无论 `chat_window` 从哪条路径返回（含建窗失败的 early return），都在
 /// 当前线程销毁时回收线程级 GDI 五件套。比在末尾手工 `release_chat_gdi()` 更稳——不会漏掉
-/// 任何新加的提前返回分支（泄露审计 2026-09-30 复查补强）。
+/// 任何新加的提前返回分支（泄露审计复查补强）。
 struct GdiGuard;
 impl Drop for GdiGuard {
     fn drop(&mut self) {
@@ -345,19 +347,56 @@ fn now_hms() -> String {
 /// 呼出 AI 对话窗（阻塞至关窗；与 `ext:result` / `ext:input` 同一条线程语义）。
 pub fn chat_window(owner_hwnd: isize, url: &str, model: &str, key: &str, sys: &str) {
     // ★★ 已有对话窗（**任意线程**开的）→ 只把它叫回前台，不重开第二个。
-    //   进程级句柄而不是 thread_local `CHAT`：本函数由 `run_ext_detached` 每次
-    //   **新 spawn 的线程**调用，线程局部状态在新线程里恒为空 —— 旧实现的去重
-    //   等于没写，表现为"重复按热键冒出一串窗口"（2026-09-30 用户报告）。
-    //   只登记句柄：窗口属于创建它的线程，别的线程不该去读写它的 `ChatState`。
-    //   ★ 用句柄而不是标题做判据：等回复时标题是「AI 写脚本 (Ns)」，`FindWindowW`
-    //   全等匹配会漏判（漏判不报错，只会默默再开一个）。
-    let existing = CHAT_HWND.load(Ordering::SeqCst);
-    if existing != 0 {
-        if crate::platform::win_util::focus_window_hwnd(existing) {
+    // 进程级句柄而不是 thread_local `CHAT`：本函数由 `run_ext_detached` 每次
+    // **新 spawn 的线程**调用，线程局部状态在新线程里恒为空 —— 旧实现的去重
+    // 等于没写，表现为"重复按热键冒出一串窗口"（用户报告）。
+    // 只登记句柄：窗口属于创建它的线程，别的线程不该去读写它的 `ChatState`。
+    // ★ 用句柄而不是标题做判据：等回复时标题是「AI 写脚本 (Ns)」，`FindWindowW`
+    // 全等匹配会漏判（漏判不报错，只会默默再开一个）。
+    //
+    // 检查与登记必须原子：两个呼出线程可能同时看到 0，旧实现在建窗后才 store，
+    // 于是仍会开出两扇窗。-1 是“某线程正在创建”的占位；其它线程直接让位。
+    let mut observed = CHAT_HWND.load(Ordering::SeqCst);
+    loop {
+        if observed == CHAT_CREATING {
             return;
         }
-        CHAT_HWND.store(0, Ordering::SeqCst); // 窗已销毁，句柄是残留的。
+        if observed > 0 {
+            if crate::platform::win_util::focus_window_hwnd(observed) {
+                return;
+            }
+            // 窗已销毁，句柄是残留的；只有成功替换它的线程才有资格建新窗。
+            match CHAT_HWND.compare_exchange(
+                observed,
+                CHAT_CREATING,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break,
+                Err(v) => {
+                    observed = v;
+                    continue;
+                }
+            }
+        }
+        match CHAT_HWND.compare_exchange(0, CHAT_CREATING, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => break,
+            Err(v) => observed = v,
+        }
     }
+    // 建窗失败等提前 return 也要撤掉占位；成功登记真实句柄后解除武装，
+    // 由消息泵收尾（第 484 行附近）清零。
+    struct Claim {
+        armed: bool,
+    }
+    impl Drop for Claim {
+        fn drop(&mut self) {
+            if self.armed {
+                CHAT_HWND.store(0, Ordering::SeqCst);
+            }
+        }
+    }
+    let mut claim = Claim { armed: true };
 
     register_class();
     chat_gdi(); // 预热线程级字体/刷子（首个 WM_CTLCOLORED* 到来前就绪）。
@@ -398,12 +437,12 @@ pub fn chat_window(owner_hwnd: isize, url: &str, model: &str, key: &str, sys: &s
     layout_chat(hwnd);
     // ★ 滚动条按需显隐要在开局算一次：CreateWindowExW 自带的 WM_SIZE 早于
     // create_controls（控件还不存在），之后没人再触发——漏了这条，输入框空着
-    // 也会挂一根常驻滚动条（2026-09-30 探针实测）。
+    // 也会挂一根常驻滚动条（探针实测）。
     update_scrollbars(hwnd);
     // 开窗先亮出「这个窗口能做什么」（只上屏不入 history，见 WELCOME 注释）。
     append_message(hwnd, CI_DISPLAY, WELCOME);
     // 恢复上次对话：只上屏，不重复入账；history 直接进入 ChatState。
-    // ★ 2026-10-31 用户口径：误关窗口后要能回来接着聊；只有「清除」才清空。
+    // ★ 用户口径：误关窗口后要能回来接着聊；只有「清除」才清空。
     let history = load_history();
     if !history.is_empty() {
         append_message(hwnd, CI_DISPLAY, "── 上次对话（点「清除」清空） ──");
@@ -414,6 +453,7 @@ pub fn chat_window(owner_hwnd: isize, url: &str, model: &str, key: &str, sys: &s
     }
 
     CHAT_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+    claim.armed = false;
     CHAT.with(|c| {
         *c.borrow_mut() = Some(ChatState {
             url: url.to_string(),
@@ -443,7 +483,7 @@ pub fn chat_window(owner_hwnd: isize, url: &str, model: &str, key: &str, sys: &s
     }
     CHAT.with(|c| *c.borrow_mut() = None);
     CHAT_HWND.store(0, Ordering::SeqCst); // ★ 必须放回 0：否则下一次呼出会去找一个
-                                          //   已经销毁的句柄（`focus_window_hwnd` 会返回 false 再兜一层，但别依赖兜底）。
+                                          // 已经销毁的句柄（`focus_window_hwnd` 会返回 false 再兜一层，但别依赖兜底）。
                                           // GDI 五件套的回收由 `_gdi_guard` 在函数末尾的 Drop 负责（覆盖全部退出路径）。
 }
 
@@ -460,7 +500,7 @@ fn register_class() {
             style: WNDCLASS_STYLES(CS_HREDRAW.0 | CS_VREDRAW.0),
             lpfnWndProc: Some(chat_proc),
             // ★ 实刷背景：拉伸时 WM_ERASEBKGND 真擦底，旧像素不再残留。
-            //   （0.62 里该字段是裸 HBRUSH，非 Option——NULL 即 HBRUSH::default()。）
+            // （0.62 里该字段是裸 HBRUSH，非 Option——NULL 即 HBRUSH::default()。）
             hbrBackground: bg,
             lpszClassName: PCWSTR(cname.as_ptr()),
             ..Default::default()
@@ -473,7 +513,7 @@ fn register_class() {
 
 /// 建四个子控件（对话区 / 清除 / 发送 / 输入框），统一雅黑 14（=面板字号口径）。
 ///
-/// ★ 两个 EDIT 都**不带 WS_BORDER**：系统边框是凹陷 3D 斜面（2026-09-30 用户反馈
+/// ★ 两个 EDIT 都**不带 WS_BORDER**：系统边框是凹陷 3D 斜面（用户反馈
 /// 「丑」），平面黑框由主窗 `WM_PAINT` 统一外画（见 [`draw_flat_frames`]）。
 fn create_controls(hwnd: HWND) {
     let edit_cls = wide("EDIT");
@@ -734,16 +774,16 @@ extern "system" fn chat_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     let _ = FrameRect(dc, &dis.rcItem, HBRUSH(g.frame as *mut _));
                     let mut buf = wide(label);
                     // ★ 测宽/绘制都掐掉尾部 NUL：DT_CALCRECT 会把 NUL 的字宽也量进
-                    //   去（雅黑 14px 下 ≈9px），文字整体左偏——2026-09-30 探针实测
-                    //   「左22/右31」就是这么来的。
+                    // 去（雅黑 14px 下 ≈9px），文字整体左偏—— 探针实测
+                    // 「左22/右31」就是这么来的。
                     let n = label.encode_utf16().count();
                     let _ = SetBkMode(dc, TRANSPARENT);
                     let _ = SetTextColor(dc, crate::platform::win_util::colorref(CHAT_TEXT));
                     let old = SelectObject(dc, HGDIOBJ(g.font as *mut _));
                     // ★ 手动居中而不是 DT_CENTER|DT_VCENTER：CJK 字体（雅黑）的「行盒」
-                    //   含大量上下内边距，DT_VCENTER 按**行盒**居中，字形视觉偏高——
-                    //   用户报「要水平垂直都居中」正是它。先用 DT_CALCRECT 量出文字
-                    //   实际包围盒，再按包围盒几何居中，对任何字体都稳。
+                    // 含大量上下内边距，DT_VCENTER 按**行盒**居中，字形视觉偏高——
+                    // 用户报「要水平垂直都居中」正是它。先用 DT_CALCRECT 量出文字
+                    // 实际包围盒，再按包围盒几何居中，对任何字体都稳。
                     let mut mrc = dis.rcItem;
                     let _ = DrawTextW(
                         dc,
@@ -792,9 +832,9 @@ extern "system" fn chat_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             // 0x0133=WM_CTLCOLOREDIT、0x0138=WM_CTLCOLORSTATIC：接管子控件配色
             //（只读 EDIT 走 STATIC 分支）。
             // ★★ 必须 **OPAQUE**（sticky 的 TRANSPARENT 在这里会出大事）：EDIT 打字 /
-            //   退格 / 滚动后只**部分重绘**受影响的行，OPAQUE 模式下每行文字自带
-            //   「字底矩形」把旧字形擦掉；TRANSPARENT 不擦 → 删字后旧字残留、滚动后
-            //   新旧行重叠（2026-09-30 用户报的就是这两条）。SetBkColor 给白底即可。
+            // 退格 / 滚动后只**部分重绘**受影响的行，OPAQUE 模式下每行文字自带
+            // 「字底矩形」把旧字形擦掉；TRANSPARENT 不擦 → 删字后旧字残留、滚动后
+            // 新旧行重叠（用户报的就是这两条）。SetBkColor 给白底即可。
             0x0133 | 0x0138 => {
                 let dc = HDC(wparam.0 as *mut _);
                 let g = chat_gdi();
@@ -864,7 +904,7 @@ fn draw_flat_frames(hwnd: HWND, dc: HDC) {
 /// 滚动条按需出现：行数 × 行高 > 客户区高才显示竖向滚动条，否则隐藏。
 ///
 /// EDIT 挂 `WS_VSCROLL` 后滚动条常驻；`ShowScrollBar(false)` 能在保留样式位的
-/// 前提下把它藏掉——内容超窗时再放出来（2026-09-30 用户口径「只有超出窗口时
+/// 前提下把它藏掉——内容超窗时再放出来（用户口径「只有超出窗口时
 /// 才出现」）。
 fn update_vscroll(h: HWND) {
     unsafe {
@@ -934,7 +974,7 @@ extern "system" fn chat_btn_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                 }
             }
             // ★ 常量必须用 `WM_MOUSELEAVE`(0x02A3)：曾手写 0x02A2，那是
-            //   `WM_NCMOUSELEAVE`（非客户区），永远收不到 → 悬停变色后不恢复。
+            // `WM_NCMOUSELEAVE`（非客户区），永远收不到 → 悬停变色后不恢复。
             WM_MOUSELEAVE => {
                 // WM_MOUSELEAVE：移出 → 清状态 + 重画（回到白底黑框）。
                 HOVER.with(|h| h.borrow_mut().retain(|&x| x != id));
@@ -992,7 +1032,7 @@ fn chat_send(hwnd: HWND) {
         return;
     }
     // URL / 模型为空直接人话报错，不发请求（Lua 侧已兜默认值，这里是最后防线——
-    // 2026-09-29 实测：地址被删空保存后 ureq 对空 URI 报 "http: empty string"，
+    // 实测：地址被删空保存后 ureq 对空 URI 报 "http: empty string"，
     // 用户会误以为是 key 的问题）。
     let empty_cfg = CHAT.with(|c| {
         c.borrow()
@@ -1045,9 +1085,9 @@ fn chat_send(hwnd: HWND) {
     }
     // AI 块不占位：回复到达时才整块上屏（块头带到达时刻 `── HH:MM:SS AI ──`）——
     // 占位行拿不到到达时刻，硬留会破坏块头。等待反馈 = 标题读秒。
-    // ★ **不禁用发送按钮**（2026-09-30）：`EnableWindow(false)` 后按钮收不到任何
-    //   鼠标消息 → 用户报「清除悬停有效果、发送没有」。忙时重复点击本来就由
-    //   [`chat_send` 的 busy 守卫] 静默忽略，视觉状态保持一致即可。
+    // ★ **不禁用发送按钮**：`EnableWindow(false)` 后按钮收不到任何
+    // 鼠标消息 → 用户报「清除悬停有效果、发送没有」。忙时重复点击本来就由
+    // [`chat_send` 的 busy 守卫] 静默忽略，视觉状态保持一致即可。
     unsafe {
         let _ = SetTimer(Some(hwnd), CHAT_TIMER, 1000, None);
         let t = wide("AI 写脚本 (0s)");
@@ -1118,7 +1158,7 @@ fn chat_result(hwnd: HWND, wparam: WPARAM) {
                 save_history(&history);
             }
             // reply.trim()：模型回复常自带前后空行——掐头去尾，块间空行交给
-            // append_message 统一保证（2026-09-29 起的口径，2026-09-30 加固）。
+            // append_message 统一保证（的口径，加固）。
             append_message(
                 hwnd,
                 CI_DISPLAY,
@@ -1160,7 +1200,7 @@ fn chat_clear(hwnd: HWND) {
             st.history.clear();
         }
     });
-    // 「清除」同时清掉磁盘上的上次对话；否则下次开窗又回来了（2026-10-31 用户口径）。
+    // 「清除」同时清掉磁盘上的上次对话；否则下次开窗又回来了（用户口径）。
     save_history(&[]);
     unsafe {
         if let Ok(disp) = GetDlgItem(Some(hwnd), CI_DISPLAY) {
@@ -1294,8 +1334,13 @@ fn split_asset_rel(rel: &str) -> Option<(String, String, String)> {
     if feature.is_empty() || tail.is_empty() {
         return None;
     }
+    // 模型给出的路径只是“建议”，不得含 . / .. 或隐藏的盘符形态；
+    // 否则打开另存为对话框前的 create_dir_all 可能在 assets 根外创建目录。
+    if tail.iter().any(|p| p.is_empty() || *p == "." || *p == "..") || feature.contains(':') {
+        return None;
+    }
     let file = tail[tail.len() - 1].to_string();
-    if file.is_empty() {
+    if file.is_empty() || file.contains(':') {
         return None;
     }
     let sub = tail[..tail.len() - 1].join("/");
@@ -1312,7 +1357,7 @@ fn split_stem_ext(file: &str) -> (String, String) {
     }
 }
 
-/// 首个代码围栏（```）的语言 → 扩展名；没有围栏 / 未知语言 → txt（2026-10-08 用户定：
+/// 首个代码围栏（```）的语言 → 扩展名；没有围栏 / 未知语言 → txt（用户定：
 /// 默认要 .txt，不要 .md——普通说明文字用户拿记事本打开才是常态）。
 fn fenced_ext(reply: &str) -> &str {
     for line in reply.lines() {
@@ -1406,7 +1451,7 @@ fn trailing_break_units(units: &[u16]) -> usize {
 
 /// 往只读对话区追加一个消息块，**块与块之间恒为恰好一个空行**。
 ///
-/// 做法（2026-09-30 加固）：先把既有文本尾部所有换行剥干净（不管它们是历史
+/// 做法（加固）：先把既有文本尾部所有换行剥干净（不管它们是历史
 /// 遗留还是上一块自带），非空则补两个 `\r\n`（= 一个空行），再写块正文（不带
 /// 尾换行）。这样无论用户输入 / AI 回复 / 上一块尾部是什么样，结果都确定：
 /// `内容 / 空行 / 内容`。
@@ -1520,8 +1565,8 @@ mod tests {
     #[test]
     fn hover_leave_message_is_the_client_area_variant() {
         // ★ 回归锁：悬停变色后**不恢复**的真因是这里曾手写 0x02A2 —— 那是
-        //   `WM_NCMOUSELEAVE`（非客户区离开），按钮永远收不到，状态清不掉。
-        //   钉住数值，谁再把常量改回去都会红。
+        // `WM_NCMOUSELEAVE`（非客户区离开），按钮永远收不到，状态清不掉。
+        // 钉住数值，谁再把常量改回去都会红。
         assert_eq!(WM_MOUSELEAVE, 0x02A3);
         assert_ne!(WM_MOUSELEAVE, 0x02A2, "0x02A2 是 WM_NCMOUSELEAVE");
         assert_eq!(WM_MOUSEMOVE, 0x0200);
@@ -1581,7 +1626,7 @@ mod tests {
         dir.join("history.json")
     }
 
-    /// ★ 2026-10-31 用户口径：AI 对话要保留最后一次会话，误关窗口后能回来接着聊；
+    /// ★ 用户口径：AI 对话要保留最后一次会话，误关窗口后能回来接着聊；
     /// 只有「清除」才清空。这里钉住磁盘往返。
     #[test]
     fn history_roundtrips_through_disk() {
@@ -1646,7 +1691,7 @@ mod tests {
         assert!(p.starts_with(crate::core::paths::data_dir()));
     }
 
-    /// 通道顺序回归锁（2026-09-29）：[`win_util::colorref`] 收 `R,G,B,A`；写成
+    /// 通道顺序回归锁：[`win_util::colorref`] 收 `R,G,B,A`；写成
     /// `A,R,G,B` 会让正文近黑变亮红——症状是「颜色怪」而非报错，必须钉死在数字上
     /// （COLORREF = `0x00BBGGRR`，故 RGB(45,52,54) = `0x36342D`）。
     #[test]
@@ -1663,7 +1708,7 @@ mod tests {
         );
     }
 
-    /// 块间空行判据（2026-09-30）：剥尾换行 + 补两个换行的拼装结果必须恒为
+    /// 块间空行判据：剥尾换行 + 补两个换行的拼装结果必须恒为
     /// 「一个空行」——上一块带任意尾换行都不能叠出第二个空行。
     #[test]
     fn append_separator_is_exactly_one_blank_line() {
@@ -1710,7 +1755,7 @@ mod tests {
         assert_eq!(to_crlf("a\r\n\nb"), "a\r\n\r\nb");
     }
 
-    // ── 保存 / 复制回复（2026-10-08）─────────────────────────────────
+    // ── 保存 / 复制回复─────────────────────────────────
 
     /// UTF-16 切片：ASCII / BMP 中文 / 星形面（代理对）各来一刀；越界截断。
     #[test]
@@ -1811,7 +1856,7 @@ mod tests {
     }
 
     /// 围栏语言 → 扩展名：首个围栏生效，大小写不敏感；无围栏 / 未知语言 → txt 兜底，
-    /// ```md 显式声明时才给 md（2026-10-08 用户定：默认要 txt）。
+    /// ```md 显式声明时才给 md（用户定：默认要 txt）。
     #[test]
     fn fenced_ext_maps_language() {
         assert_eq!(fenced_ext("说明\n```lua\ncode\n```"), "lua");

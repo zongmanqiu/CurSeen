@@ -1,5 +1,3 @@
-// 本文件由 从 model.rs 纯移动拆出（零行为改动）。
-
 use std::collections::{BTreeMap, HashMap};
 
 use serde_json::json;
@@ -36,10 +34,10 @@ impl PanelModel {
         // ── 拖尾参数（动态，按选中特效 schema）──
         let effect_id = self.catalog.id_at(self.trail_effect.get());
         // 选中的特效变了 → 整批重建参数单元（host_signal 会随之重建页面段落）。
-        // ★ §38「只存当前方案」：切方案 = 旧方案的落盘参数**全部丢弃**，新方案从
-        //   脚本 schema 默认起步（清空 extra 里所有命名空间键后重建，单元 initial
-        //   即 schema 默认；随后写回循环发现 new==initial 不落键，配置保持干净）。
-        //   同一方案的调参照常保留，与旧语义的分界只在"切换"这一下。
+        // ★ 「只存当前方案」：切方案 = 旧方案的落盘参数**全部丢弃**，新方案从
+        // 脚本 schema 默认起步（清空 extra 里所有命名空间键后重建，单元 initial
+        // 即 schema 默认；随后写回循环发现 new==initial 不落键，配置保持干净）。
+        // 同一方案的调参照常保留，与旧语义的分界只在"切换"这一下。
         if effect_id != *self.last_effect.borrow() {
             *self.last_effect.borrow_mut() = effect_id.clone();
             let before = cfg.trail.trail_settings.extra.len();
@@ -60,8 +58,8 @@ impl PanelModel {
                 .collect::<Vec<_>>();
             self.effect_params.set(cells);
         }
-        // ★ 同口径对账（2026-09-28）：extra 的命名空间键只留**当前特效**的——切换事件
-        //   错过时（老配置残留、脚本被删）也兜得住。非命名空间键不属于任何脚本，保留。
+        // ★ 同口径对账：extra 的命名空间键只留**当前特效**的——切换事件
+        // 错过时（老配置残留、脚本被删）也兜得住。非命名空间键不属于任何脚本，保留。
         if !effect_id.is_empty() {
             let before = cfg.trail.trail_settings.extra.len();
             let prefix = format!("{effect_id}.");
@@ -129,8 +127,8 @@ impl PanelModel {
         }
 
         // ── Lua 扩展脚本卡片：每帧 diff 每张卡的参数写回 `config.lua_ext.params[id]`，
-        //   折叠态写回 `config.ui.expanded["lua.<id>"]`。包卡额外处理下拉选择与
-        //   `composite_active`：实际运行的是“当前子脚本 id”，不是包 id。
+        // 折叠态写回 `config.ui.expanded["lua.<id>"]`。包卡额外处理下拉选择与
+        // `composite_active`：实际运行的是“当前子脚本 id”，不是包 id。
         for card in self.lua_ext_cards.get() {
             if card.id.is_empty() {
                 continue;
@@ -147,9 +145,9 @@ impl PanelModel {
                 let child_id = effect.id.clone();
                 if *sel.current.borrow() != child_id {
                     *sel.current.borrow_mut() = child_id.clone();
-                    // ★ 2026-10-26 用户口径：包卡换子脚本 = 恢复该脚本的**出厂默认**，
-                    //   只保留“当前脚本”的设定。与内置鼠标特效卡片「切换即刷新」一致：
-                    //   先清掉本包所有子脚本的参数，再用空表重建 schema 默认。
+                    // ★ 用户口径：包卡换子脚本 = 恢复该脚本的**出厂默认**，
+                    // 只保留“当前脚本”的设定。与内置鼠标特效卡片「切换即刷新」一致：
+                    // 先清掉本包所有子脚本的参数，再用空表重建 schema 默认。
                     let prefix = format!("{}/", card.id);
                     cfg.lua_ext.params.retain(|id, _| !id.starts_with(&prefix));
                     let cells = effect
@@ -161,8 +159,8 @@ impl PanelModel {
                     changed = true;
                 }
                 // ★ 出厂固定点：下拉停在第一项时**不落盘**（缺键 = 默认第一项）。
-                //   否则任何 `Config::default()` 的 `from_config → apply_to` 都会因
-                //   包卡首次出现而写出一条 `pack_selected`，把"没动过"判成改动。
+                // 否则任何 `Config::default()` 的 `from_config → apply_to` 都会因
+                // 包卡首次出现而写出一条 `pack_selected`，把"没动过"判成改动。
                 let stored_sel = cfg.lua_ext.pack_selected.get(&card.id).cloned();
                 let is_default = child_id == sel.default_id;
                 if stored_sel.as_deref() != Some(child_id.as_str()) {
@@ -279,485 +277,13 @@ impl PanelModel {
             }
         }
 
-        // ── 悬浮标 ──
-        // 卡片开关 → hover_enabled；类型下拉 → hover_type（换类型时整批重建参数单元）；
-        // 参数单元只把**相对初值有变化**的键写回 hover_params[type]（未动的键留给脚本默认值，
-        // 也保证“开面板不改任何东西”不会产生伪落盘）。
-        if cfg.trail.hover_enabled != self.hover_enabled.get() {
-            cfg.trail.hover_enabled = self.hover_enabled.get();
-            changed = true;
-        }
-        let hover_id = self.hover_catalog.id_at(self.hover_type.get());
-        // ★ 换脚本即刷新（2026-09-28 用户口径）：配置里只保留**当前选中脚本**的参数。
-        //   其余条目——换掉的、老配置残留的带前缀键、脚本已被删除的——一律整条删除。
-        //   于是"切回来"也拿不到旧调参：每次选中都从脚本 schema 默认起步。
-        if !hover_id.is_empty() {
-            let before = cfg.trail.hover_params.len();
-            cfg.trail.hover_params.retain(|k, _| {
-                k == &hover_id || k.rsplit('/').next().is_some_and(|b| b == hover_id)
-            });
-            if cfg.trail.hover_params.len() != before {
-                changed = true;
-            }
-        }
-        if hover_id != *self.last_hover_type.borrow() {
-            *self.last_hover_type.borrow_mut() = hover_id.clone();
-            // 上面刚 prune 过，新选中脚本在配置里必然无键；这里显式传空表重建，
-            // 单元 initial 即 schema 默认——语义就是"切换 = 刷新"。
-            let cells = self
-                .hover_catalog
-                .schema_for(&hover_id)
-                .iter()
-                .map(|p| cell_from_param(p, &HashMap::new()))
-                .collect::<Vec<_>>();
-            self.hover_params.set(cells);
-        }
-        if cfg.trail.hover_type != hover_id {
-            cfg.trail.hover_type = hover_id.clone();
-            changed = true;
-        }
-        let mut hover_params_changed = false;
-        for cell in self.hover_params.get() {
-            let new_val: Value = match &cell {
-                EffectParamCell::Float {
-                    sig,
-                    text,
-                    min,
-                    max,
-                    step,
-                    decimals,
-                    ..
-                } => {
-                    // referee 现场读（`hover_extra` 的 entry 在 match 之后才建，这里
-                    // 不能提前持有可变借用）；没有键就回退 initial（见 helper 注释）。
-                    let empty = HashMap::new();
-                    let stored = cfg.trail.hover_params.get(&hover_id).unwrap_or(&empty);
-                    let q = float_param_sync(
-                        stored,
-                        cell.key(),
-                        &cell,
-                        sig,
-                        text,
-                        *min,
-                        *max,
-                        *step,
-                        *decimals,
-                    );
-                    json_decimal(q, *decimals)
-                }
-                EffectParamCell::Int {
-                    sig,
-                    text,
-                    min,
-                    max,
-                    ..
-                } => {
-                    let empty = HashMap::new();
-                    let stored = cfg.trail.hover_params.get(&hover_id).unwrap_or(&empty);
-                    let q =
-                        float_param_sync(stored, cell.key(), &cell, sig, text, *min, *max, 0.0, 0);
-                    json!(q.round() as i64)
-                }
-                EffectParamCell::Bool { sig, .. } => json!(sig.get()),
-                EffectParamCell::Choice { sig, choices, .. } => {
-                    json!(choices.get(sig.get()).cloned().unwrap_or_default())
-                }
-                EffectParamCell::Color { sig, alpha, .. } => json!(fmt_color(sig.get(), *alpha)),
-                // 同上：音效/目录是击键音效专用，保持 match 穷尽。
-                EffectParamCell::Sound { sig, choices, .. } => {
-                    json!(choices.get(sig.get()).cloned().unwrap_or_default())
-                }
-                EffectParamCell::Folder { sig, .. } => json!(sig.get()),
-                EffectParamCell::Image { sig, .. }
-                | EffectParamCell::Str { sig, .. }
-                | EffectParamCell::File { sig, .. }
-                | EffectParamCell::Hotkey { sig, .. } => json!(sig.get()),
-            };
-            // ★ 判据统一走 `apply_param_value`：与配置现值对账（见那里的注释）。
-            let hover_extra = cfg.trail.hover_params.entry(hover_id.clone()).or_default();
-            if apply_param_value(hover_extra, &cell, new_val, cell.key()) {
-                hover_params_changed = true;
-            }
-        }
-        // 一张参数都没剩下就把整张空表摘掉，别在 config.json 里留 `"ruler": {}`。
-        if cfg
-            .trail
-            .hover_params
-            .get(&hover_id)
-            .is_some_and(|m| m.is_empty())
-        {
-            cfg.trail.hover_params.remove(&hover_id);
-        }
-        if hover_params_changed {
-            changed = true;
-        }
-        // PNG 图片样式：写回图片标识（文件名或绝对路径）。
-        let hi = self.hover_image.get().trim().to_string();
-        if cfg.trail.hover_image != hi {
-            cfg.trail.hover_image = hi;
-            changed = true;
-        }
+        changed |= self.apply_hover(cfg);
 
-        // ── 点击效果（单卡：总开关 + 五键「关闭/效果」下拉，参数各自独立）──
-        // 总开关先落（AND 闸：运行期把 master 乘进每键 enabled，见
-        // `modules::trail::settings::from_config`）。
-        let master = self.ripple_master.get();
-        if cfg.trail.ripple_enabled != master {
-            cfg.trail.ripple_enabled = master;
-            changed = true;
-        }
-        for (i, key) in RIPPLE_KEYS.iter().enumerate() {
-            let ks = &self.ripple[i];
-            // ★ 先克隆出来在本地改，确实有变化才写回：`entry().or_default()` 会在
-            //   配置原本没有这条绑定时**无条件插入**一条默认记录，却不置 `changed`
-            //   （内存被改、版本不 bump、也不落盘）。改为"有变化才 insert"。
-            let had_entry = cfg.trail.ripple_bindings.contains_key(*key);
-            let mut entry = cfg
-                .trail
-                .ripple_bindings
-                .get(*key)
-                .cloned()
-                .unwrap_or_default();
-            // 组合下拉：0 = 关闭（只关 enabled）；1.. = 目录效果。
-            // ★ 关闭态沿用 `last_clickfx`（面板侧解析出的"当前脚本"，老配置 style 已在
-            //   建模时解析）而不是 entry.script——这样关闭不回写空串、参数单元不被
-            //   `schema_for("")` 清空，"上次的效果"也留在配置里，重选即回。
-            let script_id = if ks.combo.get() == 0 {
-                ks.last_clickfx.borrow().clone()
-            } else {
-                let n = self.clickfx_catalog.display_names().len();
-                self.clickfx_catalog
-                    .id_at((ks.combo.get() - 1).min(n.saturating_sub(1)))
-            };
-            let mut key_changed = apply_ripple_key(ks, &mut entry, &script_id);
-            if key_changed {
-                changed = true;
-            }
-            // 选中脚本变化 → 整批重建参数单元。
-            // ★ 只记录当前方案（2026-09-25 用户口径）：换效果先**清空** script_params
-            //   再从 schema 默认值重建。裸参数名共键的 map 若不清，ring 调过的 color
-            //   会种进 thin 的初值（跨效果泄漏），切回 ring 还会复活旧调参——等于
-            //   偷偷给每个效果记一套状态。换效果即弃；未动过的新参数也不落盘（写回
-            //   只落相对初值有变化的键）。关闭（combo=0）不算换效果：script 与参数
-            //   都保留（"关闭不丢上次的效果"，见上）。
-            if script_id != *self.ripple[i].last_clickfx.borrow() {
-                *self.ripple[i].last_clickfx.borrow_mut() = script_id.clone();
-                entry.script_params.clear();
-                let cells = self
-                    .clickfx_catalog
-                    .schema_for(&script_id)
-                    .iter()
-                    .map(|p| cell_from_param(p, &entry.script_params))
-                    .collect::<Vec<_>>();
-                self.ripple[i].clickfx_params.set(cells);
-            }
-            // 写回脚本参数（只写相对初值有变化的键，未动的键留给脚本默认值）。
-            let mut cf_changed = false;
-            for cell in self.ripple[i].clickfx_params.get() {
-                let new_val: Value = match &cell {
-                    EffectParamCell::Float {
-                        sig,
-                        text,
-                        min,
-                        max,
-                        step,
-                        decimals,
-                        ..
-                    } => {
-                        let q = float_param_sync(
-                            &entry.script_params,
-                            cell.key(),
-                            &cell,
-                            sig,
-                            text,
-                            *min,
-                            *max,
-                            *step,
-                            *decimals,
-                        );
-                        json_decimal(q, *decimals)
-                    }
-                    EffectParamCell::Int {
-                        sig,
-                        text,
-                        min,
-                        max,
-                        ..
-                    } => {
-                        let q = float_param_sync(
-                            &entry.script_params,
-                            cell.key(),
-                            &cell,
-                            sig,
-                            text,
-                            *min,
-                            *max,
-                            0.0,
-                            0,
-                        );
-                        json!(q.round() as i64)
-                    }
-                    EffectParamCell::Bool { sig, .. } => json!(sig.get()),
-                    EffectParamCell::Choice { sig, choices, .. } => {
-                        json!(choices.get(sig.get()).cloned().unwrap_or_default())
-                    }
-                    EffectParamCell::Color { sig, alpha, .. } => {
-                        json!(fmt_color(sig.get(), *alpha))
-                    }
-                    // 同上：音效/目录是击键音效专用，保持 match 穷尽。
-                    EffectParamCell::Sound { sig, choices, .. } => {
-                        json!(choices.get(sig.get()).cloned().unwrap_or_default())
-                    }
-                    EffectParamCell::Folder { sig, .. } => json!(sig.get()),
-                    EffectParamCell::Image { sig, .. }
-                    | EffectParamCell::Str { sig, .. }
-                    | EffectParamCell::File { sig, .. }
-                    | EffectParamCell::Hotkey { sig, .. } => json!(sig.get()),
-                };
-                // ★ 只有"配置里没有这个键 && 值等于初值"才跳过（与 `apply_param_value`
-                //   同一契约）。写成"等于初值就跳过"会让用户改走再改回来时，配置永久
-                //   停在中间值：界面显示初值、脚本仍读旧值。
-                if new_val == *cell.initial() && !entry.script_params.contains_key(cell.key()) {
-                    continue;
-                }
-                if entry.script_params.get(cell.key()) != Some(&new_val) {
-                    entry.script_params.insert(cell.key().to_string(), new_val);
-                    cf_changed = true;
-                    key_changed = true;
-                }
-            }
-            if cf_changed {
-                changed = true;
-            }
-            // 原本存在的条目原样写回（无变化也不会产生伪改动）；原本不存在时只有
-            // 真有变化才插入 —— 避免"打开面板就多出五条空绑定"。
-            if had_entry || key_changed {
-                cfg.trail.ripple_bindings.insert((*key).to_string(), entry);
-            }
-        }
+        changed |= self.apply_ripple(cfg);
 
-        // ── 点击声音（单卡：总开关 + 共享音量 + 五键「关闭/文件」下拉）──
-        let sound_len = self.sound_catalog.display_names().len();
-        // 共享音量（滑条装比例、配置装真实量纲；§35 三件套：文本赢时配置跟文本）：
-        // 写五键 + legacy 字段保持同步。
-        let vol = slider_pair_sync(
-            &self.sound_volume,
-            &self.sound_volume_text,
-            cfg.trail.sound_volume as f32,
-            0.0,
-            100.0,
-            1.0,
-            0,
-        )
-        .round()
-        .clamp(0.0, 100.0) as u32;
-        // ★ 共享音量的"基准"必须与 `fromcfg` 的初值来源一致（第一个启用键，否则
-        //   legacy 字段）。只有用户真的把滑条拖离基准时才向五键广播；否则打开面板
-        //   什么都不做，也会把老配置里各键不同的音量静默抹平并落盘。
-        let baseline = cfg
-            .trail
-            .sound_bindings
-            .values()
-            .find(|s| s.enabled)
-            .map(|s| s.volume)
-            .unwrap_or(cfg.trail.sound_volume);
-        let propagate_volume = vol != baseline;
-        for (i, key) in BUTTON_KEYS.iter().enumerate() {
-            let ks = &self.sound[i];
-            // 与波纹同一纪律：先克隆、有变化才写回，不在无变化时凭空插入默认绑定。
-            let had_entry = cfg.trail.sound_bindings.contains_key(*key);
-            let mut entry = cfg
-                .trail
-                .sound_bindings
-                .get(*key)
-                .cloned()
-                .unwrap_or_default();
-            // 组合下拉：0 = 关闭（只关 enabled，保留 entry.file——"上次的声音"）；
-            // 1.. = 目录文件（目录空时写空串，该键静音，而不是硬写不存在的名字）。
-            let file = if ks.combo.get() == 0 {
-                entry.file.clone()
-            } else if sound_len == 0 {
-                String::new()
-            } else {
-                self.sound_catalog
-                    .id_at((ks.combo.get() - 1).min(sound_len - 1))
-            };
-            let mut key_changed = apply_sound_key(ks, &mut entry, &file);
-            if propagate_volume && entry.volume != vol {
-                entry.volume = vol;
-                key_changed = true;
-            }
-            if key_changed {
-                changed = true;
-            }
-            if had_entry || key_changed {
-                cfg.trail.sound_bindings.insert((*key).to_string(), entry);
-            }
-        }
-        if cfg.trail.sound_volume != vol {
-            cfg.trail.sound_volume = vol;
-            changed = true;
-        }
-        let master = self.sound_master.get();
-        if cfg.trail.sound_enabled != master {
-            cfg.trail.sound_enabled = master;
-            changed = true;
-        }
+        changed |= self.apply_sound(cfg);
 
-        // ── 击键回显 ──
-        if cfg.key_display.enabled != self.enabled_key.get() {
-            cfg.key_display.enabled = self.enabled_key.get();
-            changed = true;
-        }
-        let k = &mut cfg.key_display;
-        let pl = pick(PLACEMENTS, self.placement.get());
-        if k.placement != pl {
-            k.placement = pl;
-            changed = true;
-        }
-        macro_rules! seti {
-            ($field:ident, $expr:expr) => {{
-                let v = $expr;
-                if k.$field != v {
-                    k.$field = v;
-                    changed = true;
-                }
-            }};
-        }
-        macro_rules! setkf {
-            ($field:ident, $expr:expr, $eps:expr) => {{
-                let v = $expr;
-                if (k.$field - v).abs() > $eps {
-                    k.$field = v;
-                    changed = true;
-                }
-            }};
-        }
-        // ☆ 2026-09-21 偏移收敛：面板只露「水平偏移 / 垂直偏移」两根（与画中画
-        //   放大同型），在这里按方位映射到旧的四字段：水平写到方位选中的
-        //   那根（left 或 right），垂直写到 top/bottom 中的那根；对侧恒 0。
-        //   落盘结构不动（老配置升级不丢值，四根各自的历史值继续存在）。
-        //   §35 三件套：基准取方位选中那根的配置现值（与信号初始化同源），
-        //   对账走 `slider_pair_sync`（文本赢时配置跟文本）。
-        let kd_pl = pick(PLACEMENTS, self.placement.get());
-        let kd_left = kd_pl.ends_with("left");
-        let kd_top = kd_pl.starts_with("top");
-        let kd_h = slider_pair_sync(
-            &self.offset_left,
-            &self.offset_left_text,
-            (if kd_left {
-                k.left_offset
-            } else {
-                k.right_offset
-            }) as f32,
-            0.0,
-            50.0,
-            1.0,
-            0,
-        )
-        .round() as i32;
-        let kd_v = slider_pair_sync(
-            &self.offset_bottom,
-            &self.offset_bottom_text,
-            (if kd_top {
-                k.top_offset
-            } else {
-                k.bottom_offset
-            }) as f32,
-            0.0,
-            50.0,
-            1.0,
-            0,
-        )
-        .round() as i32;
-        seti!(top_offset, if kd_top { kd_v } else { 0 });
-        seti!(bottom_offset, if kd_top { 0 } else { kd_v });
-        seti!(left_offset, if kd_left { kd_h } else { 0 });
-        seti!(right_offset, if kd_left { 0 } else { kd_h });
-        seti!(
-            popup_width,
-            slider_pair_sync(
-                &self.popup_width,
-                &self.popup_width_text,
-                k.popup_width as f32,
-                5.0,
-                50.0,
-                1.0,
-                0,
-            )
-            .round() as u32
-        );
-        setkf!(
-            opacity,
-            slider_pair_sync(
-                &self.key_opacity,
-                &self.key_opacity_text,
-                k.opacity,
-                0.05,
-                1.0,
-                0.01,
-                2,
-            ),
-            1e-3
-        );
-        seti!(
-            fade_delay,
-            slider_pair_sync(
-                &self.fade_delay,
-                &self.fade_delay_text,
-                k.fade_delay as f32,
-                1.0,
-                30.0,
-                1.0,
-                0,
-            )
-            .round() as u32
-        );
-        setkf!(
-            merge_interval,
-            slider_pair_sync(
-                &self.merge_interval,
-                &self.merge_interval_text,
-                k.merge_interval,
-                0.5,
-                10.0,
-                0.1,
-                1,
-            ),
-            1e-3
-        );
-        seti!(
-            font_size,
-            slider_pair_sync(
-                &self.font_size,
-                &self.font_size_text,
-                k.font_size as f32,
-                8.0,
-                72.0,
-                1.0,
-                0,
-            )
-            .round() as u32
-        );
-        for (field, sig) in [
-            (&mut k.font_color, self.color_font),
-            (&mut k.fun_color, self.color_fun),
-            (&mut k.symbol_color, self.color_symbol),
-            (&mut k.bg_color, self.color_bg),
-        ] {
-            let v = color_to_array(sig.get());
-            if *field != v {
-                *field = v;
-                changed = true;
-            }
-        }
-        let dm = pick(DISPLAY_MODES, self.display_mode.get());
-        if k.display_mode != dm {
-            k.display_mode = dm;
-            changed = true;
-        }
-        // （旧「鼠标按键」开关已删：运行时由 display_mode 派生 show_mouse，
-        //   见 key_display::settings::from_config——面板不再有这个信号。）
+        changed |= self.apply_key_display(cfg);
         // ── 屏幕标注 ──
         if cfg.drawing.enabled != self.enabled_draw.get() {
             cfg.drawing.enabled = self.enabled_draw.get();
@@ -946,6 +472,20 @@ impl PanelModel {
             .copied()
             .unwrap_or(crate::core::config::DEFAULT_PIN_RING_CAP);
         seti2!(shot.pin_ring_cap, pin_cap);
+        // 截图边框：档位存下标 → 档位表值；颜色回写走 `color_hex`
+        // （不透明 = 6 位、带透明 = 8 位）而不是 `fmt_like`——那个按**存量串的位数**
+        // 回写，存量是 6 位时会把用户刚选的透明度悄悄吞掉；`color_hex` 与 `hex_to_color`
+        // 严格互逆，来回一遍串不变，同样满足"打开面板什么都不动 = 不落盘"的既有纪律。
+        let border_mode = crate::core::config::BORDER_MODE_VALUES
+            .get(self.shot_border_mode.get())
+            .copied()
+            .unwrap_or(crate::core::config::BORDER_MODE_VALUES[0]);
+        seti2!(shot.border_mode, border_mode.to_string());
+        seti2!(shot.border_color, color_hex(self.shot_border_color.get()));
+        seti2!(
+            shot.border_color_outer,
+            color_hex(self.shot_border_color_outer.get())
+        );
 
         // ── 屏幕页：视频录制 ──
         macro_rules! setbool {
@@ -962,7 +502,7 @@ impl PanelModel {
         setstr!(rec.hotkey, self.hk_record);
         setstr!(rec.region_hotkey, self.hk_record_region);
         setstr!(rec.trim_hotkey, self.hk_record_trim);
-        // 纯录音（#3；2026-11-16 用户口径：仅录音行进本卡，无独立开关）：
+        // 纯录音（#3；用户口径：仅录音行进本卡，无独立开关）：
         // 音源/降噪沿用 rec.record_mic 等；enabled 已删，空串即停用。
         setstr!(rec.audio.hotkey, self.hk_record_audio);
         // 帧率存下标、取值走换算表（见 `RECORD_FPS_VALUES`）：以后想改档位只动表。
@@ -1036,6 +576,18 @@ impl PanelModel {
         );
         setbool!(gif.show_cursor, self.gif_cursor);
         setbool!(gif.loop_forever, self.gif_loop);
+        // GIF 边框线：独立配置（`gif.border_*`），与截图卡的边框互不联动。
+        // 颜色回写用 `color_hex`（理由见截图边框那段）。
+        let gif_border_mode = crate::core::config::BORDER_MODE_VALUES
+            .get(self.gif_border_mode.get())
+            .copied()
+            .unwrap_or(crate::core::config::BORDER_MODE_VALUES[0]);
+        seti2!(gif.border_mode, gif_border_mode.to_string());
+        seti2!(gif.border_color, color_hex(self.gif_border_color.get()));
+        seti2!(
+            gif.border_color_outer,
+            color_hex(self.gif_border_color_outer.get())
+        );
 
         // ── 虚拟键盘 ──
         // 方案 id 从面板构建时那份快照里取（目录即来源，见 `PanelModel::vk_schemes`）。
@@ -1046,10 +598,10 @@ impl PanelModel {
             .map(|e| e.id.clone())
             .unwrap_or_else(|| "curseen_default".into());
         // ★ `fixed`（固定风格布局）与 `style_key` 前移——清覆盖的目标键
-        //   必须和落盘/读取用的是**同一个键**。此前 bundle 布局的覆盖存在 vkl 下、
-        //   却被 `remove(&selected_style)` 清向风格下拉的 id：切进 bundle 清错键，
-        //   既清不掉 bundle 自己的覆盖，还可能误伤同名基础风格。bundle 的风格下拉
-        //   本就隐藏、"切换风格"不是用户动作，改为只在非 fixed 时清目标风格。
+        // 必须和落盘/读取用的是**同一个键**。此前 bundle 布局的覆盖存在 vkl 下、
+        // 却被 `remove(&selected_style)` 清向风格下拉的 id：切进 bundle 清错键，
+        // 既清不掉 bundle 自己的覆盖，还可能误伤同名基础风格。bundle 的风格下拉
+        // 本就隐藏、"切换风格"不是用户动作，改为只在非 fixed 时清目标风格。
         let fixed = self
             .vk_fixed_layouts
             .get(self.vk_layout.get())
@@ -1061,7 +613,7 @@ impl PanelModel {
             selected_style.clone()
         };
         // ★ 切换风格 = 从该风格的原始声明重新开始：清掉它上次的覆盖。
-        //   只清目标风格，其他风格的调色、布局 params、窗口参数都不动。
+        // 只清目标风格，其他风格的调色、布局 params、窗口参数都不动。
         let style_switched = cfg.virtual_keyboard.style != selected_style;
         if style_switched {
             {
@@ -1073,10 +625,10 @@ impl PanelModel {
             }
             changed = true;
         }
-        // ★ 切布局 / 切风格都要重建控件表（2026-11-25 用户口径）：每份 sc 的
-        //   signal 是建表那一刻的快照。不重建的话，切到新布局后那份"陈旧默认"
-        //   会在下面的对账里被当成"用户改回默认"，把已保存的风格覆盖删掉。
-        //   ★ 清覆盖只发生在上面的 style_switched 分支——重建本身绝不清。
+        // ★ 切布局 / 切风格都要重建控件表（用户口径）：每份 sc 的
+        // signal 是建表那一刻的快照。不重建的话，切到新布局后那份"陈旧默认"
+        // 会在下面的对账里被当成"用户改回默认"，把已保存的风格覆盖删掉。
+        // ★ 清覆盖只发生在上面的 style_switched 分支——重建本身绝不清。
         let built_style_idx = self.vk_style.get();
         if self.vk_layout.get() != self.vk_layout_built.get()
             || built_style_idx != self.vk_style_built.get()
@@ -1104,7 +656,7 @@ impl PanelModel {
             changed = true;
         }
         // ☆ 与击键回显同款收敛：两根信号按方位映射到四字段，对侧恒 0。
-        //   §35 三件套：基准取方位选中那根的配置现值，对账走 `slider_pair_sync`。
+        // 三件套：基准取方位选中那根的配置现值，对账走 `slider_pair_sync`。
         let vk_left = vk.placement.ends_with("left");
         let vk_top = vk.placement.starts_with("top");
         let vk_h = slider_pair_sync(
@@ -1138,11 +690,11 @@ impl PanelModel {
         seti2!(vk.left_offset, if vk_left { vk_h } else { 0.0 });
         seti2!(vk.right_offset, if vk_left { 0.0 } else { vk_h });
         // ★ 只保留**当前所选布局**的窗口控件值。风格覆盖口径（修正，旧注释
-        //   写反过）：切入某风格即清掉它的覆盖（见上方 `style_switched`，行为由
-        //   `vk_switching_style_resets_target_overrides_to_defaults` 钉住）——
-        //   "切换 = 从该风格的原始声明重新开始"，**不会**保留各风格调过的调色。
-        // ★ 每个布局的窗口项桶互不干涉（2026-11-25 用户口径）：只重建当前布局那一桶，
-        //   别把切走布局的已保存值一起清掉（切风格仍由上面的 style_switched 清风格覆盖）。
+        // 写反过）：切入某风格即清掉它的覆盖（见上方 `style_switched`，行为由
+        // `vk_switching_style_resets_target_overrides_to_defaults` 钉住）——
+        // "切换 = 从该风格的原始声明重新开始"，**不会**保留各风格调过的调色。
+        // ★ 每个布局的窗口项桶互不干涉（用户口径）：只重建当前布局那一桶，
+        // 别把切走布局的已保存值一起清掉（切风格仍由上面的 style_switched 清风格覆盖）。
         let mut params: BTreeMap<String, BTreeMap<String, ParamValue>> = vk.params.clone();
         params.remove(&vkl);
         // 已有覆盖先原样保留：面板只生成风格声明过的组，没进面板的旧叶子覆盖
@@ -1161,14 +713,14 @@ impl PanelModel {
             for it in items {
                 let is_style = it.def.bind.style_path().is_some();
                 // ★ 切换风格这一帧 `vk_controls` 还是旧风格的：它的样式值绝不能
-                //   写进新风格的覆盖表，否则新风格一上来就带着旧风格参数。
+                // 写进新风格的覆盖表，否则新风格一上来就带着旧风格参数。
                 if is_style && style_switched {
                     continue;
                 }
                 let cur = match &it.sig {
                     // ★ 滑块里是比例，落盘要还原成真实量纲（并按 step 吸附）；
-                    //   文本框键入时"文本赢"（与脚本参数 float_param_sync 同判据：
-                    //   文本可解析、与当前滑条值不同、且滑条值仍贴着基准 → 文本引起）。
+                    // 文本框键入时"文本赢"（与脚本参数 float_param_sync 同判据：
+                    // 文本可解析、与当前滑条值不同、且滑条值仍贴着基准 → 文本引起）。
                     VkControlSignal::Range(s, text) => {
                         let (min, max, step, decimals) = match it.def.kind {
                             crate::modules::virtual_keyboard::vk_config::ControlKind::Range {
@@ -1181,8 +733,8 @@ impl PanelModel {
                             _ => (0.0, 1.0, 0.0, 0),
                         };
                         // ★ 基准 = **配置现值**（上次落盘的值；没写过则方案默认）。
-                        //   用方案默认当基准会留下第二个 bug：拖过一次滑条后 `sv ≠ 默认`，
-                        //   判据里的"滑条没动"恒为假 → 之后往输入框打字永远不生效。
+                        // 用方案默认当基准会留下第二个 bug：拖过一次滑条后 `sv ≠ 默认`，
+                        // 判据里的"滑条没动"恒为假 → 之后往输入框打字永远不生效。
                         let base = if is_style {
                             vk.style_overrides
                                 .get(&style_key)
@@ -1197,19 +749,19 @@ impl PanelModel {
                         .or_else(|| it.def.default.as_f32())
                         .unwrap_or(min);
                         // ★ 与鼠标页逐字同款：走 `slider_pair_sync` 正本——它负责
-                        //   ① 滑条动了把镜像文本回写成新值（本卡此前缺的就是这一句，
-                        //      症状"拖动有效果、输入框数字不变"）；② 按 step 吸附；
-                        //   ③ 文本赢时把滑条跳过去。此前这里手抄了一份判据，抄漏了 ①②。
+                        // ① 滑条动了把镜像文本回写成新值（本卡此前缺的就是这一句，
+                        // 症状"拖动有效果、输入框数字不变"）；② 按 step 吸附；
+                        // ③ 文本赢时把滑条跳过去。此前这里手抄了一份判据，抄漏了 ①②。
                         ParamValue::Float(slider_pair_sync(s, text, base, min, max, step, decimals))
                     }
                     VkControlSignal::Bool(s) => ParamValue::Bool(s.get()),
                     VkControlSignal::Color(s) => ParamValue::Color(color_hex(s.get())),
                     VkControlSignal::Choice(s, options) => {
                         // ★ options[0] 是「无（矢量绘制）」显示标签，落盘必须是
-                        //   空串（`style.rs` 靠空串清掉继承链上的图）；此前把标签本身
-                        //   当值写进配置，配置里躺着一个不可能存在的文件名，且「选无」
-                        //   永远压不掉风格声明的图。信号侧（`helpers.rs` 的 control_signal Choice 构造）同样
-                        //   以「值不在选项里 → 下标 0」回空串，两边闭合。
+                        // 空串（`style.rs` 靠空串清掉继承链上的图）；此前把标签本身
+                        // 当值写进配置，配置里躺着一个不可能存在的文件名，且「选无」
+                        // 永远压不掉风格声明的图。信号侧（`helpers.rs` 的 control_signal Choice 构造）同样
+                        // 以「值不在选项里 → 下标 0」回空串，两边闭合。
                         ParamValue::Str(if s.get() == 0 {
                             String::new()
                         } else {
@@ -1251,6 +803,345 @@ impl PanelModel {
         setbool!(vk.click_through, self.vk_click_through);
         setbool!(cfg.overlay.always_on_top, self.vk_always_on_top);
         setbool!(cfg.overlay.avoid_fullscreen, self.vk_fullscreen_avoid);
+        // ── 键盘桌宠 ──
+        setbool!(cfg.keyboard_pet.enabled, self.keyboard_pet_enabled);
+        let idx = self.keyboard_pet_skin.get();
+        if let Some(name) = self.keyboard_pet_skin_names.get().get(idx) {
+            if &cfg.keyboard_pet.skin != name {
+                cfg.keyboard_pet.skin = name.clone();
+                changed = true;
+            }
+        }
+        // 三类可组合资源 + 行为：下拉项就是目录里的文件名（随包默认叫 `default`），
+        // 选中哪个就把哪个 id 写回配置，没有"首项写空串"的特殊口径。
+        // 桌宠布局走自己的 `KeyboardPet/layouts/`（与虚拟键盘解耦）；id 从面板
+        // 构建时的 `pet_schemes` 快照取，不在这里重新扫盘。
+        let li = self.keyboard_pet_layout.get();
+        let layout_id = self
+            .pet_schemes
+            .get(li)
+            .map(|e| e.id.clone())
+            .unwrap_or_default();
+        if cfg.keyboard_pet.layout != layout_id {
+            cfg.keyboard_pet.layout = layout_id;
+            changed = true;
+        }
+        let behavior_names = self.keyboard_pet_behavior_names.get();
+        let weapon_names = self.keyboard_pet_weapon_sheet_names.get();
+        let emote_names = self.keyboard_pet_emote_sheet_names.get();
+        let particle_names = self.keyboard_pet_particle_sheet_names.get();
+        let mut write_asset = |cfg_id: &mut String, kind: KeyboardPetAssetKind, index: usize| {
+            // 名称表由目录监听在 250ms 对账里刷新（见 `reload_asset_lists`），
+            // 这里只读当前快照，不在每帧 apply 里重新 read_dir/排序。
+            let names = match kind {
+                KeyboardPetAssetKind::Behavior => &behavior_names,
+                KeyboardPetAssetKind::Weapon => &weapon_names,
+                KeyboardPetAssetKind::Emote => &emote_names,
+                KeyboardPetAssetKind::Particle => &particle_names,
+                KeyboardPetAssetKind::Skin => return,
+            };
+            let id = names.get(index).cloned().unwrap_or_default();
+            if *cfg_id != id {
+                *cfg_id = id;
+                changed = true;
+            }
+        };
+        write_asset(
+            &mut cfg.keyboard_pet.behavior,
+            KeyboardPetAssetKind::Behavior,
+            self.keyboard_pet_behavior.get(),
+        );
+        write_asset(
+            &mut cfg.keyboard_pet.weapon_sheet,
+            KeyboardPetAssetKind::Weapon,
+            self.keyboard_pet_weapon_sheet.get(),
+        );
+        write_asset(
+            &mut cfg.keyboard_pet.emote_sheet,
+            KeyboardPetAssetKind::Emote,
+            self.keyboard_pet_emote_sheet.get(),
+        );
+        write_asset(
+            &mut cfg.keyboard_pet.particle_sheet,
+            KeyboardPetAssetKind::Particle,
+            self.keyboard_pet_particle_sheet.get(),
+        );
+        // 形象调参：信号是 0..1 比例，统一经 slider_pair_sync 还原真实量纲，
+        // 并处理“拖滑条 / 输入框打字”谁是本次变化来源。
+        setbool!(cfg.keyboard_pet.emotes, self.keyboard_pet_emotes);
+        // 常驻眼睛表情：下拉索引 → config 字符串（未命中回落 normal）。
+        let expr = KBPET_EYE_STATES
+            .get(self.keyboard_pet_expression.get())
+            .copied()
+            .unwrap_or("normal")
+            .to_string();
+        if cfg.keyboard_pet.expression != expr {
+            cfg.keyboard_pet.expression = expr;
+            changed = true;
+        }
+        let hue = slider_pair_sync(
+            &self.keyboard_pet_hue,
+            &self.keyboard_pet_hue_text,
+            cfg.keyboard_pet.hue_rotate,
+            -180.0,
+            180.0,
+            1.0,
+            0,
+        );
+        if (cfg.keyboard_pet.hue_rotate - hue).abs() > 1e-4 {
+            cfg.keyboard_pet.hue_rotate = hue;
+            changed = true;
+        }
+        let mut set_rot = |sig: &Signal<f32>, txt: &Signal<String>, cur: &mut f32| {
+            let v = slider_pair_sync(sig, txt, *cur, -180.0, 180.0, 1.0, 0);
+            if (*cur - v).abs() > 1e-4 {
+                *cur = v;
+                changed = true;
+            }
+        };
+        set_rot(
+            &self.keyboard_pet_rot_x,
+            &self.keyboard_pet_rot_x_text,
+            &mut cfg.keyboard_pet.view_rot_x,
+        );
+        set_rot(
+            &self.keyboard_pet_rot_y,
+            &self.keyboard_pet_rot_y_text,
+            &mut cfg.keyboard_pet.view_rot_y,
+        );
+        set_rot(
+            &self.keyboard_pet_rot_z,
+            &self.keyboard_pet_rot_z_text,
+            &mut cfg.keyboard_pet.view_rot_z,
+        );
+        // 键盘风格：alpha=0 表示"未设置"，写回空串让内建默认生效。
+        let mut set_color = |slot: &mut String, c: windui::geometry::Color| {
+            let next = if c.a == 0 {
+                String::new()
+            } else {
+                color_hex(c)
+            };
+            if !same_color(slot, &next) {
+                *slot = next;
+                changed = true;
+            }
+        };
+        set_color(
+            &mut cfg.keyboard_pet.key_fill,
+            self.keyboard_pet_key_fill.get(),
+        );
+        set_color(
+            &mut cfg.keyboard_pet.key_fill_pressed,
+            self.keyboard_pet_key_pressed.get(),
+        );
+        set_color(
+            &mut cfg.keyboard_pet.key_border,
+            self.keyboard_pet_key_border.get(),
+        );
+        set_color(
+            &mut cfg.keyboard_pet.key_text,
+            self.keyboard_pet_key_text.get(),
+        );
+        set_color(
+            &mut cfg.keyboard_pet.frame_fill,
+            self.keyboard_pet_frame_fill.get(),
+        );
+        // 气泡颜色/字色也走同一个 set_color（闭包借用 changed，集中在此调用完）。
+        set_color(
+            &mut cfg.keyboard_pet.bubble_fill,
+            self.keyboard_pet_bubble_fill.get(),
+        );
+        set_color(
+            &mut cfg.keyboard_pet.bubble_text,
+            self.keyboard_pet_bubble_text.get(),
+        );
+        set_color(
+            &mut cfg.keyboard_pet.bubble_border,
+            self.keyboard_pet_bubble_border.get(),
+        );
+        // 圆角：0 = 直角（合法值必须落盘）；配置"未设置"（负数）时滑条显示的是
+        // 内建默认——只有用户真的偏离默认才写回，否则"打开面板就算改过"。
+        let radius_eff = if cfg.keyboard_pet.key_radius < 0.0 {
+            crate::core::config::KEYBOARD_PET_DEFAULT_KEY_RADIUS
+        } else {
+            cfg.keyboard_pet.key_radius
+        };
+        let radius = slider_pair_sync(
+            &self.keyboard_pet_key_radius,
+            &self.keyboard_pet_key_radius_text,
+            radius_eff,
+            0.0,
+            0.5,
+            0.01,
+            2,
+        );
+        if (radius_eff - radius).abs() > 1e-4 {
+            cfg.keyboard_pet.key_radius = radius;
+            changed = true;
+        }
+        // 按键字大小：配置 0 是"内建默认"哨兵（KEYBOARD_PET_KEY_FONT_RATIO_DEFAULT），
+        // 滑杆量程 0.2~0.8；对账用等效默认值——用户不动滑杆就不会把哨兵冲成数值。
+        let font_cur = if cfg.keyboard_pet.key_font_ratio > 0.0 {
+            cfg.keyboard_pet.key_font_ratio
+        } else {
+            crate::core::config::KEYBOARD_PET_KEY_FONT_RATIO_DEFAULT
+        };
+        let font = slider_pair_sync(
+            &self.keyboard_pet_key_font,
+            &self.keyboard_pet_key_font_text,
+            font_cur,
+            0.2,
+            0.8,
+            0.01,
+            2,
+        );
+        if (font_cur - font).abs() > 1e-4 {
+            cfg.keyboard_pet.key_font_ratio = font;
+            changed = true;
+        }
+        // 气泡字号：20 = 内建默认（落 0），其它落实际值。set_color 闭包已用完、
+        // changed 借用结束，这里可以自由写。
+        let bubble_font_now = if cfg.keyboard_pet.bubble_font <= 0.0 {
+            20.0
+        } else {
+            cfg.keyboard_pet.bubble_font
+        };
+        let bubble_font = slider_pair_sync(
+            &self.keyboard_pet_bubble_font,
+            &self.keyboard_pet_bubble_font_text,
+            bubble_font_now,
+            12.0,
+            40.0,
+            1.0,
+            0,
+        );
+        let bubble_font_store = if (bubble_font - 20.0).abs() < 0.5 {
+            0.0
+        } else {
+            bubble_font
+        };
+        if (cfg.keyboard_pet.bubble_font - bubble_font_store).abs() > 1e-4 {
+            cfg.keyboard_pet.bubble_font = bubble_font_store;
+            changed = true;
+        }
+        // Q 弹速率：0 = 关闭，1~10 速度倍率（5.0 出厂）。0 原样落盘，不再回落默认。
+        let jelly_speed = slider_pair_sync(
+            &self.keyboard_pet_jelly_speed,
+            &self.keyboard_pet_jelly_speed_text,
+            cfg.keyboard_pet.jelly_speed,
+            0.0,
+            10.0,
+            0.1,
+            1,
+        );
+        if (cfg.keyboard_pet.jelly_speed - jelly_speed).abs() > 1e-4 {
+            cfg.keyboard_pet.jelly_speed = jelly_speed;
+            changed = true;
+        }
+        // 两个独立比例（2026-12-09 取代总缩放）：人物 / 键盘各自写回配置。
+        // 画布基准 `width_pct` 不再由面板改动（保留出厂 28% 兼容老配置）。
+        let pet_scale = slider_pair_sync(
+            &self.keyboard_pet_pet_scale,
+            &self.keyboard_pet_pet_scale_text,
+            cfg.keyboard_pet.pet_scale,
+            0.1,
+            5.0,
+            0.01,
+            2,
+        );
+        if (cfg.keyboard_pet.pet_scale - pet_scale).abs() > 1e-4 {
+            cfg.keyboard_pet.pet_scale = pet_scale;
+            changed = true;
+        }
+        // 活动宽度 / 走动等待：都从面板滑条写回，范围与滑条一致。
+        let activity = slider_pair_sync(
+            &self.keyboard_pet_activity_width,
+            &self.keyboard_pet_activity_width_text,
+            cfg.keyboard_pet.activity_width,
+            1.0,
+            10.0,
+            1.0,
+            0,
+        );
+        if (cfg.keyboard_pet.activity_width - activity).abs() > 1e-4 {
+            cfg.keyboard_pet.activity_width = activity;
+            changed = true;
+        }
+        let wander_wait = slider_pair_sync(
+            &self.keyboard_pet_wander_wait,
+            &self.keyboard_pet_wander_wait_text,
+            cfg.keyboard_pet.wander_wait_sec,
+            5.0,
+            30.0,
+            1.0,
+            0,
+        );
+        if (cfg.keyboard_pet.wander_wait_sec - wander_wait).abs() > 1e-4 {
+            cfg.keyboard_pet.wander_wait_sec = wander_wait;
+            changed = true;
+        }
+        let key_size = slider_pair_sync(
+            &self.keyboard_pet_key_size,
+            &self.keyboard_pet_key_size_text,
+            cfg.keyboard_pet.key_size,
+            6.0,
+            72.0,
+            1.0,
+            0,
+        );
+        if (cfg.keyboard_pet.key_size - key_size).abs() > 1e-4 {
+            cfg.keyboard_pet.key_size = key_size;
+            changed = true;
+        }
+        // 人物与键盘距离（人物高度 %，-50~100；负值 = 键盘叠到脚上）。
+        let kb_gap = slider_pair_sync(
+            &self.keyboard_pet_kb_gap,
+            &self.keyboard_pet_kb_gap_text,
+            cfg.keyboard_pet.kb_gap_pct,
+            -200.0,
+            200.0,
+            1.0,
+            0,
+        );
+        if (cfg.keyboard_pet.kb_gap_pct - kb_gap).abs() > 1e-4 {
+            cfg.keyboard_pet.kb_gap_pct = kb_gap;
+            changed = true;
+        }
+        // 偏移（占屏幕宽/高百分比，-25~25）。
+        let ox = slider_pair_sync(
+            &self.keyboard_pet_offset_x,
+            &self.keyboard_pet_offset_x_text,
+            cfg.keyboard_pet.offset_x_pct,
+            -25.0,
+            25.0,
+            0.1,
+            1,
+        );
+        if (cfg.keyboard_pet.offset_x_pct - ox).abs() > 1e-4 {
+            cfg.keyboard_pet.offset_x_pct = ox;
+            changed = true;
+        }
+        let oy = slider_pair_sync(
+            &self.keyboard_pet_offset_y,
+            &self.keyboard_pet_offset_y_text,
+            cfg.keyboard_pet.offset_y_pct,
+            -25.0,
+            25.0,
+            0.1,
+            1,
+        );
+        if (cfg.keyboard_pet.offset_y_pct - oy).abs() > 1e-4 {
+            cfg.keyboard_pet.offset_y_pct = oy;
+            changed = true;
+        }
+        let place = crate::ui::model::PLACEMENTS
+            .get(self.keyboard_pet_placement.get())
+            .copied()
+            .unwrap_or("bottom_right");
+        if cfg.keyboard_pet.placement != place {
+            cfg.keyboard_pet.placement = place.to_string();
+            changed = true;
+        }
         // ── 全局 ──
         let ph = self.panel_hotkey.get().trim().to_string();
         if cfg.global.panel_hotkey != ph {
@@ -1258,7 +1149,7 @@ impl PanelModel {
             changed = true;
         }
 
-        // ── 计时器（§1 #15）：状态机在 runtime，配置存"模式 + 时长 + 位置/大小"。──
+        // ── 计时器：状态机在 runtime，配置存"模式 + 时长 + 位置/大小"。──
         setbool!(cfg.global.timer.enabled, self.timer_enabled);
         let th = self.hk_timer.get().trim().to_string();
         if cfg.global.timer.hotkey != th {
@@ -1273,19 +1164,19 @@ impl PanelModel {
             cfg.global.timer.mode = mode.to_string();
             changed = true;
         }
-        // ── 计时器时长：滑条 + 数值输入框双入口（2026-09-25）──
+        // ── 计时器时长：滑条 + 数值输入框双入口──
         // 输入框补滑条的精度短板（1–3600 秒量程下 1px ≈ 18s，点不到精确秒）。
         // 两个控件绑两个信号（f32 滑条 / String 文本），这里对账：**谁与配置偏离
         // 谁赢**（一次同步只有一个入口在变），另一侧回写：
-        //   · 滑条刚拖动（滑条值 ≠ 配置）：配置跟滑条，文本回写成新值；
-        //   · 文本刚编辑成合法数字且 ≠ 滑条刻度（此时滑条值必 = 配置 ⇒ 滑条没动）：
-        //     配置跟文本，滑条信号跳过去；文本**不回写**——"0300" 这类中间态原样
-        //     保留，不打断输入；
-        //   · 文本是空串 / 非数字 / 超 u64（打字中间态）：忽略，配置与滑条不动，
-        //     也**不**把文本回写成旧值（清空重输不被同步进程打架）。
+        // · 滑条刚拖动（滑条值 ≠ 配置）：配置跟滑条，文本回写成新值；
+        // · 文本刚编辑成合法数字且 ≠ 滑条刻度（此时滑条值必 = 配置 ⇒ 滑条没动）：
+        // 配置跟文本，滑条信号跳过去；文本**不回写**——"0300" 这类中间态原样
+        // 保留，不打断输入；
+        // · 文本是空串 / 非数字 / 超 u64（打字中间态）：忽略，配置与滑条不动，
+        // 也**不**把文本回写成旧值（清空重输不被同步进程打架）。
         // ★ 对账走 `slider_pair_sync` 正本（与其余 39 处三件套同一套判据）——
-        //   此前这里手抄了一份 u64 版，抄一份就多一份漂移风险（虚拟键盘那次漏抄
-        //   "滑条动 → 文本回写"就是这么来的）。u64 只在出口取整 + 钳制。
+        // 此前这里手抄了一份 u64 版，抄一份就多一份漂移风险（虚拟键盘那次漏抄
+        // "滑条动 → 文本回写"就是这么来的）。u64 只在出口取整 + 钳制。
         let td = slider_pair_sync(
             &self.timer_duration,
             &self.timer_duration_text,
@@ -1301,7 +1192,7 @@ impl PanelModel {
             cfg.global.timer.duration_sec = td;
             changed = true;
         }
-        // 锚点 / 偏移 / 字号（2026-09-25）：量纲与画中画同款（见 `timer_center` 的
+        // 锚点 / 偏移 / 字号：量纲与画中画同款（见 `timer_center` 的
         // 几何注释）。锚点是下标，`.min(6)` 兜底未知取值（画中画 `.min(4)` 同款）。
         let anchor = self.timer_anchor.get().min(6) as u32;
         if cfg.global.timer.anchor != anchor {
@@ -1357,7 +1248,7 @@ impl PanelModel {
         // ── 画中画放大（屏幕页）──
         let p = &mut cfg.magnifier_pip;
         setbool!(p.enabled, self.pip_enabled);
-        // §35 三件套：面板宽高是连续量（0.1 步长无意义），step=0 只做 2 位小数收尾；
+        // 三件套：面板宽高是连续量（0.1 步长无意义），step=0 只做 2 位小数收尾；
         // diff 用 1e-3 容差，浮点往返尾数不产生伪落盘。
         let pw = slider_pair_sync(
             &self.pip_panel_w,
@@ -1437,7 +1328,7 @@ impl PanelModel {
             p.offset_y = oy;
             changed = true;
         }
-        // （指针准星选项已删除：2026-09-21 用户拍板"完全不需要这个"。老配置里的
+        // （指针准星选项已删除：用户拍板"完全不需要这个"。老配置里的
         // `show_crosshair` 字段由 serde 兼容语义忽略，无需迁移。）
         // 边框色走「保持原串位数」回写（6 位 `#RRGGBB` / 8 位 `#RRGGBBAA`），
         // 避免把 config 里已有的写法无谓改写成另一种（对照 `fmt_like` 用途）。
@@ -1448,8 +1339,8 @@ impl PanelModel {
             p.border_color = fmt_like(&p.border_color, self.pip_border_color.get());
             changed = true;
         }
-        // （缩放快捷键 Ctrl+Win+滚轮 为内置，无配置项可同步——见
-        //  `platform::input::mouse` 的 WM_MOUSEWHEEL 注释。）
+        // （缩放快捷键 Ctrl+Win+滚轮为内置，无配置项可同步——见
+        // `platform::input::mouse` 的 WM_MOUSEWHEEL 注释。）
 
         // ── 全屏放大（屏幕页）──
         let f = &mut cfg.magnifier_fullscreen;
@@ -1460,7 +1351,7 @@ impl PanelModel {
             changed = true;
         }
         setbool!(f.enabled, self.fs_enabled);
-        // ── 画中画放大：启停快捷键（2026-09-26 新增，与全屏同款写法）──
+        // ── 画中画放大：启停快捷键（新增，与全屏同款写法）──
         let ph = self.hk_pip_toggle.get().trim().to_string();
         if p.hotkey != ph {
             p.hotkey = ph;
@@ -1494,7 +1385,7 @@ impl PanelModel {
             ks_id
         };
         // ★ 换脚本 → 整批重建参数单元（新脚本的 schema + 它自己已存的参数）。
-        //   这就是"选不同脚本看到不同选项"的落点：单元由脚本 schema 生成，互不串味。
+        // 这就是"选不同脚本看到不同选项"的落点：单元由脚本 schema 生成，互不串味。
         if ks_id != *self.last_ksound_script.borrow() {
             *self.last_ksound_script.borrow_mut() = ks_id.clone();
             let stored = ksnd.params.get(&ks_id).cloned().unwrap_or_default();
@@ -1598,12 +1489,12 @@ impl PanelModel {
             changed = true;
         }
         // （「音效文件 / 音效文件夹」两行已删：file 字段仅作出厂兜底不再由面板写；
-        //   音效选择迁入脚本参数的 `file` 浏览按钮，走上面的 params 回写。）
+        // 音效选择迁入脚本参数的 `file` 浏览按钮，走上面的 params 回写。）
 
-        // ★★ 2026-09-26 两段语义：勾选 = **载入模块**，两者可同时载入（互斥移到
-        //   运行态：`runtime::zoom` 里激活一边退另一边，`Runtime::render` 兜底收窗）。
-        //   面板在这里只做一件事：**取消勾选 = 顺带退出运行态**——模块都载出了，
-        //   快捷键/窗口不许残留。
+        // ★★ 两段语义：勾选 = **载入模块**，两者可同时载入（互斥移到
+        // 运行态：`runtime::zoom` 里激活一边退另一边，`Runtime::render` 兜底收窗）。
+        // 面板在这里只做一件事：**取消勾选 = 顺带退出运行态**——模块都载出了，
+        // 快捷键/窗口不许残留。
         if !cfg.magnifier_pip.enabled {
             cfg.magnifier_pip.active = false;
         }
@@ -1614,9 +1505,9 @@ impl PanelModel {
         // ── 面板页码（主窗口状态记忆，纯界面状态同样落盘）──
         // 点导航即变信号 → 这里每帧 diff → 防抖落盘：重开面板/重启进程都回到最后所在页。
         // ★ 页 id 与下标**一起**落，但只在下标真的变了时写：id 缺失（老配置 None）时若
-        //   按 "id != Some(..)" 单独补写，零操作打开面板就会产生伪改动
-        //   （`model_no_spurious_change` 的承诺就破了）。没切页就继续靠读取侧的
-        //   `legacy_page_index` 迁移，每次打开面板都正确，效果等价。
+        // 按 "id != Some(..)" 单独补写，零操作打开面板就会产生伪改动
+        // （`model_no_spurious_change` 的承诺就破了）。没切页就继续靠读取侧的
+        // `legacy_page_index` 迁移，每次打开面板都正确，效果等价。
         let page = self.page.get().min(crate::ui::nav::NAV_ABOUT);
         if cfg.ui.panel_page != page {
             cfg.ui.panel_page = page;
@@ -1626,9 +1517,9 @@ impl PanelModel {
 
         // ── 面板卡片展开态（纯界面状态，同样落盘）──
         // 只记"与出厂默认不同"的项：相等就跳过，回到默认就把键删掉。这样
-        //   ① 没动过任何卡片时 `expanded` 保持为空 → 首帧不产生伪改动
-        //      （对照 `model_no_spurious_change`：这条一旦写错就会每帧误报"有改动"）；
-        //   ② 配置文件只留用户真正改过的卡，不会糊上一堆默认值。
+        // ① 没动过任何卡片时 `expanded` 保持为空 → 首帧不产生伪改动
+        // （对照 `model_no_spurious_change`：这条一旦写错就会每帧误报"有改动"）；
+        // ② 配置文件只留用户真正改过的卡，不会糊上一堆默认值。
         for (id, sig) in &self.card_expanded {
             let v = sig.get();
             let default = crate::core::config::default_card_expanded(id);
@@ -1659,7 +1550,7 @@ impl PanelModel {
             changed = true;
         }
 
-        // ── 虚拟键盘 · 直播捕获（B6 / B15）──
+        // ── 虚拟键盘 · 直播捕获──
         // 三选一：面板存下标（`LiveMode::index`），写回前换回枚举；越界回「桌面」。
         let mode = crate::core::config::LiveMode::from_index(self.live_mode.get());
         if cfg.live.mode != mode {
@@ -1675,6 +1566,19 @@ impl PanelModel {
             changed = true;
         }
 
+        // ── 键盘桌宠 · 直播捕获（独立于虚拟键盘）──
+        let pet_mode = crate::core::config::LiveMode::from_index(self.pet_live_mode.get());
+        if cfg.pet_live.mode != pet_mode {
+            cfg.pet_live.mode = pet_mode;
+            changed = true;
+        }
+        let pet_picked = color_to_array(self.pet_live_bg.get());
+        let pet_bg = [pet_picked[0], pet_picked[1], pet_picked[2], 255];
+        if cfg.pet_live.bg != pet_bg {
+            cfg.pet_live.bg = pet_bg;
+            changed = true;
+        }
+
         // ── 设置页 · 系统「管理员权限启动」──
         // 勾选态写回 `config.general.admin_launch`；**下次启动**才生效（main.rs 消费），
         // 当前进程的权限不变。
@@ -1683,6 +1587,507 @@ impl PanelModel {
             changed = true;
         }
 
+        changed
+    }
+
+    /// 悬浮标卡片：开关 / 类型下拉（换类型整批重建参数单元）/ 参数按变化写回 `hover_params`
+    /// / PNG 图片标识。与拖尾同一套"只留当前脚本"的清理纪律。
+    fn apply_hover(&self, cfg: &mut Config) -> bool {
+        let mut changed = false;
+        // ── 悬浮标 ──
+        // 卡片开关 → hover_enabled；类型下拉 → hover_type（换类型时整批重建参数单元）；
+        // 参数单元只把**相对初值有变化**的键写回 hover_params[type]（未动的键留给脚本默认值，
+        // 也保证“开面板不改任何东西”不会产生伪落盘）。
+        if cfg.trail.hover_enabled != self.hover_enabled.get() {
+            cfg.trail.hover_enabled = self.hover_enabled.get();
+            changed = true;
+        }
+        let hover_id = self.hover_catalog.id_at(self.hover_type.get());
+        // ★ 换脚本即刷新（用户口径）：配置里只保留**当前选中脚本**的参数。
+        // 其余条目——换掉的、老配置残留的带前缀键、脚本已被删除的——一律整条删除。
+        // 于是"切回来"也拿不到旧调参：每次选中都从脚本 schema 默认起步。
+        if !hover_id.is_empty() {
+            let before = cfg.trail.hover_params.len();
+            cfg.trail.hover_params.retain(|k, _| {
+                k == &hover_id || k.rsplit('/').next().is_some_and(|b| b == hover_id)
+            });
+            if cfg.trail.hover_params.len() != before {
+                changed = true;
+            }
+        }
+        if hover_id != *self.last_hover_type.borrow() {
+            *self.last_hover_type.borrow_mut() = hover_id.clone();
+            // 上面刚 prune 过，新选中脚本在配置里必然无键；这里显式传空表重建，
+            // 单元 initial 即 schema 默认——语义就是"切换 = 刷新"。
+            let cells = self
+                .hover_catalog
+                .schema_for(&hover_id)
+                .iter()
+                .map(|p| cell_from_param(p, &HashMap::new()))
+                .collect::<Vec<_>>();
+            self.hover_params.set(cells);
+        }
+        if cfg.trail.hover_type != hover_id {
+            cfg.trail.hover_type = hover_id.clone();
+            changed = true;
+        }
+        let mut hover_params_changed = false;
+        for cell in self.hover_params.get() {
+            let new_val: Value = match &cell {
+                EffectParamCell::Float {
+                    sig,
+                    text,
+                    min,
+                    max,
+                    step,
+                    decimals,
+                    ..
+                } => {
+                    // referee 现场读（`hover_extra` 的 entry 在 match 之后才建，这里
+                    // 不能提前持有可变借用）；没有键就回退 initial（见 helper 注释）。
+                    let empty = HashMap::new();
+                    let stored = cfg.trail.hover_params.get(&hover_id).unwrap_or(&empty);
+                    let q = float_param_sync(
+                        stored,
+                        cell.key(),
+                        &cell,
+                        sig,
+                        text,
+                        *min,
+                        *max,
+                        *step,
+                        *decimals,
+                    );
+                    json_decimal(q, *decimals)
+                }
+                EffectParamCell::Int {
+                    sig,
+                    text,
+                    min,
+                    max,
+                    ..
+                } => {
+                    let empty = HashMap::new();
+                    let stored = cfg.trail.hover_params.get(&hover_id).unwrap_or(&empty);
+                    let q =
+                        float_param_sync(stored, cell.key(), &cell, sig, text, *min, *max, 0.0, 0);
+                    json!(q.round() as i64)
+                }
+                EffectParamCell::Bool { sig, .. } => json!(sig.get()),
+                EffectParamCell::Choice { sig, choices, .. } => {
+                    json!(choices.get(sig.get()).cloned().unwrap_or_default())
+                }
+                EffectParamCell::Color { sig, alpha, .. } => json!(fmt_color(sig.get(), *alpha)),
+                // 同上：音效/目录是击键音效专用，保持 match 穷尽。
+                EffectParamCell::Sound { sig, choices, .. } => {
+                    json!(choices.get(sig.get()).cloned().unwrap_or_default())
+                }
+                EffectParamCell::Folder { sig, .. } => json!(sig.get()),
+                EffectParamCell::Image { sig, .. }
+                | EffectParamCell::Str { sig, .. }
+                | EffectParamCell::File { sig, .. }
+                | EffectParamCell::Hotkey { sig, .. } => json!(sig.get()),
+            };
+            // ★ 判据统一走 `apply_param_value`：与配置现值对账（见那里的注释）。
+            let hover_extra = cfg.trail.hover_params.entry(hover_id.clone()).or_default();
+            if apply_param_value(hover_extra, &cell, new_val, cell.key()) {
+                hover_params_changed = true;
+            }
+        }
+        // 一张参数都没剩下就把整张空表摘掉，别在 config.json 里留 `"ruler": {}`。
+        if cfg
+            .trail
+            .hover_params
+            .get(&hover_id)
+            .is_some_and(|m| m.is_empty())
+        {
+            cfg.trail.hover_params.remove(&hover_id);
+        }
+        if hover_params_changed {
+            changed = true;
+        }
+        // PNG 图片样式：写回图片标识（文件名或绝对路径）。
+        let hi = self.hover_image.get().trim().to_string();
+        if cfg.trail.hover_image != hi {
+            cfg.trail.hover_image = hi;
+            changed = true;
+        }
+        changed
+    }
+
+    /// 点击效果（单卡：总开关 + 五键「关闭/效果」下拉，各自参数）→ `config.trail.ripple_*`。
+    fn apply_ripple(&self, cfg: &mut Config) -> bool {
+        let mut changed = false;
+        // ── 点击效果（单卡：总开关 + 五键「关闭/效果」下拉，参数各自独立）──
+        // 总开关先落（AND 闸：运行期把 master 乘进每键 enabled，见
+        // `modules::trail::settings::from_config`）。
+        let master = self.ripple_master.get();
+        if cfg.trail.ripple_enabled != master {
+            cfg.trail.ripple_enabled = master;
+            changed = true;
+        }
+        for (i, key) in RIPPLE_KEYS.iter().enumerate() {
+            let ks = &self.ripple[i];
+            // ★ 先克隆出来在本地改，确实有变化才写回：`entry().or_default()` 会在
+            // 配置原本没有这条绑定时**无条件插入**一条默认记录，却不置 `changed`
+            // （内存被改、版本不 bump、也不落盘）。改为"有变化才 insert"。
+            let had_entry = cfg.trail.ripple_bindings.contains_key(*key);
+            let mut entry = cfg
+                .trail
+                .ripple_bindings
+                .get(*key)
+                .cloned()
+                .unwrap_or_default();
+            // 组合下拉：0 = 关闭（只关 enabled）；1.. = 目录效果。
+            // ★ 关闭态沿用 `last_clickfx`（面板侧解析出的"当前脚本"，老配置 style 已在
+            // 建模时解析）而不是 entry.script——这样关闭不回写空串、参数单元不被
+            // `schema_for("")` 清空，"上次的效果"也留在配置里，重选即回。
+            let script_id = if ks.combo.get() == 0 {
+                ks.last_clickfx.borrow().clone()
+            } else {
+                let n = self.clickfx_catalog.display_names().len();
+                self.clickfx_catalog
+                    .id_at((ks.combo.get() - 1).min(n.saturating_sub(1)))
+            };
+            let mut key_changed = apply_ripple_key(ks, &mut entry, &script_id);
+            if key_changed {
+                changed = true;
+            }
+            // 选中脚本变化 → 整批重建参数单元。
+            // ★ 只记录当前方案（用户口径）：换效果先**清空** script_params
+            // 再从 schema 默认值重建。裸参数名共键的 map 若不清，ring 调过的 color
+            // 会种进 thin 的初值（跨效果泄漏），切回 ring 还会复活旧调参——等于
+            // 偷偷给每个效果记一套状态。换效果即弃；未动过的新参数也不落盘（写回
+            // 只落相对初值有变化的键）。关闭（combo=0）不算换效果：script 与参数
+            // 都保留（"关闭不丢上次的效果"，见上）。
+            if script_id != *self.ripple[i].last_clickfx.borrow() {
+                *self.ripple[i].last_clickfx.borrow_mut() = script_id.clone();
+                entry.script_params.clear();
+                let cells = self
+                    .clickfx_catalog
+                    .schema_for(&script_id)
+                    .iter()
+                    .map(|p| cell_from_param(p, &entry.script_params))
+                    .collect::<Vec<_>>();
+                self.ripple[i].clickfx_params.set(cells);
+            }
+            // 写回脚本参数（只写相对初值有变化的键，未动的键留给脚本默认值）。
+            let mut cf_changed = false;
+            for cell in self.ripple[i].clickfx_params.get() {
+                let new_val: Value = match &cell {
+                    EffectParamCell::Float {
+                        sig,
+                        text,
+                        min,
+                        max,
+                        step,
+                        decimals,
+                        ..
+                    } => {
+                        let q = float_param_sync(
+                            &entry.script_params,
+                            cell.key(),
+                            &cell,
+                            sig,
+                            text,
+                            *min,
+                            *max,
+                            *step,
+                            *decimals,
+                        );
+                        json_decimal(q, *decimals)
+                    }
+                    EffectParamCell::Int {
+                        sig,
+                        text,
+                        min,
+                        max,
+                        ..
+                    } => {
+                        let q = float_param_sync(
+                            &entry.script_params,
+                            cell.key(),
+                            &cell,
+                            sig,
+                            text,
+                            *min,
+                            *max,
+                            0.0,
+                            0,
+                        );
+                        json!(q.round() as i64)
+                    }
+                    EffectParamCell::Bool { sig, .. } => json!(sig.get()),
+                    EffectParamCell::Choice { sig, choices, .. } => {
+                        json!(choices.get(sig.get()).cloned().unwrap_or_default())
+                    }
+                    EffectParamCell::Color { sig, alpha, .. } => {
+                        json!(fmt_color(sig.get(), *alpha))
+                    }
+                    // 同上：音效/目录是击键音效专用，保持 match 穷尽。
+                    EffectParamCell::Sound { sig, choices, .. } => {
+                        json!(choices.get(sig.get()).cloned().unwrap_or_default())
+                    }
+                    EffectParamCell::Folder { sig, .. } => json!(sig.get()),
+                    EffectParamCell::Image { sig, .. }
+                    | EffectParamCell::Str { sig, .. }
+                    | EffectParamCell::File { sig, .. }
+                    | EffectParamCell::Hotkey { sig, .. } => json!(sig.get()),
+                };
+                // ★ 只有"配置里没有这个键 && 值等于初值"才跳过（与 `apply_param_value`
+                // 同一契约）。写成"等于初值就跳过"会让用户改走再改回来时，配置永久
+                // 停在中间值：界面显示初值、脚本仍读旧值。
+                if new_val == *cell.initial() && !entry.script_params.contains_key(cell.key()) {
+                    continue;
+                }
+                if entry.script_params.get(cell.key()) != Some(&new_val) {
+                    entry.script_params.insert(cell.key().to_string(), new_val);
+                    cf_changed = true;
+                    key_changed = true;
+                }
+            }
+            if cf_changed {
+                changed = true;
+            }
+            // 原本存在的条目原样写回（无变化也不会产生伪改动）；原本不存在时只有
+            // 真有变化才插入 —— 避免"打开面板就多出五条空绑定"。
+            if had_entry || key_changed {
+                cfg.trail.ripple_bindings.insert((*key).to_string(), entry);
+            }
+        }
+        changed
+    }
+
+    /// 点击声音（单卡：总开关 + 共享音量 + 五键「关闭/文件」下拉）→ `config.trail.sound_*`。
+    fn apply_sound(&self, cfg: &mut Config) -> bool {
+        let mut changed = false;
+        // ── 点击声音（单卡：总开关 + 共享音量 + 五键「关闭/文件」下拉）──
+        let sound_len = self.sound_catalog.display_names().len();
+        // 共享音量：
+        // 写五键 + legacy 字段保持同步。
+        let vol = slider_pair_sync(
+            &self.sound_volume,
+            &self.sound_volume_text,
+            cfg.trail.sound_volume as f32,
+            0.0,
+            100.0,
+            1.0,
+            0,
+        )
+        .round()
+        .clamp(0.0, 100.0) as u32;
+        // ★ 共享音量的"基准"必须与 `fromcfg` 的初值来源一致（第一个启用键，否则
+        // legacy 字段）。只有用户真的把滑条拖离基准时才向五键广播；否则打开面板
+        // 什么都不做，也会把老配置里各键不同的音量静默抹平并落盘。
+        let baseline = cfg
+            .trail
+            .sound_bindings
+            .values()
+            .find(|s| s.enabled)
+            .map(|s| s.volume)
+            .unwrap_or(cfg.trail.sound_volume);
+        let propagate_volume = vol != baseline;
+        for (i, key) in BUTTON_KEYS.iter().enumerate() {
+            let ks = &self.sound[i];
+            // 与波纹同一纪律：先克隆、有变化才写回，不在无变化时凭空插入默认绑定。
+            let had_entry = cfg.trail.sound_bindings.contains_key(*key);
+            let mut entry = cfg
+                .trail
+                .sound_bindings
+                .get(*key)
+                .cloned()
+                .unwrap_or_default();
+            // 组合下拉：0 = 关闭（只关 enabled，保留 entry.file——"上次的声音"）；
+            // 1.. = 目录文件（目录空时写空串，该键静音，而不是硬写不存在的名字）。
+            let file = if ks.combo.get() == 0 {
+                entry.file.clone()
+            } else if sound_len == 0 {
+                String::new()
+            } else {
+                self.sound_catalog
+                    .id_at((ks.combo.get() - 1).min(sound_len - 1))
+            };
+            let mut key_changed = apply_sound_key(ks, &mut entry, &file);
+            if propagate_volume && entry.volume != vol {
+                entry.volume = vol;
+                key_changed = true;
+            }
+            if key_changed {
+                changed = true;
+            }
+            if had_entry || key_changed {
+                cfg.trail.sound_bindings.insert((*key).to_string(), entry);
+            }
+        }
+        if cfg.trail.sound_volume != vol {
+            cfg.trail.sound_volume = vol;
+            changed = true;
+        }
+        let master = self.sound_master.get();
+        if cfg.trail.sound_enabled != master {
+            cfg.trail.sound_enabled = master;
+            changed = true;
+        }
+        changed
+    }
+
+    /// 击键回显（显示模式 / 字号 / 三色 / 位置 / 透明度 / 合并间隔 / 各快捷键）→ `config.key_display`。
+    fn apply_key_display(&self, cfg: &mut Config) -> bool {
+        let mut changed = false;
+        // ── 击键回显 ──
+        if cfg.key_display.enabled != self.enabled_key.get() {
+            cfg.key_display.enabled = self.enabled_key.get();
+            changed = true;
+        }
+        let k = &mut cfg.key_display;
+        let pl = pick(PLACEMENTS, self.placement.get());
+        if k.placement != pl {
+            k.placement = pl;
+            changed = true;
+        }
+        macro_rules! seti {
+            ($field:ident, $expr:expr) => {{
+                let v = $expr;
+                if k.$field != v {
+                    k.$field = v;
+                    changed = true;
+                }
+            }};
+        }
+        macro_rules! setkf {
+            ($field:ident, $expr:expr, $eps:expr) => {{
+                let v = $expr;
+                if (k.$field - v).abs() > $eps {
+                    k.$field = v;
+                    changed = true;
+                }
+            }};
+        }
+        // ☆ 偏移收敛：面板只露「水平偏移 / 垂直偏移」两根（与画中画
+        // 放大同型），在这里按方位映射到旧的四字段：水平写到方位选中的
+        // 那根（left 或 right），垂直写到 top/bottom 中的那根；对侧恒 0。
+        // 落盘结构不动（老配置升级不丢值，四根各自的历史值继续存在）。
+        // 三件套：基准取方位选中那根的配置现值（与信号初始化同源），
+        // 对账走 `slider_pair_sync`（文本赢时配置跟文本）。
+        let kd_pl = pick(PLACEMENTS, self.placement.get());
+        let kd_left = kd_pl.ends_with("left");
+        let kd_top = kd_pl.starts_with("top");
+        let kd_h = slider_pair_sync(
+            &self.offset_left,
+            &self.offset_left_text,
+            (if kd_left {
+                k.left_offset
+            } else {
+                k.right_offset
+            }) as f32,
+            0.0,
+            50.0,
+            1.0,
+            0,
+        )
+        .round() as i32;
+        let kd_v = slider_pair_sync(
+            &self.offset_bottom,
+            &self.offset_bottom_text,
+            (if kd_top {
+                k.top_offset
+            } else {
+                k.bottom_offset
+            }) as f32,
+            0.0,
+            50.0,
+            1.0,
+            0,
+        )
+        .round() as i32;
+        seti!(top_offset, if kd_top { kd_v } else { 0 });
+        seti!(bottom_offset, if kd_top { 0 } else { kd_v });
+        seti!(left_offset, if kd_left { kd_h } else { 0 });
+        seti!(right_offset, if kd_left { 0 } else { kd_h });
+        seti!(
+            popup_width,
+            slider_pair_sync(
+                &self.popup_width,
+                &self.popup_width_text,
+                k.popup_width as f32,
+                5.0,
+                50.0,
+                1.0,
+                0,
+            )
+            .round() as u32
+        );
+        setkf!(
+            opacity,
+            slider_pair_sync(
+                &self.key_opacity,
+                &self.key_opacity_text,
+                k.opacity,
+                0.05,
+                1.0,
+                0.01,
+                2,
+            ),
+            1e-3
+        );
+        seti!(
+            fade_delay,
+            slider_pair_sync(
+                &self.fade_delay,
+                &self.fade_delay_text,
+                k.fade_delay as f32,
+                1.0,
+                30.0,
+                1.0,
+                0,
+            )
+            .round() as u32
+        );
+        setkf!(
+            merge_interval,
+            slider_pair_sync(
+                &self.merge_interval,
+                &self.merge_interval_text,
+                k.merge_interval,
+                0.5,
+                10.0,
+                0.1,
+                1,
+            ),
+            1e-3
+        );
+        seti!(
+            font_size,
+            slider_pair_sync(
+                &self.font_size,
+                &self.font_size_text,
+                k.font_size as f32,
+                8.0,
+                72.0,
+                1.0,
+                0,
+            )
+            .round() as u32
+        );
+        for (field, sig) in [
+            (&mut k.font_color, self.color_font),
+            (&mut k.fun_color, self.color_fun),
+            (&mut k.symbol_color, self.color_symbol),
+            (&mut k.bg_color, self.color_bg),
+        ] {
+            let v = color_to_array(sig.get());
+            if *field != v {
+                *field = v;
+                changed = true;
+            }
+        }
+        let dm = pick(DISPLAY_MODES, self.display_mode.get());
+        if k.display_mode != dm {
+            k.display_mode = dm;
+            changed = true;
+        }
+        // （旧「鼠标按键」开关已删：运行时由 display_mode 派生 show_mouse，
+        // 见 key_display::settings::from_config——面板不再有这个信号。）
         changed
     }
 }

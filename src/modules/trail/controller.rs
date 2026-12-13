@@ -4,7 +4,6 @@ use crate::core::config::Config;
 use crate::core::draw::DrawList;
 use crate::core::events::MouseButton;
 use crate::core::geometry::{Point, Rect};
-use crate::core::math::Rng;
 use crate::core::tick::Tick;
 use crate::platform::display::ScreenRect;
 use std::rc::Rc;
@@ -39,14 +38,14 @@ pub const MAX_INTERP_PER_SEG: u32 = 32;
 pub struct TrailModule {
     settings: TrailSettings,
     hover: HoverDot,
-    /// ★ 复合脚本宿主（`role="composite"`，2026-09-26）：`scripts/` 里的用户复合脚本
+    /// ★ 复合脚本宿主（`role="composite"`）：`scripts/` 里的用户复合脚本
     /// （拖尾 + 点击声音 + …一锅端）常驻实例。独立于 `trail_enabled`——它们是和
     /// 悬浮标/波纹并列的自成一体功能，各听脚本页自己的运行开关。
     companions: CompanionHost,
     ripples: RippleManager,
     /// 脚本波纹实例（每键选了自定义脚本时按下生成；与内置 `RippleManager` 并存）。
     click_fx: Vec<ScriptedClick>,
-    /// ★ 常驻通道（2026-09-28「生命周期跟随脚本能力」）：被任一**已启用**的按键波纹
+    /// ★ 常驻通道：被任一**已启用**的按键波纹
     /// 绑定选中、且实现了 `on_move` 的脚本（轨迹语义，如把辉光复制进 `ClickFx/`）
     /// 在这里获得常驻实例——按真实采样流喂 `on_move`、按下转发 `on_press`，不随
     /// 按下生灭、不受 `MAX_AGE_S` 约束。文件夹只决定 UI 归属，不影响底层行为。
@@ -54,12 +53,11 @@ pub struct TrailModule {
     effect: Option<Box<dyn TrailEffect>>,
     effect_id: EffectId,
     samples: SampleQueue,
-    rng: Rng,
     fixed_acc: f32,
     spawn_acc: f32,
     elapsed: f32,
     /// ★ 真实墙钟毫秒（Runtime 每帧注入）。**四类宿主共用同一份**——拖尾 / 悬浮标 /
-    ///   点击效果 / 复合脚本的脚本全局 `wall_ms` 都从这里取，静止检测口径因此一致。
+    /// 点击效果 / 复合脚本的脚本全局 `wall_ms` 都从这里取，静止检测口径因此一致。
     wall_ms: f64,
     dirty: bool,
     /// 是否有随时间推进的动画（拖尾粒子 / 波纹）。与 `dirty` 的区别见 `tick()` 尾注。
@@ -77,6 +75,9 @@ pub struct TrailModule {
     /// 只在轨迹类特效的**连续转发序列**内有意义：轨迹被打断（清屏 / 特效重建 / 切间隔
     /// 类）时必须清空，否则下一次转发会从一段陈旧的坐标开始补线。
     prev_forward: Option<(f32, f32)>,
+    /// 上一帧的拖尾开关：`None` = 尚未跑过。只在进入禁用态的那一帧清空一次特效，
+    /// 避免禁用期间每帧重放 Lua `init()`；重新启用后再次禁用仍会正常清理。
+    last_trail_enabled: Option<bool>,
 }
 
 impl TrailModule {
@@ -91,7 +92,6 @@ impl TrailModule {
             effect: None,
             effect_id: EffectId::None,
             samples: SampleQueue::new(),
-            rng: Rng::new(42),
             fixed_acc: 0.0,
             spawn_acc: 0.0,
             elapsed: 0.0,
@@ -102,6 +102,7 @@ impl TrailModule {
             screen: ScreenRect::FALLBACK,
             pointer: (0.0, 0.0),
             prev_forward: None,
+            last_trail_enabled: None,
         }
     }
 
@@ -210,11 +211,13 @@ impl TrailModule {
     /// 判断），不再受"拖尾效果"卡片的 `trail_enabled` 管辖——Python 单总开关时代的
     /// 首行早退已随「功能总开关」一起废除。
     pub fn on_click(&mut self, button: MouseButton, x: f32, y: f32) {
-        log::info!("[diag] on_click {:?} @ {},{}", button, x, y);
+        // 降噪：点击是常规操作，info 级一天堆几千行；诊断用
+        // CURSEEN_LOG_LEVEL=debug 打开。
+        log::debug!("[diag] on_click {:?} @ {},{}", button, x, y);
         // 按下点即最新指针位置（点击实例据此起算 `cursor_*`，之后每帧随采样刷新）。
         self.pointer = (x, y);
-        // ★ 复合脚本先于内置音效/波纹收到事件（2026-09-26）：脚本自己决定播不播声、
-        //   画不画波纹——内置功能开着时两边并存（互不取代）。
+        // ★ 复合脚本先于内置音效/波纹收到事件：脚本自己决定播不播声、
+        // 画不画波纹——内置功能开着时两边并存（互不取代）。
         let btn = match button {
             MouseButton::Left => "left",
             MouseButton::Right => "right",
@@ -225,13 +228,13 @@ impl TrailModule {
         self.companions
             .on_button(btn, x, y, self.elapsed, self.screen_wh());
         // ★ 拖尾特效同样收按下事件（四类宿主同契约）：脚本写 on_press/on_click 即可在
-        //   光标处爆一次。只实现 on_move/step/draw 的脚本在这里静默跳过，零影响。
+        // 光标处爆一次。只实现 on_move/step/draw 的脚本在这里静默跳过，零影响。
         if let Some(e) = self.effect.as_mut() {
             e.on_press(x, y, self.elapsed);
         }
         // ★ 悬浮标同样收按下事件（四类宿主同契约，与上面那条同源）：脚本写
-        //   `on_press` 就能做按下反馈（「双层光标」的收缩回弹）。此前只有拖尾 / 点击 /
-        //   复合三类宿主收到，悬浮标下的 `on_press` 永不触发。
+        // `on_press` 就能做按下反馈（「双层光标」的收缩回弹）。此前只有拖尾 / 点击 /
+        // 复合三类宿主收到，悬浮标下的 `on_press` 永不触发。
         self.hover.press(btn, x, y);
         sound::play_for_button(&self.settings, button);
         // ★ 每键波纹：各键独立的开关/尺寸/时长/颜色（ripple_bindings）。
@@ -245,9 +248,9 @@ impl TrailModule {
             let mut used_script = false;
             if !rp.script.is_empty() {
                 // ★ 常驻通道优先（生命周期跟随脚本能力）：脚本实现了 `on_move`
-                //   （轨迹语义）→ 按下事件转给常驻实例，**不再 spawn 短命实例**
-                //   （否则同一次按下被画两遍）。脚本的点击响应由它自己的 `on_press`
-                //   回调实现，语义不丢。
+                // （轨迹语义）→ 按下事件转给常驻实例，**不再 spawn 短命实例**
+                // （否则同一次按下被画两遍）。脚本的点击响应由它自己的 `on_press`
+                // 回调实现，语义不丢。
                 if let Some(fx) = self.persistent_fx.iter_mut().find(|f| f.id() == rp.script) {
                     fx.on_press(x, y);
                     used_script = true;
@@ -286,7 +289,7 @@ impl TrailModule {
                     rp.duration_ms,
                 ));
             }
-            log::info!(
+            log::debug!(
                 "[diag] ripple/clickfx added, ripples={} clickfx={}",
                 self.ripples.active(),
                 self.click_fx.len()
@@ -303,7 +306,7 @@ impl TrailModule {
     /// （见 `platform::input::mouse::set_script_wheel_armed`）。
     pub fn on_wheel(&mut self, delta: i32, horizontal: bool, x: f32, y: f32) {
         // 低频事件（人手 ≤5 次/秒），留一条诊断：排查"滚轮特效用不了"时先看有没有这行。
-        log::info!(
+        log::debug!(
             "[diag] on_wheel delta={} horizontal={} want={}",
             delta,
             horizontal,
@@ -387,12 +390,12 @@ impl TrailModule {
         }
 
         // 更新悬浮标：卡片开关 + 启用实例列表 + 每实例参数 + 图片媒体（PNG 静态 / GIF 动画）。
-        // ★ 多开（2026-09-26）：`hover_active` 里每个脚本一个实例，全部跟随鼠标同时显示；
-        //   sync_instances 按 id 对账（同 id 保引擎不重载），参数按 `hover_params_for`
-        //   （读取侧兼容老裸 stem 键）逐实例重放。
+        // ★ 多开：`hover_active` 里每个脚本一个实例，全部跟随鼠标同时显示；
+        // sync_instances 按 id 对账（同 id 保引擎不重载），参数按 `hover_params_for`
+        // （读取侧兼容老裸 stem 键）逐实例重放。
         // ★ 只在配置版本变化时走到（本函数开头挡着）：用户在面板上每改一次参数就来
-        //   一条（连拖滑块会是连续若干条），覆盖层休眠期零条。排查"面板改了参数
-        //   脚本没收到"全靠这一条：它有 = 模块层收到了；它没有 = 面板层/版本号断了。
+        // 一条（连拖滑块会是连续若干条），覆盖层休眠期零条。排查"面板改了参数
+        // 脚本没收到"全靠这一条：它有 = 模块层收到了；它没有 = 面板层/版本号断了。
         self.hover.enabled = self.settings.hover_enabled;
         let active = self.settings.hover_active_list();
         self.hover.sync_instances(&active);
@@ -406,9 +409,9 @@ impl TrailModule {
             active
         );
 
-        // ★ 复合脚本（2026-09-26）：运行列表 + 每脚本参数对账。id = 相对 lua 根的
-        //   路径 stem（`scripts/xxx`）；sync 同 id 保 VM 不重载，参数按 id 重放。
-        //   热重载（文件改动）不在这里——tick 里每帧 ensure_fresh（stat 判据）。
+        // ★ 复合脚本：运行列表 + 每脚本参数对账。id = 相对 lua 根的
+        // 路径 stem（`scripts/xxx`）；sync 同 id 保 VM 不重载，参数按 id 重放。
+        // 热重载（文件改动）不在这里——tick 里每帧 ensure_fresh（stat 判据）。
         let comp_list: Vec<(String, std::collections::HashMap<String, serde_json::Value>)> = config
             .lua_ext
             .composite_active
@@ -423,8 +426,8 @@ impl TrailModule {
         self.companions.sync(&comp_list);
         log::info!("[复合脚本] 应用运行列表 active={:?}", self.companions.ids());
 
-        // ★ 常驻通道对账（2026-09-28）：波纹绑定里被选中且实现了 `on_move` 的脚本
-        //   （轨迹语义）在此获得常驻实例；同 id 保 VM 不重载，参数逐次重放。
+        // ★ 常驻通道对账：波纹绑定里被选中且实现了 `on_move` 的脚本
+        // （轨迹语义）在此获得常驻实例；同 id 保 VM 不重载，参数逐次重放。
         self.sync_persistent_fx();
 
         // 「图片」实例（stem == png）：配置只存一个文件名（hover_image），各 png 实例共用。
@@ -562,21 +565,20 @@ impl TrailModule {
         self.sync_settings(config, config_version);
         // 帧推进时间戳（**秒**，共享时钟）：GIF 动画的帧推进 dt 来源（与 trail_enabled
         // 无关）。★ 此前喂的是 `tick.elapsed_ms`（毫秒）——悬浮标与另外三类宿主差 1000
-        //   倍，同一个脚本换个目录速度就不一样。悬浮标的时钟在固定步进循环之后对齐。
+        // 倍，同一个脚本换个目录速度就不一样。悬浮标的时钟在固定步进循环之后对齐。
 
         let trail_enabled = self.settings.trail_enabled;
 
-        // ★★★ 共享时钟 + 特效固定步长（2026-09-26 重排）：**无条件推进**——原实现
-        //   把这段放在 `!trail_enabled` 提前 return 之后，拖尾卡片关掉时 elapsed 冻结，
-        //   复合脚本的点年龄永不增长（step 永不剔除、draw 恒 k=1）→「拖尾一直在屏上
-        //   不消失」。现在时钟先走，特效步进只听 trail_enabled。
+        // ★★★ 共享时钟 + 特效固定步长（重排）：**无条件推进**——原实现
+        // 把这段放在 `!trail_enabled` 提前 return 之后，拖尾卡片关掉时 elapsed 冻结，
+        // 复合脚本的点年龄永不增长（step 永不剔除、draw 恒 k=1）→「拖尾一直在屏上
+        // 不消失」。现在时钟先走，特效步进只听 trail_enabled。
         self.fixed_acc += dt_s;
         let mut steps = 0u32;
         while self.fixed_acc >= FIXED_DT && steps < MAX_STEPS {
             if trail_enabled {
                 if let Some(ref mut eff) = self.effect {
                     let ctx = &mut EffectCtx {
-                        rng: &mut self.rng,
                         screen: screen_rect,
                         elapsed: self.elapsed,
                         spawn_batch: 0,
@@ -593,14 +595,14 @@ impl TrailModule {
             self.fixed_acc = 0.0;
         }
         // ★ 悬浮标对齐**共享时钟**（秒）：拖尾 / 悬浮标 / 点击效果 / 复合脚本四类的
-        //   `elapsed` 逐位同源，帧间 dt 因此也同源。
+        // `elapsed` 逐位同源，帧间 dt 因此也同源。
         self.hover.set_time(self.elapsed);
 
         // 波纹无条件 tick（即使 trail_enabled=false，否则重开会看到冻结的旧波纹）
         self.ripples.tick(dt_ms);
         // 脚本波纹同样无条件 tick + 剔除（死亡/超龄的实例释放 Lua VM，避免泄漏）。
         // ★ dt 传**秒**（契约统一后与拖尾特效、独立卡片一致）。此前传的是毫秒——
-        //   同一个脚本换个宿主速度差 1000 倍。
+        // 同一个脚本换个宿主速度差 1000 倍。
         for fx in &mut self.click_fx {
             // ★ 静默刷新指针 + 墙钟：与拖尾/悬浮标同一套注入（四类宿主一致）。
             fx.set_cursor(self.pointer.0, self.pointer.1);
@@ -617,9 +619,9 @@ impl TrailModule {
             fx.tick(dt_s);
         }
 
-        // ★ 复合脚本（独立于 trail_enabled，2026-09-26）：热重载检查 + 采样转发 +
-        //   步进。采样在这里一次性取走——下面两个分支（拖尾开/关）都消费同一批点，
-        //   复合脚本与拖尾特效吃同一份采样流，互不抢占。
+        // ★ 复合脚本（独立于 trail_enabled）：热重载检查 + 采样转发 +
+        // 步进。采样在这里一次性取走——下面两个分支（拖尾开/关）都消费同一批点，
+        // 复合脚本与拖尾特效吃同一份采样流，互不抢占。
         let wh = self.screen_wh();
         if self.companions.has_scripts() {
             self.companions.ensure_fresh();
@@ -632,8 +634,8 @@ impl TrailModule {
             self.companions.step(dt_s, self.elapsed, wh);
         }
         // ★ 常驻通道吃同一份采样流（每个真实采样发一次 on_move）：轨迹类脚本
-        //   （累积池）据此成形。与 companions 同位——两个分支（拖尾开/关）都生效，
-        //   不受 trail_enabled 门控。
+        // （累积池）据此成形。与 companions 同位——两个分支（拖尾开/关）都生效，
+        // 不受 trail_enabled 门控。
         if !self.persistent_fx.is_empty() {
             for s in &samples {
                 for fx in &mut self.persistent_fx {
@@ -644,13 +646,15 @@ impl TrailModule {
 
         if !trail_enabled {
             // ★ 卡片式开关语义（2.0）：`trail_enabled` 只门控"拖尾效果"卡片；悬浮标 /
-            // 波纹 / 声音各由自己卡片的开关驱动（见 draw / on_click）。特效关掉时停推进
-            // 并清屏，但**采样点仍要消费、悬浮标位置仍要更新**——否则只开悬浮标时它
-            // 钉在原地不动，采样队列还会无限堆积。dirty/animating 按波纹与悬浮标的
-            // 实际状态算，保证"只开悬浮标/波纹"也能绘制与续帧。
-            if let Some(e) = self.effect.as_mut() {
-                e.clear()
+            // 波纹 / 声音各由自己卡片的开关驱动（见 draw / on_click）。只在进入禁用态的
+            // 那一帧清屏；持续禁用时不能每帧重放脚本 `init()`（其它动画会让帧继续跑）。
+            // 采样点仍要消费、悬浮标位置仍要更新——否则只开悬浮标时它钉在原地不动。
+            if self.last_trail_enabled != Some(false) {
+                if let Some(e) = self.effect.as_mut() {
+                    e.clear()
+                }
             }
+            self.last_trail_enabled = Some(false);
             // 停用时清掉插值锚点：否则重新启用后第一次采样会从**陈旧的**旧坐标开始补线，
             // 凭空拖出一条到鼠标当前位置的伪轨迹。
             self.prev_forward = None;
@@ -668,14 +672,15 @@ impl TrailModule {
         }
 
         // （共享时钟已在 tick 开头无条件推进——特效步进也在那里按 trail_enabled 完成，
-        //   这里不再重复推进 elapsed。）
+        // 这里不再重复推进 elapsed。）
+        self.last_trail_enabled = Some(true);
 
         // 采样点分发。
         //
         // ★ 两类特效对"每个点"的需求不一样，别混着处理：
-        //   · 轨迹类（飘带等）按鼠标路径成形，**每个点都得转发**；
-        //   · 间隔类（像素尘埃、粒子光环）只需要一个**位置**——原版也是用"间隔到点那一
-        //     刻"的坐标生成粒子。下面只保留最新点。
+        // · 轨迹类（飘带等）按鼠标路径成形，**每个点都得转发**；
+        // · 间隔类（像素尘埃、粒子光环）只需要一个**位置**——原版也是用"间隔到点那一
+        // 刻"的坐标生成粒子。下面只保留最新点。
         let is_interval = Self::is_interval_effect(&self.effect_id);
         let effect_id_str = self.effect_id.as_str();
         let interval_s = (self
@@ -702,9 +707,9 @@ impl TrailModule {
                     // 看着像"线断了"。这里沿上一转发点→当前点按 `INTERPOLATE_SPACING_PX`
                     // 补中间点（`Self::interpolate`），把轨迹采样密度拉平。插值点只喂给
                     // 特效：
-                    //   · 不进 `newest`（那是下面写 `hover.pos` 的真实点）→ 悬浮标不会
-                    //     追着假点跑；
-                    //   · 不碰 spawn_acc（间隔类的生成节拍与它无关）。
+                    // · 不进 `newest`（那是下面写 `hover.pos` 的真实点）→ 悬浮标不会
+                    // 追着假点跑；
+                    // · 不碰 spawn_acc（间隔类的生成节拍与它无关）。
                     if let Some((px, py)) = self.prev_forward {
                         for (ix, iy) in Self::interpolate(
                             (px, py),
@@ -718,7 +723,6 @@ impl TrailModule {
                                 t_ms: sample.t_ms,
                             };
                             let ctx = &mut EffectCtx {
-                                rng: &mut self.rng,
                                 screen: screen_rect,
                                 elapsed: self.elapsed,
                                 spawn_batch: 1,
@@ -728,7 +732,6 @@ impl TrailModule {
                         }
                     }
                     let ctx = &mut EffectCtx {
-                        rng: &mut self.rng,
                         screen: screen_rect,
                         elapsed: self.elapsed,
                         spawn_batch: 1,
@@ -764,7 +767,6 @@ impl TrailModule {
                     let batches = due.min(MAX_SPAWN_BATCH);
                     for _ in 0..batches {
                         let ctx = &mut EffectCtx {
-                            rng: &mut self.rng,
                             screen: screen_rect,
                             elapsed: self.elapsed,
                             spawn_batch: density,
@@ -814,9 +816,9 @@ impl TrailModule {
     /// 注入真实墙钟毫秒（透传给**四类宿主**脚本的 `wall_ms` 全局）。
     ///
     /// ★ 与 `tick.elapsed_ms` 分工明确：后者无帧期间不推进，脚本拿它测"静止了多久"
-    ///   会恒等于 0（GIF / 逐帧动画另走共享时钟）。
+    /// 会恒等于 0（GIF / 逐帧动画另走共享时钟）。
     /// ★ 存一份在本模块：拖尾特效经 `EffectCtx::wall_ms` 取用——此前只有悬浮标注入，
-    ///   同一个脚本换个宿主，静止检测就不一样（四类待遇不一致的其中一块）。
+    /// 同一个脚本换个宿主，静止检测就不一样（四类待遇不一致的其中一块）。
     pub fn set_wall_ms(&mut self, ms: f64) {
         self.wall_ms = ms;
         self.hover.set_wall_ms(ms);
@@ -859,9 +861,9 @@ impl TrailModule {
     /// 配置版本变了就把模块（含复合脚本实例列表）对账一次。
     ///
     /// ★ 存在的理由：`sync_settings` 平时挂在 `tick()` 里，而 `tick()` 只从 `paint()`
-    ///   进来 —— **覆盖层休眠时它一次都不跑**。那样会出现死锁：新勾上一个复合脚本 →
-    ///   帧门需要先看见"它要用帧"才肯醒 → 而"看见"这件事要等 tick → tick 要等醒。
-    ///   休眠态下由 250ms 对账（与 UI 通道）调本函数打破这个环。
+    /// 进来 —— **覆盖层休眠时它一次都不跑**。那样会出现死锁：新勾上一个复合脚本 →
+    /// 帧门需要先看见"它要用帧"才肯醒 → 而"看见"这件事要等 tick → tick 要等醒。
+    /// 休眠态下由 250ms 对账（与 UI 通道）调本函数打破这个环。
     pub fn sync_if_stale(&mut self, config: &Config, config_version: u64) {
         if config_version == self.last_config_version {
             return;
@@ -930,6 +932,7 @@ impl TrailModule {
         self.dirty = false;
         self.animating = false;
         self.prev_forward = None;
+        self.last_trail_enabled = None;
     }
 
     /// 拖尾是否启用（评估口径的唯一出处，供 `Runtime` 做开关边沿检测）。
@@ -969,8 +972,8 @@ impl TrailModule {
         self.clear();
         self.click_fx.shrink_to_fit();
         // ★ 常驻通道（persistent_fx）**不清**：它由配置对账管理（同 companions——
-        //   也持 Lua VM，同样不在这里清）。清了的话重开边沿 config_version 不变、
-        //   sync_settings 不跑，常驻实例就永远回不来了。
+        // 也持 Lua VM，同样不在这里清）。清了的话重开边沿 config_version 不变、
+        // sync_settings 不跑，常驻实例就永远回不来了。
         // 图片/GIF 媒体现在在**实例**上（多开改造）：逐实例退掉。
         for inst in &mut self.hover.instances {
             inst.set_image(None);
@@ -1002,7 +1005,7 @@ mod tests {
     fn clickable_config() -> Config {
         let mut cfg = Config::default();
         cfg.trail.trail_enabled = true;
-        // 2026-09-25 晚：出厂波纹总开关改关（所有功能默认全开→全关），测试要出波纹就得显式打开。
+        // 出厂波纹总开关改关（所有功能默认全开→全关），测试要出波纹就得显式打开。
         cfg.trail.ripple_enabled = true;
         if let Some(l) = cfg.trail.ripple_bindings.get_mut("left") {
             l.enabled = true;
@@ -1017,10 +1020,10 @@ mod tests {
         assert!((FIXED_DT - 1.0 / 120.0).abs() < 0.0001);
     }
 
-    /// ★ 复合脚本端到端（2026-09-26）：复合脚本**拖尾总开关关闭时**也吃采样、也绘制。
+    /// ★ 复合脚本端到端：复合脚本**拖尾总开关关闭时**也吃采样、也绘制。
     /// 复合脚本是与悬浮标并列的独立功能，不归「拖尾效果」卡片管。
     ///
-    /// 出厂演示脚本 `3.composite_demo` 已按用户口径删除（2026-10-29），这里改跑
+    /// 出厂演示脚本 `3.composite_demo` 已按用户口径删除，这里改跑
     /// `tests/fixtures/lua/scripts/composite_demo_fixture.lua`——脚本来源变了，
     /// "常驻实例 + 采样 + 绘制 + 点击环"的链路仍是真实宿主（`CompanionHost::sync_at`
     /// 与生产 `sync` 只差脚本根目录这一个入参）。
@@ -1062,7 +1065,7 @@ mod tests {
         assert!(m.is_animating(), "上一帧画了东西 → 续帧");
 
         // 点击 → on_mouse_down 记环（demo 用全局 `elapsed` 记时刻——签名里没有 t；
-        // 这条守住 2026-09-26 的脚本 bug：写 `t = t` 会 nil 算术报错、环永远画不出）。
+        // 这条守住的脚本 bug：写 `t = t` 会 nil 算术报错、环永远画不出）。
         m.on_click(MouseButton::Left, 150.0, 100.0);
         let mut list2 = DrawList::new();
         m.draw(&mut list2);
@@ -1073,11 +1076,11 @@ mod tests {
             list2.len_all()
         );
 
-        // ★ 时间必须流动（2026-09-26 修"拖尾永不消失"）：继续空转帧（无鼠标输入），
-        //   寿命（缺省 0.8s，参数缺键走脚本内默认）耗尽后点应全部剔除——draw 零指令、
-        //   不再续帧。原实现 elapsed 被 !trail_enabled 提前 return 冻结，此断言必炸。
-        //   ★ 循环里必须每帧 draw：`active` 标记在 draw 时才重算（真实帧循环同款），
-        //     只 tick 不 draw 的话 active 永远停在上一帧的值。
+        // ★ 时间必须流动（修"拖尾永不消失"）：继续空转帧（无鼠标输入），
+        // 寿命（缺省 0.8s，参数缺键走脚本内默认）耗尽后点应全部剔除——draw 零指令、
+        // 不再续帧。原实现 elapsed 被 !trail_enabled 提前 return 冻结，此断言必炸。
+        // ★ 循环里必须每帧 draw：`active` 标记在 draw 时才重算（真实帧循环同款），
+        // 只 tick 不 draw 的话 active 永远停在上一帧的值。
         for _ in 0..120 {
             m.tick(&tick16(), &cfg, 1);
             let mut frame = DrawList::new();
@@ -1243,6 +1246,79 @@ mod tests {
     }
 
     #[test]
+    fn disabled_trail_is_not_reinitialized_on_every_frame() {
+        let dir = std::env::temp_dir().join(format!(
+            "curseen_trail_disabled_init_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = "init_counter";
+        std::fs::write(
+            dir.join(format!("{id}.lua")),
+            "inits = 0\nfunction init() inits = inits + 1 end\nfunction draw(ctx, p) ctx:circle(10, 10, inits * 10, 255, 0, 0, 255) end\n",
+        )
+        .unwrap();
+        let effect = LuaEffect::new(&dir, id).unwrap();
+        let mut cfg = Config::default();
+        cfg.trail.trail_enabled = false;
+        cfg.trail.trail_effect = format!("lua:{id}");
+        let mut m = TrailModule::new();
+        m.settings = from_config(&cfg.trail);
+        m.effect_id = EffectId::Lua(id.to_string());
+        m.effect = Some(Box::new(effect));
+        m.last_config_version = 1;
+        // 连续三个禁用帧：清理应只发生一次，不能每帧重放 init。
+        for _ in 0..3 {
+            m.tick(&tick16(), &cfg, 1);
+        }
+        cfg.trail.trail_enabled = true;
+        m.tick(&tick16(), &cfg, 2);
+        let mut list = DrawList::new();
+        m.draw(&mut list);
+        let radius = list
+            .cmds()
+            .iter()
+            .find_map(|c| match c {
+                crate::core::draw::DrawCmd::Fill {
+                    shape: crate::core::draw::Shape::Circle { radius, .. },
+                    ..
+                } => Some(*radius),
+                _ => None,
+            })
+            .unwrap_or(0.0);
+        assert!(
+            (radius - 10.0).abs() < 0.01,
+            "init 应只执行一次（半径 10），实际半径 {radius}；重复清理会反复执行 init"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disabled_hover_gif_does_not_keep_requesting_frames() {
+        use crate::core::image::RgbaBitmap;
+        let mut cfg = Config::default();
+        cfg.trail.trail_enabled = false;
+        cfg.trail.hover_enabled = false;
+        cfg.trail.hover_active = Some(vec!["HoverDot/png".to_string()]);
+        let mut m = TrailModule::new();
+        m.tick(&tick16(), &cfg, 1);
+        let bmp = || Rc::new(RgbaBitmap::new(1, 1, vec![255, 255, 255, 255]).unwrap());
+        let anim = crate::core::gif::GifAnim {
+            frames: vec![bmp(), bmp()],
+            delays_ms: vec![100.0, 100.0],
+            total_ms: 200.0,
+        };
+        m.hover.instances[0].set_anim(Some(anim));
+        m.tick(&tick16(), &cfg, 1);
+        assert!(
+            !m.hover.has_animation(),
+            "总开关关闭后，残留 GIF 不得继续向帧门报告动画"
+        );
+        assert!(!m.is_animating(), "已关闭的悬浮标不能让覆盖层持续重绘");
+    }
+
+    #[test]
     fn ripples_and_effects_are_animating() {
         let cfg = clickable_config();
         let mut m = TrailModule::new();
@@ -1323,9 +1399,8 @@ mod tests {
         m.draw(&mut list2);
         let after = max_radius(&list2);
 
-        // ★ 两段不相交的语义区间：辉光半径上限 = ps × 1.4 × 2.8。ps=8（2026-09-28
-        //   起 schema 默认；兜底值对齐那批改的）上限 31.36，ps=20 下限 33.6 —— 中间
-        //   仍有干净的缝。判定不依赖随机半径的**具体实现**，只依赖分档。
+        // ★ 两段不相交的语义区间：辉光半径上限 = ps × 1.4 × 2.8。ps=8（schema 默认；兜底值对齐那批改的）上限 31.36，ps=20 下限 33.6 —— 中间
+        // 仍有干净的缝。判定不依赖随机半径的**具体实现**，只依赖分档。
         assert!(
             before <= 31.4,
             "改参数前大小应为默认档：before={before}（应 ≤ ps8 辉光上限 31.36）"
@@ -1340,7 +1415,7 @@ mod tests {
     ///
     /// 脚本里锚点线宽是 `rng(1.0, math.max(1.0, 粗细))`，而该参数的 schema 下限正是 1，
     /// 区间因此退化成 `[1.0, 1.0]`——`rand::gen_range` 对空区间直接 panic，进程当场闪退
-    /// （2026-09-15 用户报告"切换蛛丝缠网崩溃"；又因为配置里已存下这个特效，之后每次
+    /// （用户报告"切换蛛丝缠网崩溃"；又因为配置里已存下这个特效，之后每次
     /// 启动都会立刻再崩，表现为"再也打不开了"）。
     ///
     /// 修法是在 Lua API 的 `rng` 上兜底（见 `scripting::api_effect`）。这条测试守的就是
@@ -1382,7 +1457,7 @@ mod tests {
     /// 首版照抄原版 Rust 的「2 段三次贝塞尔封口」：控制点靠 `sign()` 逐分量拼出来，拐弯
     /// 时会鼓包或塌陷，且右端点取的是右边界的**尾部**点，封口压根不在头上。第二版改成
     /// 正半圆，方向对了，但用户要的是**完整**的圆：鼠标停下、尾迹褪尽之后，鼠标处仍得
-    /// 留着一颗圆（2026-09-15 用户报告"头部应该总是有一个完整的圆"）。
+    /// 留着一颗圆（用户报告"头部应该总是有一个完整的圆"）。
     ///
     /// 判据是几何的：把落在头部附近的顶点按「前进方向 f / 左法线 n」分解出极角 θ，
     /// 要求它们①**全部落在半径 = 半带宽的圆上**（±0.6px），②**铺满整整一圈
@@ -1461,7 +1536,7 @@ mod tests {
     /// ★ 回归锁：鼠标停下之后飘带**继续老化并褪尽，但头部的圆要留在鼠标处**。
     ///
     /// 原版（与首版脚本）把过期清理只挂在 `on_move` 里，而鼠标一动不动时根本没有
-    /// `on_move`：整条飘带就永远冻在屏幕上（2026-09-15 用户报告"尾迹不消失"）。
+    /// `on_move`：整条飘带就永远冻在屏幕上（用户报告"尾迹不消失"）。
     /// `step` 每帧都跑，老化必须放在那里。
     ///
     /// 但老化又不能把点全清光——全清之后鼠标处连头部那颗圆都没了（同一天用户报告
@@ -1516,8 +1591,8 @@ mod tests {
         );
 
         // ② 但头部那颗圆要留着：圆心 = 最后的鼠标位置，半径 = 半带宽
-        //    （★ 2026-09-28 起脚本兜底值与 schema 默认对齐：max_width 20 → 半径 10。
-        //    旧兜底 12 → 半径 6，正是"面板显示的默认值 ≠ 实际运行值"那批 bug 的锚点）。
+        // （★ 起脚本兜底值与 schema 默认对齐：max_width 20 → 半径 10。
+        // 旧兜底 12 → 半径 6，正是"面板显示的默认值 ≠ 实际运行值"那批 bug 的锚点）。
         let head_circle = list2.cmds().iter().find_map(|c| match c {
             DrawCmd::Fill {
                 shape: Shape::Circle { center, radius },
@@ -1562,7 +1637,7 @@ mod tests {
             let mut cfg = Config::default();
             cfg.trail.trail_enabled = true;
             cfg.trail.trail_effect = "pixie_dust".to_string();
-            // §38 起参数只认命名空间键（共享字段已不再播种，见 settings::from_config）。
+            // 参数只认命名空间键（共享字段已不再播种，见 settings::from_config）。
             for (k, v) in [
                 ("density", serde_json::json!(6)),
                 ("spawn_interval_ms", serde_json::json!(20)),
@@ -1633,7 +1708,7 @@ mod tests {
         assert!(m.is_dirty());
     }
 
-    /// 出厂默认（`script: "disc"`，§39 起目录收敛为 disc / multi_ring）→ 走 Lua 脚本实例。
+    /// 出厂默认（`script: "disc"`，目录收敛为 disc / multi_ring）→ 走 Lua 脚本实例。
     #[test]
     fn click_uses_the_script_path_by_default() {
         let disc = crate::core::paths::clickfx_dir().join("disc.lua");
@@ -1823,7 +1898,7 @@ function draw(ctx, p) ctx:circle(cx, cy, 18, 255, 255, 255, 255) end
         let _ = std::fs::remove_file(&path);
     }
 
-    /// ★ 回归锁（2026-09-28 用户报告「辉光复制进点击效果文件夹就没有轨迹了」）：
+    /// ★ 回归锁（用户报告「辉光复制进点击效果文件夹就没有轨迹了」）：
     /// 实现了 `on_move` 的脚本（轨迹语义）被波纹绑定选中时，必须获得**常驻待遇**——
     /// 每个真实采样喂 `on_move`（累积池成形），按下转发 `on_press`，且**不再**按次
     /// 生成短命实例。生命周期跟随脚本能力，文件夹只决定 UI 归属（用户口径：

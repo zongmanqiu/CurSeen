@@ -11,7 +11,6 @@
 //! 单线程下无生命周期问题。
 
 use std::cell::RefCell;
-use std::time::Duration;
 
 use mlua::{Lua, UserData, UserDataMethods};
 
@@ -50,32 +49,8 @@ pub fn clear_ext_context() {
     EXT_CTX.with(|c| *c.borrow_mut() = None);
 }
 
-thread_local! {
-    /// 当前线程正在跑的脚本**所在目录**（`load_script` 每次加载时刷新）。
-    static SCRIPT_DIR: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
-    static SCRIPT_ID: RefCell<Option<String>> = const { RefCell::new(None) };
-}
-
-/// 记录"本线程接下来跑的脚本在哪个目录"——由 [`super::engine::ScriptingEngine::load_script`]
-/// 在绑定 `ctx.fs` 的同一处调用，两个"脚本自己的目录"必须是同一个来源，不能各记一份。
-pub fn set_script_dir(dir: &std::path::Path) {
-    SCRIPT_DIR.with(|d| *d.borrow_mut() = Some(dir.to_path_buf()));
-}
-
-/// 记下当前脚本 id（由 [`crate::scripting::engine::ScriptingEngine::load_script`] 调用），
-/// `ext:data_dir` 用它算私有目录；id 与配置/热键里的那个串同源。
-pub fn set_script_id(id: &str) {
-    SCRIPT_ID.with(|d| *d.borrow_mut() = Some(id.to_string()));
-}
-
-fn script_id() -> Option<String> {
-    SCRIPT_ID.with(|d| d.borrow().clone())
-}
-
-/// 当前脚本目录（`None` = 没加载过脚本，比如单测里的裸 `Lua`）。
-fn script_dir() -> Option<std::path::PathBuf> {
-    SCRIPT_DIR.with(|d| d.borrow().clone())
-}
+/// 每个 Lua VM 自己的脚本身份（实现见 [`super::api_identity`]）。
+pub use super::api_identity::{set_script_dir, set_script_id, ScriptIdentity};
 
 /// `ext:read_file` 的单次上限。超了一律**拒**而不是截断：一段被剪掉的字节当成图片 /
 /// JSON 用，症状是"这文件坏了"，而"太大读不了"至少是人能看懂的一句话。
@@ -103,15 +78,15 @@ fn blocking_io_block() -> Option<&'static str> {
 ///
 /// 三条判据，缺一即拒（返回中文原因，脚本原样显示给用户）：
 /// 1. 走 [`super::fs_api::resolve`]——绝对路径 / UNC / 盘符 / `..` 全部拒绝，
-///    所以能跑的只有**这个脚本目录（含它的子目录）**里的文件；
+/// 所以能跑的只有**这个脚本目录（含它的子目录）**里的文件；
 /// 2. 后缀必须 `.exe`：`.dll` 不该被当程序起，`.bat`/`.cmd` 要走 `cmd /C` 等于把
-///    命令行拼接的门重新打开（`platform::process` 的头一条纪律就是绝不拼命令行）；
+/// 命令行拼接的门重新打开（`platform::process` 的头一条纪律就是绝不拼命令行）；
 /// 3. 文件必须真的在那儿：给"没装这个工具"的提示，而不是让 `CreateProcess` 报一句英文。
 ///
 /// ★ 这条**不是安全边界**，别当成沙箱读：`ext:write_file` 落到账号能碰的任何位置，
-///   所以一个脚本完全能把 exe 写进脚本目录再被这里起来。它拦的是两件真实的事——
-///   手滑（脚本作者写了 `C:\Windows\System32\…`）与误装（装错包、路径拼歪）。
-///   信任模型只有一句：**装脚本 = 交出你这个账号的权限**，和装任何来源的 exe 同级。
+/// 所以一个脚本完全能把 exe 写进脚本目录再被这里起来。它拦的是两件真实的事——
+/// 手滑（脚本作者写了 `C:\Windows\System32\…`）与误装（装错包、路径拼歪）。
+/// 信任模型只有一句：**装脚本 = 交出你这个账号的权限**，和装任何来源的 exe 同级。
 pub(crate) fn resolve_tool(dir: &std::path::Path, exe: &str) -> Result<std::path::PathBuf, String> {
     let p = super::fs_api::resolve(dir, exe)
         .ok_or_else(|| format!("外部程序只能放在脚本自己的目录里，不接受这个路径：{exe}"))?;
@@ -137,9 +112,9 @@ pub(crate) fn resolve_tool(dir: &std::path::Path, exe: &str) -> Result<std::path
 /// 当前脚本能不能在这里开一扇**原生模态对话框**。`Some(原因)` = 不能，调用方原样交回脚本。
 ///
 /// ★ 判据只有一处（[`crate::core::ui_bus::on_ui_thread`]）：`draw` 模型逐帧跑在 UI 线程，
-///   而 `GetOpenFileNameW` **阻塞调用线程**直到用户点掉——在那儿开就是整屏冻住。
-///   `ext:result` / `ext:input` 走总线时是同一条前提，但那边可以"只开窗不等回答"（见
-///   `core::ui_bus::dialog` 的防自锁分支）；对话框不等回答就没有意义，所以这里直接拒。
+/// 而 `GetOpenFileNameW` **阻塞调用线程**直到用户点掉——在那儿开就是整屏冻住。
+/// `ext:result` / `ext:input` 走总线时是同一条前提，但那边可以"只开窗不等回答"（见
+/// `core::ui_bus::dialog` 的防自锁分支）；对话框不等回答就没有意义，所以这里直接拒。
 fn modal_block(on_ui_thread: bool) -> Option<&'static str> {
     if on_ui_thread {
         Some(MODAL_BLOCK_MSG)
@@ -241,7 +216,7 @@ fn path_value(lua: &Lua, picked: Option<std::path::PathBuf>) -> mlua::Result<mlu
     Ok(mlua::MultiValue::from_vec(vec![v]))
 }
 
-/// 扩展 API 门面 userdata（`ext`）。无状态；所有状态走线程局部 [`EXT_CTX`]。
+/// 扩展 API 门面 userdata（`ext`）。身份随 VM 保存；动作状态走线程局部 [`EXT_CTX`]。
 pub struct ExtApi;
 
 impl UserData for ExtApi {
@@ -258,11 +233,11 @@ impl UserData for ExtApi {
         });
         // ext:result(text) -> 宿主模态结果窗（长文本会换行、可圈选，另有「复制」按钮）。
         // ★ `add_method`（不是 `add_function`）：脚本里一律 `ext:result(...)`（冒号）调用，
-        //   冒号会把 `self`(=ext userdata) 当第一实参塞进闭包；用 `add_method` 让 `_this`
-        //   吃掉它，否则 `text` 收到的是 userdata → "error converting Lua userdata to String"
-        //   （2026-09-29 实测：这会导致整个 AI 对话脚本每步都报错、功能全废）。
-        //   闭包体再套 `catch_unwind`：后台线程里弹窗一旦真 panic（桌面特定条件），
-        //   转成 Lua error 而非 abort 掉整个进程。
+        // 冒号会把 `self`(=ext userdata) 当第一实参塞进闭包；用 `add_method` 让 `_this`
+        // 吃掉它，否则 `text` 收到的是 userdata → "error converting Lua userdata to String"
+        // （实测：这会导致整个 AI 对话脚本每步都报错、功能全废）。
+        // 闭包体再套 `catch_unwind`：后台线程里弹窗一旦真 panic（桌面特定条件），
+        // 转成 Lua error 而非 abort 掉整个进程。
         methods.add_method("result", |_lua, _this, text: String| {
             let hwnd = EXT_CTX.with(|c| c.borrow().as_ref().map(|c| c.hwnd).unwrap_or(0)) as isize;
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -284,7 +259,7 @@ impl UserData for ExtApi {
         // 一条调用，一次等待：脚本线程阻塞到子进程退出（或超时被宿主杀掉），UI 线程零等待
         // （与 `ext:http` 同一条线程语义）。返回
         // `{ code=int|nil, stdout=string, stderr=string, timed_out=bool, truncated=bool,
-        //    elapsed_ms=int }`；`elapsed_ms` 是**整次调用**的墙钟（含起进程、加载 dll、跑任务），
+        // elapsed_ms=int }`；`elapsed_ms` 是**整次调用**的墙钟（含起进程、加载 dll、跑任务），
         // 这才是用户感到的延迟——工具自己报的内部耗时不是同一个数（实测过这条差别）。
         //
         // `ansi = true` ⇒ 按系统码页（中文系统 = GBK）解输出，默认按 UTF-8。只能由脚本声明，
@@ -293,10 +268,10 @@ impl UserData for ExtApi {
         // （`examples/ext_proc_ocr.rs` 的臂 1b 专门钉这条）。
         //
         // ★ 为什么 `exe` 只能是相对路径：这条 API 等价于"在本机执行任意代码"，路径收口只有一道，
-        //   写在 [`resolve_tool`]——**只能是脚本自己目录（含子目录）里的 .exe**。绝对路径、
-        //   `..`、`.dll` 一律拒绝。工具要的外部文件（dll / 模型）跟着脚本目录放即可。
-        //   这一道防的是手滑与误装，不是恶意脚本（`ext:write_file` 能把 exe 写进那个目录），
-        //   口径见那里的注释。
+        // 写在 [`resolve_tool`]——**只能是脚本自己目录（含子目录）里的 .exe**。绝对路径、
+        // `..`、`.dll` 一律拒绝。工具要的外部文件（dll / 模型）跟着脚本目录放即可。
+        // 这一道防的是手滑与误装，不是恶意脚本（`ext:write_file` 能把 exe 写进那个目录），
+        // 口径见那里的注释。
         methods.add_method("proc", |lua, _this, opts: mlua::Table| {
             // `nil, 原因` 的形状只在 [`lua_nil_err`] 里写一遍
             let fail = |lua: &Lua, msg: String| lua_nil_err(lua, msg);
@@ -312,7 +287,7 @@ impl UserData for ExtApi {
                     )
                 }
             };
-            let Some(dir) = script_dir() else {
+            let Some(dir) = super::api_identity::identity_of(lua).dir else {
                 return fail(lua, "拿不到脚本目录（宿主内部状态异常）".to_string());
             };
             let tool = match resolve_tool(&dir, &exe) {
@@ -381,9 +356,10 @@ impl UserData for ExtApi {
             Ok(mlua::MultiValue::from_vec(vec![mlua::Value::Table(t)]))
         });
         // ext:script_dir() -> string：脚本自己所在目录的绝对路径（拼给外部程序用——
-        // 它们多数只认绝对路径， 实测：CLI 以自己为工作目录，相对路径直接找不到图）。
+        // 它们多数只认绝对路径，实测：CLI 以自己为工作目录，相对路径直接找不到图）。
         methods.add_method("script_dir", |lua, _this, ()| {
-            let s = script_dir()
+            let s = super::api_identity::identity_of(lua)
+                .dir
                 .map(|p| p.display().to_string())
                 .unwrap_or_default();
             lua.create_string(s.as_bytes())
@@ -391,7 +367,8 @@ impl UserData for ExtApi {
         // ext:data_dir() -> string：本脚本自己的持久数据目录（`<exe>/data/lua/<id>/`）。
         // 不在 assets 下，写它不会触发目录监听；用户设置仍走 config.lua_ext.params。
         methods.add_method("data_dir", |lua, _this, ()| {
-            let id = script_id()
+            let id = super::api_identity::identity_of(lua)
+                .id
                 .ok_or_else(|| mlua::Error::external("脚本还没加载，没有脚本 id".to_string()))?;
             let dir = crate::core::paths::script_data_dir(&id);
             lua.create_string(dir.to_string_lossy().as_bytes())
@@ -409,7 +386,7 @@ impl UserData for ExtApi {
         // `kind` 不在词表 / 在逐帧脚本里调用 = `nil, 原因`。
         // `kind` = any（默认）/ image / audio / gif / mp4，**只影响过滤器**。
         // ★ `start_dir` 允许绝对路径（与 `ext:proc` 的 `exe` 正好相反）：选哪个文件是用户在
-        //   对话框里做的，起始目录只是提示，没有"脚本能碰到哪儿"的安全含义。
+        // 对话框里做的，始目录只是提示，没有"脚本能碰到哪儿"的安全含义。
         methods.add_method(
             "open_file",
             |lua, _this, (kind, start_dir): (Option<String>, Option<String>)| {
@@ -474,8 +451,8 @@ impl UserData for ExtApi {
         // 有了 `ext:save_file` 选出来的落点，这一步才写得出去——在那之前脚本**只有**
         // `img:save`（只 PNG），等于给了路径也存不下文本。
         // ★ 写完**回读核长度**：`fs::write` 报 Ok 不等于盘上就是这些字节（占位云盘 /
-        //   同步杀软是这条路上唯一会骗人的一环）。对不上就报原因，不报"写好了"
-        //   ——同 `ext:clip_set` 一条纪律。
+        // 同步杀软是这条路上唯一会骗人的一环）。对不上就报原因，不报"写好了"
+        // ——同 `ext:clip_set` 一条纪律。
         methods.add_method("write_file", |lua, _this, (path, data): (String, mlua::LuaString)| {
             let p = std::path::PathBuf::from(path.trim());
             if p.as_os_str().is_empty() {
@@ -504,7 +481,7 @@ impl UserData for ExtApi {
         });
         // ext:open_temp(bytes, ext) -> path | nil, err：把字节写成临时图片并用系统默认程序打开。
         // ★ 扩展名白名单只放光栅图；二维码内容不可信，绝不让它借 `.exe` / `.lnk` / `.url`
-        //   变成一次执行。文件落在 `ext:tmpdir()`，不碰用户自己的文件。
+        // 变成一次执行。文件落在 `ext:tmpdir()`，不碰用户自己的文件。
         // ★ 写盘同样回读长度；打开失败时文件仍在，错误里带路径，用户还能手动打开。
         methods.add_method(
             "open_temp",
@@ -518,7 +495,11 @@ impl UserData for ExtApi {
                         format!("open_temp 只允许光栅图片扩展名，不接受：{ext}"),
                     );
                 }
-                let path = tmpdir_path().join(format!(
+                let dir = tmpdir_path();
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    return lua_nil_err(lua, format!("创建临时目录失败：{e}"));
+                }
+                let path = dir.join(format!(
                     "barcode_{}_{}.{}",
                     std::process::id(),
                     SEQ.fetch_add(1, Ordering::Relaxed),
@@ -559,10 +540,10 @@ impl UserData for ExtApi {
         // 这一格才让"外部工具改了张图"接得回脚本：`ext:proc` 跑完 → `ext:load_image(产物)`
         // → 像素、`png_base64`、再喂下一个工具。
         // ★ **按原尺寸解**：走 `platform::image_decode` 那条常驻 worker + WIC，
-        //   支持面以 WIC 在本机的解码器为准（PNG/JPEG/BMP/GIF/TIFF 通常都有；格式不认识 /
-        //   本机缺解码器 / 文件坏掉这三种，WIC 只报同一个失败——所以原因里如实写"三种之一"，
-        //   不假装分得清）。为什么不在脚本线程就地解：COM 是线程级的，那里先按 MTA 起 WIC
-        //   会让之后 `ext:open_file` 的 STA 初始化失败（`examples/wic_decode_probe.rs` 的读数）。
+        // 支持面以 WIC 在本机的解码器为准（PNG/JPEG/BMP/GIF/TIFF 通常都有；格式不认识 /
+        // 本机缺解码器 / 文件坏掉这三种，WIC 只报同一个失败——所以原因里如实写"三种之一"，
+        // 不假装分得清）。为什么不在脚本线程就地解：COM 是线程级的，那里先按 MTA 起 WIC
+        // 会让之后 `ext:open_file` 的 STA 初始化失败（`examples/wic_decode_probe.rs` 的读数）。
         methods.add_method("load_image", |lua, _this, path: String| {
             let p = std::path::PathBuf::from(path.trim());
             let shot = match crate::platform::image_decode::decode(&p) {
@@ -570,7 +551,7 @@ impl UserData for ExtApi {
                 Err(e) => return lua_nil_err(lua, e),
             };
             // ★ 用**保 α** 那一档：文件里的透明是内容，`shot_to_bitmap` 会把 α 一律刷成
-            //   255（那是抓屏的语义），用错就是"去背景白做了"。对拍测试见本模块 `load_image_roundtrips…`。
+            // 255（那是抓屏的语义），用错就是"去背景白做了"。对拍测试见本模块 `load_image_roundtrips…`。
             let img = crate::core::backdrop::shot_to_bitmap_alpha(&shot)
                 .ok_or_else(|| mlua::Error::external("转换位图格式失败".to_string()))?;
             let v = ext_image_value(lua, img)?;
@@ -581,10 +562,10 @@ impl UserData for ExtApi {
         // 也可以直接给一个 **PNG 路径字符串**（等价于先 `load_image` 再换）。
         //
         // ★ 语义与右键「旋转 / 镜像」**同一条缝**（`runtime::layer::pin::set_canvas_bitmap`），
-        //   所以行为也和它们一致，三条要说清：
-        //   · 只换**视图**——Ctrl+S 与贴图环用的那份**出厂原图**不动（那本来就是旋转/镜像的
-        //     既有语义，不是回写新引入的分叉）；
-        //   · **不写盘**：要留结果就显式 `ext:save_file` 选落点，或贴图右键「另存为」；
+        // 所以行为也和它们一致，三条要说清：
+        // · 只换**视图**——Ctrl+S 与贴图环用的那份**出厂原图**不动（那本来就是旋转/镜像的
+        // 既有语义，不是回写新引入的分叉）；
+        // · **不写盘**：要留结果就显式 `ext:save_file` 选落点，或贴图右键「另存为」；
         // 尺寸不同会自动跟换图一起重算窗口（= 图 × 当前缩放 + 2px 描边，左上角不动）。
         // ★ 有退路：像素与出厂那份不同时，贴图右键会出现「恢复原图」，脚本侧不必自己留原图。
         // 没有贴图上下文（脚本页里直接跑、或热键触发时没选中贴图）⇒ `nil, 原因`，不去猜是哪一张。
@@ -658,20 +639,20 @@ impl UserData for ExtApi {
         );
         // ext:clip_set(text) -> true | 抛错：把文本写进剪贴板（识别完的文字交回粘贴目标）。
         // ★ **写完读回来核一遍**才报成功：底层 `copy_text` 不返回结果（失败只落日志），
-        //   而"剪贴板里其实没变"这种事绝不能由脚本替我们宣布成功（同一条不许假成功的纪律）。
+        // 而"剪贴板里其实没变"这种事绝不能由脚本替我们宣布成功（同一条不许假成功的纪律）。
         // ext:clip_image() -> ExtImage | nil：剪贴板里的**位图**（CF_DIB）。
         // 让"截图 → 分析"不用先钉成贴图：Win+Shift+S / QQ 截图的结果就在剪贴板里，
         // 直接 `ext:clip_image()` → 取色板 / 对比度 / OCR 识别与清洗 / img:crop → img:save。
         // ★ 没有图像 ⇒ `nil`（与 `clip_get` 没有文本同一条纪律）；读失败（畸形 DIB、被独占）
-        //   也归到 `nil`：底层 `clipboard::get_image` 本来就不区分，Lua 层不假装分得清。
+        // 也归到 `nil`：底层 `clipboard::get_image` 本来就不区分，Lua 层不假装分得清。
         methods.add_method("clip_image", |lua, _this, ()| {
             clip_image_value(lua, crate::platform::clipboard::get_image)
         });
         methods.add_method("clip_set", |_lua, _this, text: String| {
             crate::platform::clipboard_history::copy_text(&text);
             // ★ 必须用 `get_text_raw()`：`get_text()` 会 `trim_end_matches(['\r','\n',' '])`
-            //   并 trim 首尾空白、空串归 None —— 写入成功但带结尾换行/缩进时会被判成
-            //   "读回的不是这段内容"（OCR 结果、多行文本最容易踩）。raw 版才是逐字符一致。
+            // 并 trim 首尾空白、空串归 None —— 写入成功但带结尾换行/缩进时会被判成
+            // "读回的不是这段内容"（OCR 结果、多行文本最容易踩）。raw 版才是逐字符一致。
             match crate::platform::clipboard::get_text_raw() {
                 Some(back) if back == text => Ok(true),
                 Some(other) => Err(mlua::Error::external(format!(
@@ -693,7 +674,7 @@ impl UserData for ExtApi {
                     EXT_CTX.with(|c| c.borrow().as_ref().map(|c| c.hwnd).unwrap_or(0)) as isize;
                 let initial = default.unwrap_or_default();
                 // 套 `catch_unwind`：后台线程弹窗一旦真 panic（桌面特定条件），转成
-                // Lua error 而非 abort 掉整个进程（2026-09-29「脚本热键秒退」兜底）。
+                // Lua error 而非 abort 掉整个进程（「脚本热键秒退」兜底）。
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     input_blocking(&title, &initial, hwnd)
                 }));
@@ -733,13 +714,19 @@ impl UserData for ExtApi {
                     return Ok(out);
                 }
                 let mut hdrs: Vec<(String, String)> = Vec::new();
-                for (k, v) in headers.pairs().flatten() {
-                    if let (mlua::Value::String(k), mlua::Value::String(v)) = (k, v) {
-                        hdrs.push((k.to_string_lossy(), v.to_string_lossy()));
+                for pair in headers.pairs::<String, String>() {
+                    match pair {
+                        Ok((k, v)) => hdrs.push((k, v)),
+                        Err(e) => {
+                            let out = lua.create_table()?;
+                            out.set("status", 0)?;
+                            out.set("body", format!("headers 必须是 string→string 表：{e}"))?;
+                            return Ok(out);
+                        }
                     }
                 }
                 // 套 `catch_unwind`：HTTP 走阻塞网络 + ureq，任何意外都转成
-                // status=0 的错误响应，脚本据此显示失败而不是让进程 abort（2026-09-29 兜底）。
+                // status=0 的错误响应，脚本据此显示失败而不是让进程 abort（兜底）。
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     http_blocking(&method, &url, &hdrs, body.as_deref())
                 }));
@@ -756,8 +743,8 @@ impl UserData for ExtApi {
         // ext:download(url, path[, headers]) -> 字节数 | nil, 原因。
         // 流式写盘（`.partial` → 原子改名，失败清半成品），上限 512 MB。
         // ★ 阻塞：只能从 `run` 模型的脚本里调（`draw` 跑在 UI 线程，网络会冻全屏）——
-        //   与 `ext:http` 同一条线程纪律。★ 地址不受限制（脚本是用户自己的代码，
-        //   信任模型见 API.md）；要下什么、从哪下是脚本作者的责任。
+        // 与 `ext:http` 同一条线程纪律。★ 地址不受限制（脚本是用户自己的代码，
+        // 信任模型见 API.md）；要下什么、从哪下是脚本作者的责任。
         methods.add_method(
             "download",
             |lua, _this, (url, path, headers): (String, String, Option<mlua::Table>)| {
@@ -843,10 +830,22 @@ fn json_to_lua(lua: &Lua, v: &serde_json::Value) -> mlua::Result<mlua::Value> {
     Ok(match v {
         J::Null => mlua::Value::Nil,
         J::Bool(b) => mlua::Value::Boolean(*b),
-        J::Number(n) => match n.as_f64() {
-            Some(f) => mlua::Value::Number(f),
-            None => mlua::Value::Nil,
-        },
+        J::Number(n) => {
+            // 优先保留 i64/u64：统一转 f64 会让大于 2^53 的整数 ID 丢精度。
+            if let Some(i) = n.as_i64() {
+                mlua::Value::Integer(i)
+            } else if let Some(u) = n.as_u64() {
+                if let Ok(i) = i64::try_from(u) {
+                    mlua::Value::Integer(i)
+                } else {
+                    mlua::Value::Number(u as f64)
+                }
+            } else if let Some(f) = n.as_f64() {
+                mlua::Value::Number(f)
+            } else {
+                mlua::Value::Nil
+            }
+        }
         J::String(s) => mlua::Value::String(lua.create_string(s)?),
         J::Array(a) => {
             let t = lua.create_table()?;
@@ -918,8 +917,26 @@ fn lua_table_to_json(
             }
         }
     }
+    // 数组部分之外若还有字符串键，直接返回数组会静默丢掉这些元数据。
+    // 只有“恰好只有 1..=len 的整数键”才按数组编码；混合表走对象分支，
+    // 与 API.md 的“其余=对象”一致。
     if is_array {
-        return J::Array(arr);
+        let mut extra_key = false;
+        for pair in t.pairs::<mlua::Value, mlua::Value>().flatten() {
+            let (k, _) = pair;
+            let in_sequence = match k {
+                mlua::Value::Integer(i) => i >= 1 && i <= len as i64,
+                mlua::Value::Number(f) => f.fract() == 0.0 && f >= 1.0 && f <= len as f64,
+                _ => false,
+            };
+            if !in_sequence {
+                extra_key = true;
+                break;
+            }
+        }
+        if !extra_key {
+            return J::Array(arr);
+        }
     }
     let mut obj = serde_json::Map::new();
     for pair in t.pairs::<String, mlua::Value>().flatten() {
@@ -968,7 +985,7 @@ fn http_blocking(
     body: Option<&str>,
 ) -> (i64, String) {
     // ★ 必须用平台层的统一构造点（TLS provider 只在那儿配），不得在此自配 Agent。
-    let agent = crate::platform::http::agent(Duration::from_secs(60));
+    let agent = crate::platform::http::script_http_agent();
     let m = method.to_uppercase();
     // GET/DELETE（无 body）与 POST/PUT（带 body）在 ureq 3 里是两种不同构造器
     // （WithoutBody / WithBody），不能在同一处 match 统一成一句话——这里每个方法各走
@@ -1008,9 +1025,9 @@ fn http_blocking(
         }
     };
     match result {
-        Ok(resp) => {
+        Ok(mut resp) => {
             let status = resp.status().as_u16() as i64;
-            match resp.into_body().read_to_string() {
+            match resp.body_mut().read_to_string() {
                 Ok(body) => (status, body),
                 Err(e) => (status, format!("读取响应失败：{e}")),
             }
@@ -1030,8 +1047,8 @@ fn image_ok(lua: &Lua, bmp: RgbaBitmap) -> mlua::Result<mlua::MultiValue> {
 /// `clipboard::get_image`，测试交一张合成图（**不写也不读用户的剪贴板**）。
 ///
 /// ★ α 走**抓屏那一档**（`shot_to_bitmap`，α 一律 255）：CF_DIB 的第四字节不可信
-///   （`clipboard::get_image` 已经强制刷成 255）。别"顺手统一"成保 α 那档——
-///   那会让所有从应用复制来的截图变成全透明。
+/// （`clipboard::get_image` 已经强制刷成 255）。别"顺手统一"成保 α 那档——
+/// 那会让所有从应用复制来的截图变成全透明。
 fn clip_image_value(
     lua: &Lua,
     get: impl FnOnce() -> Option<crate::platform::screenshot::Shot>,
@@ -1049,7 +1066,7 @@ fn clip_image_value(
 /// `crop` 的边界判据：越界时**点名是哪一角**出的界。
 ///
 /// ★ 刻意不钳制（clamp）：悄悄裁一半的症状是"它有时候少一块"，比当场给一句
-///   "要到 (120, 40)，图只有 100×40" 难查得多。脚本作者要的是"我算错了"。
+/// "要到 (120, 40)，图只有 100×40" 难查得多。脚本作者要的是"我算错了"。
 fn crop_out_of_range(img: &RgbaBitmap, x: i64, y: i64, w: i64, h: i64) -> Option<String> {
     if w <= 0 || h <= 0 {
         return Some(format!("裁出的宽高必须为正：给的是 {w}×{h}"));
@@ -1059,7 +1076,7 @@ fn crop_out_of_range(img: &RgbaBitmap, x: i64, y: i64, w: i64, h: i64) -> Option
         return Some(format!("起点不能是负数：给了 ({x}, {y})，图是 {iw}×{ih}"));
     }
     // ★ `checked_add`：脚本能传 `2^63-1` 这种值，直接相加在 debug 下 panic、release 下回绕，
-    //   两种都不是我们想要的（审查）。溢出归到"数值太大"这一类，与越界分开说。
+    // 两种都不是我们想要的（审查）。溢出归到"数值太大"这一类，与越界分开说。
     let (Some(x2), Some(y2)) = (x.checked_add(w), y.checked_add(h)) else {
         return Some(format!(
             "给的坐标/尺寸太大，加不出边界：({x}, {y}) + {w}×{h}"
@@ -1074,11 +1091,11 @@ fn crop_out_of_range(img: &RgbaBitmap, x: i64, y: i64, w: i64, h: i64) -> Option
 }
 
 /// `ext:get_image()` 返回的贴图 userdata：只读尺寸 + `png_base64()` / `save(path)` /
-/// `pixel(x, y)` / `bytes()`，加 的一组**像素动作**
+/// `pixel(x, y)` / `bytes()`，加的一组**像素动作**
 /// （`crop` / `rotate_cw90` / `flip_h` / `flip_v`）。
 ///
 /// ★ 对象本身仍是**只读快照**：动作返回的是**新图**，这张不动。要让屏幕上那张变，
-///   必须显式 `ext:set_image(结果)` ——贴图是用户摆在那里的东西，不许被一次计算悄悄换掉。
+/// 必须显式 `ext:set_image(结果)` ——贴图是用户摆在那里的东西，不许被一次计算悄悄换掉。
 pub struct ExtImage {
     img: RgbaBitmap,
 }
@@ -1131,14 +1148,14 @@ impl UserData for ExtImage {
         // 每个都返回**新图**（手里这张是快照，不动）；要让屏幕上那张变，必须显式
         // `ext:set_image(结果)` —— 贴图是用户摆在那里的东西，不许被一次计算悄悄换掉。
         // ★ 刻意**没有**任意缩放：`core` 里没有通用 resize。
-        //   为了"能缩放"去引依赖或自研采样器，违反"本体不变、只开放接口"这条立场。
-        //   （`RgbaBitmap::magnify` 也不开：它是**放大镜几何**——输出尺寸 = 给定的框大小，
-        //     源是框里左上 1/zoom 那块，是已删除的截图放大镜留下的无调用方函数。
-        //     把它当"放大图片"交给脚本用是自找困惑。）
+        // 为了"能缩放"去引依赖或自研采样器，违反"本体不变、只开放接口"这条立场。
+        // （`RgbaBitmap::magnify` 也不开：它是**放大镜几何**——输出尺寸 = 给定的框大小，
+        // 源是框里左上 1/zoom 那块，是已删除的截图放大镜留下的无调用方函数。
+        // 把它当"放大图片"交给脚本用是自找困惑。）
         methods.add_method("crop", |lua, this, (x, y, w, h): (i64, i64, i64, i64)| {
             // ★ 这格**必须**先自己判界：`RgbaBitmap::crop` 的既有语义是"钳到图内"
-            //   （区域选择要的就是那个），脚本要的却是"我算错了"。在这一层拦下来，
-            //   既不改动 core 那条的语义，也不给脚本一个悄悄少一块的结果。
+            // （区域选择要的就是那个），脚本要的却是"我算错了"。在这一层拦下来，
+            // 既不改动 core 那条的语义，也不给脚本一个悄悄少一块的结果。
             if let Some(why) = crop_out_of_range(&this.img, x, y, w, h) {
                 return lua_nil_err(lua, why);
             }
@@ -1205,6 +1222,12 @@ fn save_png(img: &RgbaBitmap, path: &str) -> Result<(), String> {
 /// · `.jpg` / `.jpeg` → WIC 的 JPEG 编码器（有损，1–100，默认 90；透明合成白底）；
 /// · 其它 / 没有扩展名 → 一句点名"只认这两种"的原因（与 `ext:save_file` 的 `ext` 参数配合用）。
 fn save_image(img: &RgbaBitmap, path: &str, quality: Option<i64>) -> Result<(), String> {
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("创建保存目录 {} 失败：{e}", parent.display()))?;
+        }
+    }
     let ext = std::path::Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
@@ -1233,6 +1256,7 @@ fn save_image(img: &RgbaBitmap, path: &str, quality: Option<i64>) -> Result<(), 
 mod tests {
     use super::*;
     use mlua::Lua;
+    use serde_json::json;
 
     #[test]
     fn no_context_get_image_returns_nil() {
@@ -1250,9 +1274,9 @@ mod tests {
     /// 走通"脚本 → 总线 → 宿主窗 → 回复"这条链。
     ///
     /// ★ 为什么非要这条测试：`ext:result` / `ext:input` 有两个出口（宿主窗 / 原生框兜底），
-    ///   而"功能存在"不等于"功能生效"——不装总线时它们永远走兜底那条路，本仓的门禁全绿也
-    ///   看不出窗有没有真开到 UI 线程。这里用一个**替用户点按钮的假 UI**把链路钉住：
-    ///   断言窗确实被交出去（标题/可编辑位/正文/预填四项都对），且值确实回到了脚本。
+    /// 而"功能存在"不等于"功能生效"——不装总线时它们永远走兜底那条路，本仓的门禁全绿也
+    /// 看不出窗有没有真开到 UI 线程。这里用一个**替用户点按钮的假 UI**把链路钉住：
+    /// 断言窗确实被交出去（标题/可编辑位/正文/预填四项都对），且值确实回到了脚本。
     #[test]
     fn result_and_input_go_through_the_bus_and_come_back() {
         use crate::core::events::UiMsg;
@@ -1299,7 +1323,7 @@ mod tests {
         }
 
         // ★ 必须在**另一条线程**上跑：总线记下的是"安装它的线程 = UI 线程"，
-        //   同线程调用会走"只开窗不等回答"那条防自锁分支（见 `core::ui_bus::dialog`）。
+        // 同线程调用会走"只开窗不等回答"那条防自锁分支（见 `core::ui_bus::dialog`）。
         let out = std::thread::spawn(|| {
             set_ext_context(ExtCtx {
                 image: RgbaBitmap {
@@ -1709,8 +1733,8 @@ Connection: close
     /// "新图这个值走得通"：夹具给的是**非 0 但不存在的句柄**，所以类型合法时一定会走到
     /// 最后一层——回写送到宿主却找不到那张窗（`找不到那张贴图` / `回写没送到`）。
     /// ★ 为什么句柄不能留 0：`set_image` **先**查句柄**再**看来源，句柄为 0 时它连类型都不碰
-    ///   就返回了——那样的断言把 `image_ok` 换成返回字符串也照样绿（我第一版就是这么写的，
-    ///   红证当场把它判死）。给一个非 0 的假句柄，这一格才真的有判据力。
+    /// 就返回了——那样的断言把 `image_ok` 换成返回字符串也照样绿（我第一版就是这么写的，
+    /// 红证当场把它判死）。给一个非 0 的假句柄，这一格才真的有判据力。
     #[test]
     fn op_results_are_accepted_by_set_image() {
         clear_ext_context();
@@ -1865,7 +1889,7 @@ Connection: close
         assert!(out.starts_with("nil|"), "坏源必须拒，实际：{out}");
         assert!(out.contains("ExtImage"), "要说清接受什么：{out}");
         // ④ 都齐了、但总线没起来（单测环境）⇒ 报"没送到"。总线全进程只有一份，
-        //    被别人先装上就跳过并自报，不许静默绿。
+        // 被别人先装上就跳过并自报，不许静默绿。
         if crate::core::ui_bus::installed() {
             eprintln!("UI 总线已被其它测试占用，跳过④ 那一格读数");
         } else {
@@ -1975,7 +1999,7 @@ Connection: close
             .unwrap();
         lua.globals().set("p", p.display().to_string()).unwrap();
         // ★ 逐字节比对**放在 Lua 里做**：原始像素穿过 `eval::<String>()` 会撞上非法 UTF-8，
-        //   那时候红的是转换、不是产品，读数就废了。
+        // 那时候红的是转换、不是产品，读数就废了。
         let out: String = lua
             .load(
                 r#"
@@ -2055,8 +2079,8 @@ Connection: close
         let _ = std::fs::remove_dir_all(&dir);
         assert!(out.starts_with("nil|"), "该返回 nil + 原因，实际：{out}");
         // ★ 不再有"只支持 PNG"这回事：读图走 WIC（原尺寸），支持面以本机解码器为准。
-        //   判据改成两条：**点名文件**，并如实说"WIC 的三种失败分不开"——不许再声称只吃 PNG，
-        //   也不许假装能分清"没解码器"和"文件坏了"。
+        // 判据改成两条：**点名文件**，并如实说"WIC 的三种失败分不开"——不许再声称只吃 PNG，
+        // 也不许假装能分清"没解码器"和"文件坏了"。
         assert!(out.contains("解不了"), "要给一句人话，实际：{out}");
         assert!(out.contains("note.txt"), "要点名是哪个文件，实际：{out}");
         assert!(
@@ -2121,8 +2145,8 @@ Connection: close
     /// 逐帧脚本（`draw` 跑在 UI 线程）里要文件对话框 ⇒ 当场拒绝。
     ///
     /// ★ 判据作参数进来才能测：从 Lua 侧走的话，这一档取决于"本线程是不是 UI 线程"，
-    ///   单测里永远不是。而**真去开一扇模态窗**会把测试进程卡住（不是变红，是挂住），
-    ///   所以实体函数收 `on_ui_thread` 显式值，方法只负责把总线读数递进来。
+    /// 单测里永远不是。而**真去开一扇模态窗**会把测试进程卡住（不是变红，是挂住），
+    /// 所以实体函数收 `on_ui_thread` 显式值，方法只负责把总线读数递进来。
     #[test]
     fn modal_dialog_calls_are_refused_on_the_ui_thread() {
         assert!(modal_block(false).is_none(), "工作线程该放行");
@@ -2152,8 +2176,8 @@ Connection: close
     }
 
     /// ★ **默认不跑**（`#[ignore]`）：这条要写用户的剪贴板，而剪贴板是本机共享资源
-    ///   （还有别的程序与代理在用）。它只在人工核验那一轮跑一次，而且**先备份再动手**：
-    ///   剪贴板里没有可备份的文本时直接跳过——把一个图片/文件列表换掉不是测试该付的代价。
+    /// （还有别的程序与代理在用）。它只在人工核验那一轮跑一次，而且**先备份再动手**：
+    /// 剪贴板里没有可备份的文本时直接跳过——把一个图片/文件列表换掉不是测试该付的代价。
     #[test]
     #[ignore = "会动用户剪贴板：只在人工核验那一轮跑"]
     fn clip_roundtrip_restores_user_content() {
@@ -2360,7 +2384,31 @@ Connection: close
         }
     }
 
-    /// 自引用表不能让 json_encode 无限递归打穿宿主栈（2026-11-28 外审）。
+    #[test]
+    fn json_roundtrip_keeps_large_integer_and_mixed_table_keys() {
+        let lua = Lua::new();
+        lua.globals()
+            .set("ext", lua.create_userdata(ExtApi).unwrap())
+            .unwrap();
+        let s: String = lua
+            .load(
+                r#"
+                local big = ext:json_decode("9007199254740993")
+                local mixed = {10, 20}
+                mixed.extra = "x"
+                return ext:json_encode({big = big, mixed = mixed})
+                "#,
+            )
+            .eval()
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(v["big"], json!(9_007_199_254_740_993_i64));
+        assert_eq!(v["mixed"]["1"], json!(10));
+        assert_eq!(v["mixed"]["2"], json!(20));
+        assert_eq!(v["mixed"]["extra"], json!("x"));
+    }
+
+    /// 自引用表不能让 json_encode 无限递归打穿宿主栈。
     #[test]
     fn json_encode_handles_cyclic_table_without_overflow() {
         let lua = Lua::new();

@@ -1,4 +1,4 @@
-//! 监听整个 `assets/` 的目录变化（`assets/lua`，2026-10-29 扩到 `assets/`）：
+//! 监听整个 `assets/` 的目录变化（`assets/lua`，扩到 `assets/`）：
 //! 脚本、虚拟键盘方案、声音文件放进/删除/解压出来，自动触发一次重扫。
 //!
 //! # 为什么是"监听 + 脏标记"，不是"定时扫盘"
@@ -48,9 +48,9 @@ pub fn watch_dir(dir: &Path, label: &'static str) -> bool {
     match spawned {
         Ok(_) => {
             // ★ 等线程真的拿到目录句柄再返回：只 spawn 就返回的话，调用方紧接着写文件
-            //   的那条事件可能落在句柄建好之前 ⇒ 漏报。整门禁高负载时这条竞态偶发
-            //   （复现），启动那一拍也是同一件事。目录不存在 ⇒ 线程退出、通道断开
-            //   ⇒ 立刻返回 false（不白等 2 s）。
+            // 的那条事件可能落在句柄建好之前 ⇒ 漏报。整门禁高负载时这条竞态偶发
+            // （复现），启动那一拍也是同一件事。目录不存在 ⇒ 线程退出、通道断开
+            // ⇒ 立刻返回 false（不白等 2 s）。
             opened_rx
                 .recv_timeout(std::time::Duration::from_secs(2))
                 .is_ok()
@@ -102,6 +102,16 @@ fn watch_loop(dir: &Path, label: &'static str, opened: Option<std::sync::mpsc::S
     if let Some(tx) = opened {
         let _ = tx.send(());
     }
+    // 线程的所有退出路径都必须关闭目录句柄（测试会反复创建监听）。
+    struct DirHandle(windows::Win32::Foundation::HANDLE);
+    impl Drop for DirHandle {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+    let _handle = DirHandle(handle);
     let mut buf = vec![0u8; 16 * 1024];
     loop {
         let mut returned = 0u32;
@@ -128,6 +138,17 @@ fn watch_loop(dir: &Path, label: &'static str, opened: Option<std::sync::mpsc::S
                     mark_dirty();
                 }
             }
+            // ★ ERROR_NOTIFY_ENUM_DIR（Win32 1022，HRESULT 0x8007_03FE）不是故障：
+            // 同步模式下"一批变更装不进缓冲，重新枚举"的正常事件。一次大解压、
+            // git checkout、整包拖入素材目录都能触发。旧实现把它当致命错误 return，
+            // 监听线程永久退出，此后整个进程的资产热更新失效且只有一行 warn——
+            // 症状正是 AGENTS 反复提醒的"改了文件没反应，重启才生效"。
+            // 处理：标记脏 + 继续监听。
+            // （比用 windows 常量：0.62 的 HRESULT 无 from_win32，直接比码值最稳。）
+            Err(e) if e.code().0 == 0x8007_03FEu32 as i32 => {
+                mark_dirty();
+                continue;
+            }
             Err(e) => {
                 log::warn!("{label} 目录监听结束：{e}——自动刷新不可用（面板可重开）");
                 return;
@@ -139,6 +160,15 @@ fn watch_loop(dir: &Path, label: &'static str, opened: Option<std::sync::mpsc::S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 这几格共用进程级 DIRTY 标记与全局 WATCH 句柄；并行跑时一格的 `take_dirty()`
+    /// 会把另一格刚要等的标记吃掉（2026-12-07 全量并行实测：删除事件偶发丢失）。
+    /// 用互斥把本模块的测试串起来，判据才是在测监听，不是在测调度运气。
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     fn tmpdir(tag: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("curseen_watch_{}_{tag}", std::process::id()));
@@ -162,6 +192,7 @@ mod tests {
     /// 这格走真 `ReadDirectoryChangesW`（不是模拟），是本模块唯一的机器读数。
     #[test]
     fn new_and_deleted_files_both_mark_dirty() {
+        let _serial = serial();
         let d = tmpdir("both");
         assert!(watch_dir(&d, "测试目录"), "监听线程该起得来");
         let _ = take_dirty(); // 清掉别的测试可能留下的
@@ -181,6 +212,7 @@ mod tests {
     /// `dirty()` 是"看一眼不清"：延后刷新的场景要反复看，不能看一次就把标记吃掉。
     #[test]
     fn peek_dirty_does_not_consume_the_flag() {
+        let _serial = serial();
         let _ = take_dirty();
         mark_dirty();
         assert!(dirty(), "标记该看得见");
@@ -192,6 +224,7 @@ mod tests {
     /// 监听一个**不存在**的目录：不许 panic、不许卡住，返回 false。
     #[test]
     fn watching_a_missing_dir_fails_softly() {
+        let _serial = serial();
         let missing = std::env::temp_dir().join("curseen_watch_missing_dir_xyz");
         let _ = std::fs::remove_dir_all(&missing);
         // 线程会起来、建句柄失败后立刻退出；`watch_dir` 靠通道断开**立刻**返回 false，

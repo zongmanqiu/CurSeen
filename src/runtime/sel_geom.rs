@@ -66,7 +66,9 @@ pub(crate) fn clamp_move(r: &mut ScreenRect, screen: ScreenRect, dx: i32, dy: i3
 /// 下界，宁可让尺寸暂时小于 min，也不许 panic。
 fn clamp_edge(edge: i32, lower: i32, upper: i32) -> i32 {
     if upper < lower {
-        // 屏幕边缘优先：允许尺寸临时小于 min，也不能把矩形推出屏幕外。
+        // lower 是“锚点 + min”，可能已经落到屏幕外；此时屏幕边界 upper 才是
+        // 合法位置（允许尺寸临时小于 min）。左/上边缘的 pushed 另行处理：
+        // 那里的 lower 是屏幕原点，不能退到原点之前。
         return upper;
     }
     edge.clamp(lower, upper)
@@ -77,11 +79,12 @@ fn clamp_edge(edge: i32, lower: i32, upper: i32) -> i32 {
 /// 供缩放用：拖动某一边时，先把该边移动到目标位置（可能越界/过小），
 /// 再 clamp 回 `[screen.init, screen.far - min]` 区间。
 pub(crate) fn pushed(edge: i32, screen_init: i32, screen_far: i32, min: i32, dx: i32) -> i32 {
-    clamp_edge(
-        edge.saturating_add(dx),
-        screen_init,
-        screen_far.saturating_sub(min),
-    )
+    let upper = screen_far.saturating_sub(min);
+    if upper < screen_init {
+        // 屏幕本身比 min 还窄：左/上边缘留在屏幕原点，不能为了凑 min 越界。
+        return screen_init;
+    }
+    edge.saturating_add(dx).clamp(screen_init, upper)
 }
 
 /// 缩放后追加约束：右边/下边不得覆盖左边/上边超过 min，且不可越出 `screen`。
@@ -173,5 +176,23 @@ mod tests {
         let mut r = ScreenRect::new(1917, 1077, 3, 3);
         apply_zone(&mut r, screen, HitZone::CornerBR, 10, 10);
         assert!(r.w >= 0 && r.h >= 0, "右下角窄选区：宽高都不得为负");
+    }
+
+    #[test]
+    fn narrow_rect_at_left_top_edge_never_moves_before_screen_origin() {
+        let screen = ScreenRect::new(-1920, -1080, 1920, 1080);
+        for (zone, dx, dy) in [
+            (HitZone::EdgeL, -100, 0),
+            (HitZone::EdgeT, 0, -100),
+            (HitZone::CornerTL, -100, -100),
+        ] {
+            let mut r = ScreenRect::new(-1920, -1080, 3, 3);
+            apply_zone(&mut r, screen, zone, dx, dy);
+            assert!(r.x >= screen.x, "左缘不得越界：{r:?} {zone:?}");
+            assert!(r.y >= screen.y, "上缘不得越界：{r:?} {zone:?}");
+            assert!(r.right() <= screen.right());
+            assert!(r.bottom() <= screen.bottom());
+            assert!(r.w >= 0 && r.h >= 0);
+        }
     }
 }

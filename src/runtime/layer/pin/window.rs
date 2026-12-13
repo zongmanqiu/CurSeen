@@ -1,4 +1,3 @@
-// 本文件由 从 pin.rs 纯移动拆出（零行为改动）；共享状态与对外 API 留在 `mod.rs`。
 use crate::core::geometry::Rect as LRect;
 use crate::platform::display::ScreenRect;
 use crate::runtime::layer::WorldMap;
@@ -77,7 +76,7 @@ pub(super) fn pin_placement(
 /// | 截图并贴图（`Some`） | **截图时那一块**（原位，含副屏负坐标） | 1:1，**不缩放** |
 /// | 剪贴板图 / 剪贴板文字（`None`） | 屏幕居中 | 超屏时缩到 90% 以内 |
 ///
-/// 用户口径（2026-09-17）：*"pin 图时，位置应该是截图的位置，位置要一样的"*、
+/// 用户口径：*"pin 图时，位置应该是截图的位置，位置要一样的"*、
 /// *"如果不是我们截图的，而是其它途径复制到剪贴板的，或者剪贴板文字，那么就显示在
 /// 屏幕居中位置"*。原位一档刻意**不套 90% 上限**：整屏截图就该整屏贴回去，缩放会让
 /// "位置一样"变成"位置差不多"。
@@ -91,7 +90,7 @@ pub fn open(
     seq: u32,
     screen: ScreenRect,
     origin: Option<LRect>,
-) {
+) -> bool {
     let bmp = content.bitmap();
     let map = WorldMap::new(screen);
     // `pin_placement` 给的是**图片**矩形（截图原位 1:1，位置不动）；窗口再往外撑出描边宽度。
@@ -105,7 +104,7 @@ pub fn open(
 
     let img = match WImage::from_rgba(bmp.w, bmp.h, &bmp.rgba) {
         Ok(i) => i,
-        Err(_) => return,
+        Err(_) => return false,
     };
 
     let title = pin_title(seq);
@@ -117,13 +116,14 @@ pub fn open(
         bitmap: bmp.clone(),
         img,
         // ★ DPI 比例必须从 `WorldMap` 传进来，不能在 `paint`/`on_wheel` 里现调
-        //   `display::dpi_scale()`：那会让单测依赖跑测试那台机器的缩放（见 `PinCanvas::dpi`）。
+        // `display::dpi_scale()`：那会让单测依赖跑测试那台机器的缩放（见 `PinCanvas::dpi`）。
         dpi: map.dpi(),
         // 出厂 100%（图片原始像素），滚轮才改它。
         pct: Cell::new(100),
         // 滚轮累计量（攒够一个 `WHEEL_DELTA` 才动一档）。
         wheel: Cell::new(0),
         hwnd: Cell::new(0),
+        corner: Cell::new(false),
         drag: Cell::new(None),
         hover: Cell::new(false),
         // 出厂无命令尺寸（100% 即图片原始像素，由布局 `bounds` 决定窗口大小）。
@@ -155,10 +155,10 @@ pub fn open(
             // 一族，`CreateWindowExW` / `SetWindowPos` 会按 `WM_GETMINMAXINFO` 的跟踪尺寸
             // 收口——宽硬下限 `SM_CXMINTRACK`（本机实测 136，`ptMinTrackSize` 写 1 也压不到
             // 更低），高上限约一屏（本机实测 1100）。于是：
-            //   ① 窄长条图（多行短文字栅格化出来的，如 60×720）窗口被顶到 136 宽，
-            //      `fit_aspect` 把图居中，两侧各露出一圈黑边；
-            //   ② 长图放大到窗高越过上限后**图片高度被钉死**，而窗口另一维还在按百分比长
-            //      ——图片尺寸冻结、外框继续变大，正是用户报的"图片没放大、只是边框在放大"。
+            // ① 窄长条图（多行短文字栅格化出来的，如 60×720）窗口被顶到 136 宽，
+            // `fit_aspect` 把图居中，两侧各露出一圈黑边；
+            // ② 长图放大到窗高越过上限后**图片高度被钉死**，而窗口另一维还在按百分比长
+            // ——图片尺寸冻结、外框继续变大，正是用户报的"图片没放大、只是边框在放大"。
             // `WS_POPUP` 两项收口全部消失（`tests/probes/pin_zoom_clamp_probe.rs` 变体 3
             // 实测：2×80 / 3000×80 / 60×4000 原样授予），窗口尺寸才真正等于
             // "图片 × 缩放 + 2×FRAME"。
@@ -171,15 +171,15 @@ pub fn open(
             .resizable(false)
             .position(wx, wy)
             // ★ 吃掉本窗的 Escape（补丁 026）：贴图窗不抢焦点，但一旦它拿到键盘焦点，
-            //   没被消费的 Escape 会落进 windui 的 `Key::Escape if resolve_close()` 兜底
-            //   把它自己关掉——叠加 Runtime 派发的"关选中那张"，就是用户报的"一次 Esc
-            //   关两张"。这里声明 Escape 归本窗，兜底就轮不到（语义仍只由 Runtime 处理）。
-            //   别删：删了就是一次 Esc 关两张复发。
+            // 没被消费的 Escape 会落进 windui 的 `Key::Escape if resolve_close()` 兜底
+            // 把它自己关掉——叠加 Runtime 派发的"关选中那张"，就是用户报的"一次 Esc
+            // 关两张"。这里声明 Escape 归本窗，兜底就轮不到（语义仍只由 Runtime 处理）。
+            // 别删：删了就是一次 Esc 关两张复发。
             .on_shortcut(|_ctx, ev| ev.key == Key::Escape)
             .on_close_request(move |_ctx| {
                 // ★ 每一次关窗都留一条日志（含序号）。用户报过"按一次 Esc 两张图一起消失"，
-                //   而 Esc 那条路只会关**一个**序号——所以这条日志是分辨"真的一次关俩"还是
-                //   "两次点击 + 两次 Esc 各关一个"的唯一凭据。别删。
+                // 而 Esc 那条路只会关**一个**序号——所以这条日志是分辨"真的一次关俩"还是
+                // "两次点击 + 两次 Esc 各关一个"的唯一凭据。别删。
                 log::info!("贴图窗 #{seq} 关闭（记账摘除）");
                 rt_close.borrow_mut().note_pin_closed(seq);
                 true
@@ -192,4 +192,5 @@ pub fn open(
             .content(move || Element::leaf().widget(widget.clone()).fill()),
     );
     // 贴图不抢焦点：不打断用户当前输入。
+    true
 }

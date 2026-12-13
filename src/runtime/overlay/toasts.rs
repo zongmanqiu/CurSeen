@@ -1,10 +1,7 @@
-// 本文件由 从 overlay.rs 纯移动拆出（零行为改动）。
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use windui::core::EventCtx;
-use windui::prelude::*;
 
 use crate::platform::display::ScreenRect;
 use crate::runtime::Runtime;
@@ -82,8 +79,8 @@ pub(crate) fn rec_toast_elide(s: &str, budget: f32) -> String {
 
 /// 提供「打开文件夹」（explorer /select 选中该文件）。
 ///
-/// 用户口径：提示窗**不自动消失**，由用户手动关闭；`single("rec_toast")`
-/// 保证连录多段时重复请求只刷新同一扇窗并拉到前台。
+/// 用户口径：提示窗**不自动消失**，由用户手动关闭。每次产物使用独立 single key：
+/// windui 的同 key 已存在时会丢弃新闭包，若共用 key，第二份录制仍显示/操作旧路径。
 /// ★ 定位用 work_area（排除任务栏），窗口标题栏自带关闭按钮，不再额外加。
 pub(crate) fn open_rec_toast(
     ctx: &mut EventCtx,
@@ -110,14 +107,14 @@ pub(crate) fn open_rec_toast(
         .unwrap_or_default();
     let open_path = path.clone();
     // 「裁剪」：直接打开**刚录这份产物**的裁剪窗，按扩展名路由（MP4 → 时间裁剪窗，
-    // GIF → 裁剪窗）。2026-10-08 用户口径：按钮直接叫「裁剪」，且 GIF 也要有——
+    // GIF → 裁剪窗）。 用户口径：按钮直接叫「裁剪」，且 GIF 也要有——
     // 之前 GIF 只能再按一次控件条上的剪刀（提示窗一关就没了入口）。
     let is_mp4 = path
         .extension()
         .map(|e| e.eq_ignore_ascii_case("mp4"))
         .unwrap_or(false);
     // ★ M4A 录音（#3）也有「裁剪」：按指定路径开时间裁剪窗（窗口对音频文件
-    //   自适应：无预览画面，时间轴照常）。录音与录屏产物线分开，不吃 last_mp4。
+    // 自适应：无预览画面，时间轴照常）。录音与录屏产物线分开，不吃 last_mp4。
     let is_m4a = path
         .extension()
         .map(|e| e.eq_ignore_ascii_case("m4a"))
@@ -125,7 +122,7 @@ pub(crate) fn open_rec_toast(
     let rt_trim = rt.clone();
     let mut btns = Element::row()
         .padding_xy(0, 8)
-        // ★ 两颗按钮之间留一档间距：贴在一起看着像一根 doubled 按钮（用户 2026-09-30 报）。
+        // ★ 两颗按钮之间留一档间距：贴在一起看着像一根 doubled 按钮（用户报）。
         .spacing(12)
         .child(Element::button("打开文件夹").on_click(move |_ctx| {
             // explorer /select：打开所在文件夹并选中文件。
@@ -145,20 +142,26 @@ pub(crate) fn open_rec_toast(
                 .request_mp4_trim_path(trim_path.clone());
         }));
     } else if is_mp4 {
+        let trim_path = path.clone();
         btns = btns.child(Element::button("裁剪").on_click(move |_ctx| {
-            rt_trim.borrow_mut().request_mp4_trim();
+            rt_trim
+                .borrow_mut()
+                .request_mp4_trim_from_toast(trim_path.clone());
         }));
     } else {
         // ★ GIF 与其它旧格式照旧直达 GIF 裁剪窗——不走 `request_gif_trim`
-        //   （它按 `sel_kind` 转发，可能被后来的选框改道）：提示窗对应的就是
-        //   刚落盘的这份产物，按产物类型直达。
+        // （它按 `sel_kind` 转发，可能被后来的选框改道）：提示窗对应的就是
+        // 刚落盘的这份产物，按产物类型直达。
         let is_gif = path
             .extension()
             .map(|e| e.eq_ignore_ascii_case("gif"))
             .unwrap_or(false);
         if is_gif {
+            let trim_path = path.clone();
             btns = btns.child(Element::button("裁剪").on_click(move |_ctx| {
-                rt_trim.borrow_mut().request_gif_trim_from_toast();
+                rt_trim
+                    .borrow_mut()
+                    .request_gif_trim_from_toast(trim_path.clone());
             }));
         }
     }
@@ -169,9 +172,16 @@ pub(crate) fn open_rec_toast(
     let file_name = rec_toast_elide(&file_name, REC_TOAST_TEXT_W);
     let folder = rec_toast_elide(&folder, folder_budget);
 
+    // 产物文件名含时间戳，足以区分不同录制；不要再做一次同步 metadata I/O。
+    let toast_key = format!(
+        "rec_toast_{}",
+        path.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "unknown".into())
+    );
     ctx.open_window(
         Window::new("CurSeen 录制完成", REC_TOAST_W, REC_TOAST_H)
-            .single("rec_toast")
+            .single(&toast_key)
             .resizable(false)
             .position(x, y)
             .bg(to_color(crate::ui::tokens::BG))
@@ -185,7 +195,7 @@ pub(crate) fn open_rec_toast(
                             .fg(to_color(crate::ui::tokens::TEXT)),
                     )
                     // ★ 下面两行的字号与面板完全一致（`FONT_MD`）：放不下的是路径长度，
-                    //   不是字号——长度交给上面的 `rec_toast_elide` 按像素预算截断解决。
+                    // 不是字号——长度交给上面的 `rec_toast_elide` 按像素预算截断解决。
                     .child(
                         Element::label(file_name.clone())
                             .font_size(crate::ui::tokens::FONT_MD)

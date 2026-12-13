@@ -166,11 +166,13 @@ python build/hygiene_scan.py      # 期望输出：「违规 0 处」
 `refresh_assets_if_changed` 里加对应的重载或清缓存调用。** 只加扫描、不加这一步，
 表现就是"文件改了、运行中的程序没反应，重启才生效"。
 
-现行覆盖（2026-11-29 核对）：
+现行覆盖（2026-12-09 核对）：
 
 | 资产 | 重载入口 |
 |---|---|
 | 虚拟键盘 布局 / 风格 / 皮肤图 / 地图图 | `vk.invalidate_asset_cache()`（catalog + 皮肤位图缓存） |
+| 键盘桌宠 形象 / 行为 / 武器 / 表情 / 粒子图集 | `keyboard_pet.reload_assets()`（磁盘位图缓存）+ `PanelModel::reload_asset_lists()`（六类下拉选项，按 id 保选中项） |
+| 键盘桌宠 `layouts/*.layout.json` | `vk.invalidate_asset_cache()`（catalog TTL 缓存）+ `PanelModel::reload_asset_lists()` 里的 `pet_scheme_list()` 重扫；布局加载读 `KeyboardPet/layouts/`，与虚拟键盘解耦 |
 | `lua/MouseTrail` | `trail.reload_assets()` → `effect.reload_script()` |
 | `lua/HoverDot`（`.lua` / `.png` / `.gif`） | 同上 → `hover.reload_scripts()` |
 | `lua/ClickFx`（含常驻实例） | 同上 → `click_fx` / `persistent_fx` |
@@ -219,6 +221,31 @@ python build/hygiene_scan.py      # 期望输出：「违规 0 处」
    压缩 / 删除已写的条目——尤其 `HISTORY.md`，写过的就是必要内容，只会追加、发版定稿时
    也不压缩。旧的篇幅门禁已废止（`test_docs_are_point_notes_without_size_cap` 只守踩坑记录
    分册结构）。若担心内容放错位置，按《开发指南.md》§五的分工搬运，但**不许删事实**。
+   ★ **版本历史只记「与上一发版比较的功能变化」**（2026-12-13 用户拍板）：写 `HISTORY.md` 时，每一版只记相对上一发版源码比较得出的、面向用户的功能变化（新增 / 变更 / 修复）；审计、注释整理、代码拆分、复核、归因、构建产物、门禁结果属于「我们的行为」，不进版本历史；新增功能整体记一条，不展开其内部迭代，也不把新功能的内部调整写成「修复」。★ 与上面「旧内容永不删」不冲突：那条约束**已发布**的历史，本条约束**怎么写当前版**；当前未发版的小节可在定稿前按本条口径整理。
+
+11. **字节级纪律：行尾 / 编码 / 引号**（改源码只动该动的行，不做顺手重排）：
+    - **写文件按字节写**（`write_bytes` / 直接写 `&[u8]`），不要用会把 `\n` 转成 `\r\n`
+      的文本模式（Windows 上 Python `open(..,"w")` 与 shell 重定向都会转）。
+    - 全仓文本文件统一为 **UTF-8 无 BOM + LF + 末尾恰好一个换行**。三条例外，各有硬理由：
+
+      | 例外 | 规则 | 理由 |
+      |---|---|---|
+      | `*.bat` / `*.cmd` | **CRLF** | cmd.exe 按字节解析块语句与续行，LF 报错还指不到真问题 |
+      | `*.ps1` 含非 ASCII | **必须带 BOM** | Windows PowerShell 5.1 读无 BOM 的 UTF-8 会按 ANSI 解码，中文变乱码 |
+      | `licenses/`、`build/licenses/`、`tests/fixtures/` | 豁免末尾换行 | 逐字保留的第三方原文，多补一个换行就不是原文 |
+      | `assets/`、`docs/schemes/` | 豁免末尾换行 | 形状由**导出工具**决定：虚拟键盘有「原样再导出一遍 = 官方文件逐字节相等」的判据 |
+
+    - **行尾的唯一正本是 `.gitattributes`**：git 读它，门禁也解析它，不存在第二份扩展名表。
+      新增文件类型时在那里加一行（`*.xxx text eol=lf` 或 `binary`）；**忘了加会被
+      "文本文件未登记"判据挡住**——没登记就没人知道它该是什么行尾。
+    - **`.editorconfig` 是编辑器侧的镜像**，与 `.gitattributes` 的同名条目必须一致
+      （两者管的时机不同：一个管落盘那一刻，一个管 git 进出，都不能删）。
+    - ⚠️ **git 会把工作区的 CRLF 静默归一化**：`git status` / `git diff` 看不出异常
+      （只有 `git ls-files --eol` 显示 `w/crlf`），而 `include_str!` 读的是真实字节。
+      判据因此在 `tests/file_policy.rs`——**直接查字节**，不看 git 的脸色。
+    - **代码里只用 ASCII 直引号** `"` `'`；弯引号 / 全角引号（`“”‘’`）只允许出现在
+      中文注释与中文字符串**内容**里，且**不得为了统一风格去改既有注释**——那只会
+      制造无意义 diff，掩盖真实改动。
 
 ---
 

@@ -4,7 +4,7 @@
 //! notes / urls`。清单地址来自 `config.update`，**选中源跟随
 //! `config.store.source`**，避免同一台机器维护两套镜像选择。
 //!
-//! ★ 判据只有两条（2026-11-09 用户口径）：**版本号**能解析且比本地新，**包文件名**等于
+//! ★ 判据只有两条（用户口径）：**版本号**能解析且比本地新，**包文件名**等于
 //! `CurSeen_<版本>.zip`。下载包不再做哈希/字节数校验——官方双镜像 + HTTPS 已经足够，
 //! 多一道哈希只会在"重新打包忘了更新清单"时把用户挡在门外。
 //!
@@ -60,22 +60,50 @@ pub enum Outcome {
     Available(UpdatePlan),
 }
 
-/// 清单 URL 只允许官方 raw / 仓库域名（配置可改，但恶意第三方地址不生效）。
-pub fn is_safe_manifest_url(url: &str) -> bool {
-    [
-        "https://raw.giteeusercontent.com/qiuzongman/curseen/",
-        "https://gitee.com/qiuzongman/curseen/",
-        "https://raw.githubusercontent.com/zongmanqiu/CurSeen/",
-        "https://github.com/zongmanqiu/CurSeen/",
-    ]
-    .iter()
-    .any(|p| url.starts_with(p))
+/// URL 白名单里的官方前缀（清单 + zip 共用）。
+const OFFICIAL_PREFIXES: [&str; 4] = [
+    "https://raw.giteeusercontent.com/qiuzongman/curseen/",
+    "https://gitee.com/qiuzongman/curseen/",
+    "https://raw.githubusercontent.com/zongmanqiu/CurSeen/",
+    "https://github.com/zongmanqiu/CurSeen/",
+];
+
+/// 前缀匹配 + 剩余路径净化（U8）。
+///
+/// ★ 过去只做 `url.starts_with(前缀)`：不解析 URL，于是
+/// `https://gitee.com/qiuzongman/curseen/../../evil` 这类用 `..` 越出仓库、
+/// `https://gitee.com/qiuzongman/curseen/@evil.com/` 这类 userinfo 欺骗都能通过。
+/// 这里不引 URL 解析 crate（ureq 没带），用保守的字符黑名单堵住这些手法：
+/// 前缀之后的路径段不许出现 `..`、`@`、`?`、`#`、反斜杠或控制字符。
+/// 官方 raw / releases 地址都是干净的正斜杠路径，不影响正常更新。
+fn under_official_prefix(url: &str, prefixes: &[&str]) -> bool {
+    let Some(prefix) = prefixes.iter().find(|p| url.starts_with(**p)) else {
+        return false;
+    };
+    let rest = &url[prefix.len()..];
+    !rest.is_empty()
+        && !rest.contains("..")
+        && !rest.contains('@')
+        && !rest.contains('?')
+        && !rest.contains('#')
+        && !rest.contains('\\')
+        && !rest.chars().any(|c| c.is_control())
 }
 
-/// zip 下载地址只允许两个官方仓库域名。
+/// 清单 URL 只允许官方 raw / 仓库域名（配置可改，但恶意第三方地址不生效）。
+pub fn is_safe_manifest_url(url: &str) -> bool {
+    under_official_prefix(url, &OFFICIAL_PREFIXES)
+}
+
+/// zip 下载地址只允许两个官方仓库域名（不含 raw 域——zip 是 release 产物）。
 pub fn is_safe_download_url(url: &str) -> bool {
-    url.starts_with("https://gitee.com/qiuzongman/curseen/")
-        || url.starts_with("https://github.com/zongmanqiu/CurSeen/")
+    under_official_prefix(
+        url,
+        &[
+            "https://gitee.com/qiuzongman/curseen/",
+            "https://github.com/zongmanqiu/CurSeen/",
+        ],
+    )
 }
 
 /// 解析并做最小校验：`version` 能解析、至少有一条 zip 地址。
@@ -156,9 +184,9 @@ fn outcome_from(
     };
     let second_url = candidates.get(1).cloned().unwrap_or_default();
     // ★ 唯一的包级判据：地址最后一段必须是 `CurSeen_<版本>.zip`。
-    //   挡的是"改版号忘了改地址"这类发布手误（清单说 2.1.2、地址还指着 2.1.1）。
+    // 挡的是"改版号忘了改地址"这类发布手误（清单说 2.1.2、地址还指着 2.1.1）。
     // ★ 用解析后的三段式版本（`Version` 的 Display）拼包名：`Version::parse` 接受
-    //   `v2.2.0`，但真实资产名是 `CurSeen_2.2.0.zip`。直接用原始串会把合法清单判失败。
+    // `v2.2.0`，但真实资产名是 `CurSeen_2.2.0.zip`。直接用原始串会把合法清单判失败。
     let want = zip_file_name(&latest.to_string());
     for u in [&first_url, &second_url] {
         if !u.is_empty() && url_file_name(u) != want {
@@ -316,5 +344,20 @@ mod tests {
         ));
         assert!(!is_safe_manifest_url("https://example.com/update.json"));
         assert!(!is_safe_download_url("https://example.com/CurSeen.zip"));
+    }
+
+    /// U8：前缀相同但用 `..` / `@` / query 绕过仓库边界的 URL 必须拒。
+    #[test]
+    fn official_prefix_cannot_be_abused() {
+        for bad in [
+            "https://gitee.com/qiuzongman/curseen/../../evil/update.json",
+            "https://gitee.com/qiuzongman/curseen/@evil.example/x.zip",
+            "https://github.com/zongmanqiu/CurSeen/releases?url=https://evil",
+            "https://gitee.com/qiuzongman/curseen/", // 前缀后无路径
+            "https://gitee.com/qiuzongman/curseen\\@evil",
+        ] {
+            assert!(!is_safe_manifest_url(bad), "清单 URL 不该放行：{bad}");
+            assert!(!is_safe_download_url(bad), "下载 URL 不该放行：{bad}");
+        }
     }
 }

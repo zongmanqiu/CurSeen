@@ -144,8 +144,8 @@ fn draw_direction_indicator(
             } else {
                 (0.0, 0.0)
             };
-            // ★ 2026-11-21 三次修订：用户反馈实心圆点过大，从外环半径的 22%
-            //   缩到 13%（外环直径不变，圆心仍随方向偏移）。
+            // ★ 三次修订：用户反馈实心圆点过大，从外环半径的 22%
+            // 缩到 13%（外环直径不变，圆心仍随方向偏移）。
             let dot_r = r * 0.13;
             let dot = Point::new(center.x + dx, center.y + dy);
             list.stroke_circle(dot, dot_r, stroke_w, color);
@@ -171,7 +171,7 @@ pub struct KeyBox {
     /// 当前高亮强度 0..=1（0 = 未按）。**只驱动视觉**：按下色/发光/按下图切换（开关式：按住亮、松开当帧灭，没有淡出斜坡）。
     pub glow: f32,
     /// 当前是否**物理按住**（`held` 或滚轮脉冲窗口）。**只驱动几何下沉**：
-    /// 按住即沉、松开即弹，与高亮 `glow` 互不影响（2026-11-24 拆开；历史上的 `hold` 字段已删）。
+    /// 按住即沉、松开即弹，与高亮 `glow` 互不影响（拆开；历史上的 `hold` 字段已删）。
     pub down: bool,
     /// 要显示的图例。
     pub label: String,
@@ -221,8 +221,14 @@ pub struct VirtualKeyboardModule {
     /// 性能：缓存 `VkConfig::load` 的结果。持续按键时每帧重建它
     /// （两次 `resolver` + `controls_of`）纯属浪费——绘制不用面板控件，
     /// 配置不变时复用即可。key 是 settings 本身（PartialEq），变则重建。
-    /// `VkConfig` 内部多为 `Rc`，clone 只增引用计数。
-    cfg_cache: RefCell<Option<(VirtualKeyboardSettings, vk_config::VkConfig)>>,
+    ///
+    /// ★ 缓存里存 **`Rc<VkConfig>`**，不存裸 `VkConfig`（修）。旧注释写
+    /// "`VkConfig` 内部多为 `Rc`，clone 只增引用计数"——只对了 `composition` 一项：
+    /// `resolver.body` 是 `BTreeMap<String, RoleStyleDoc>` + `tokens`，`values` 是
+    /// `HashMap<Bind, ParamValue>`，`controls` 是 `Vec<ControlDef>`（每项两个 `String`），
+    /// 三者都是**深拷贝**。而 `vk_cfg_cached` 每帧至少被 tick / draw / 命中区发布
+    /// 各调一次——三次深拷贝/帧，换来的只是只读查询。改成 `Rc` 后命中路径零分配。
+    cfg_cache: RefCell<Option<(VirtualKeyboardSettings, std::rc::Rc<vk_config::VkConfig>)>>,
 }
 
 impl VirtualKeyboardModule {
@@ -260,7 +266,7 @@ impl VirtualKeyboardModule {
     /// 同样由 `tick` 每帧刷新，供 `Runtime::sync_input_gate` 决定要不要为虚拟键盘
     /// 打开**鼠标按下/抬起**的门。
     ///
-    /// ★★ 这条门**不受「鼠标穿透」影响**（2026-09-26 修）：穿透只决定"点键帽要不要
+    /// ★★ 这条门**不受「鼠标穿透」影响**（修）：穿透只决定"点键帽要不要
     /// 注入真实按键"，而"点亮键帽"是另一回事，它只依赖"有没有收到这条鼠标事件"。
     /// 焊在一起的下场是：勾着穿透的方案（WASD 游戏板出厂即勾）鼠标键帽永远不亮。
     pub fn wants_mouse(&self) -> bool {
@@ -288,7 +294,7 @@ impl VirtualKeyboardModule {
     ///
     /// 给「点键帽」那条路用：那里已经用 `hit::claim` 判过命中、并且**主动吃掉了**
     /// 这条鼠标事件（不给拖尾留一笔），事件就不会再经 `tick` 进来 —— 不在这里记一笔，
-    /// 点的那颗键帽自己反而不亮（2026-09-26 修：鼠标键帽正是如此，点了完全没反应）。
+    /// 点的那颗键帽自己反而不亮（修：鼠标键帽正是如此，点了完全没反应）。
     ///
     /// `down = false` 只是松开：高亮立即熄灭（松开即灭，与 KeyUp 同语义）。
     pub fn note_press(&mut self, code: KeyCode, down: bool) {
@@ -314,7 +320,7 @@ impl VirtualKeyboardModule {
     /// 键盘/鼠标的松开恢复走事件，不在这里定时。
     pub fn next_change_ms(&self) -> Option<u32> {
         // ★ 方向指示器也要"约一帧"：鼠标停下 0.35s 后 tick 会把 move_dir 清零，
-        //   若这里不报那一帧，圆点就永久卡在最后的偏移处（分层窗帧间不清缓冲）。
+        // 若这里不报那一帧，圆点就永久卡在最后的偏移处（分层窗帧间不清缓冲）。
         let move_left_ms = if self.move_dir != (0.0, 0.0) {
             Some(
                 ((self.move_at + MOVE_IDLE_SEC - self.now_s()) * 1000.0)
@@ -324,15 +330,17 @@ impl VirtualKeyboardModule {
         } else {
             None
         };
-        if !self.highlight || self.press_at.is_empty() {
+        if self.press_at.is_empty() {
             return move_left_ms;
         }
+        // 高亮关闭时仍可能有滚轮脉冲的**几何下沉**到期需要 sweep；不能提前返回，
+        // 否则没有其它输入时按键会一直停在下沉位置。
         if !self.held.is_empty() {
             // 按住期间画面不变，但滚轮脉冲、超时收尾仍需要帧——没有定时点可报，
             // 只能让调用方按低频轮询（0 = 现在就再出一帧，会把 CPU 钉满）。
             // ★ 间隔取 `MIN_VISIBLE_SEC`（50ms）而不是 100ms——滚轮脉冲的
-            //   可见窗口就是 50ms，100ms 会让脉冲多拖亮最多 50ms。 后松开
-            //   恢复走事件，不依赖这里的轮询。
+            // 可见窗口就是 50ms，100ms 会让脉冲多拖亮最多 50ms。 后松开
+            // 恢复走事件，不依赖这里的轮询。
             let floor_ms = (MIN_VISIBLE_SEC * 1000.0) as u32;
             return Some(move_left_ms.map_or(floor_ms, |ms| ms.min(floor_ms)));
         }
@@ -373,7 +381,7 @@ impl VirtualKeyboardModule {
                 self.shift = mods.shift;
                 self.held.remove(&code);
                 // ★ 松开即灭（见模块头）：恢复走**事件**（本帧直接画 Idle），不靠
-                //   [`MIN_VISIBLE_SEC`] 定时帧——定时唤醒会被宿主机饿帧推迟成 ~0.9s 残留。
+                // [`MIN_VISIBLE_SEC`] 定时帧——定时唤醒会被宿主机饿帧推迟成 ~0.9s 残留。
                 self.press_at.remove(&code);
             }
             // 鼠标按键：左/右/中/侧键（方案里写对应键码的键帽都会亮）。滚轮在
@@ -403,7 +411,7 @@ impl VirtualKeyboardModule {
                 }
             }
             // ★ 方向指示器：用相邻两次 MouseMove 的位移求移动方向（单位向量）。
-            //   位移过小（抖动/静止）视为无方向。这里只记方向，不参与高亮时间线。
+            // 位移过小（抖动/静止）视为无方向。这里只记方向，不参与高亮时间线。
             InputEvent::MouseMove { x, y, .. } => {
                 if let Some((px, py)) = self.last_mouse {
                     let dx = x - px;
@@ -426,9 +434,9 @@ impl VirtualKeyboardModule {
     /// 当前是否**物理按住**（几何下沉的唯一驱动源，与高亮 `glow` 解耦）。
     ///
     /// - 普通键/鼠标键：`held` 集合里有就是按住 —— 按住即沉、抬起即弹，
-    ///   所以快速敲击也只在真实按住的那几帧下沉。
+    /// 所以快速敲击也只在真实按住的那几帧下沉。
     /// - 滚轮是脉冲（无 keydown/keyup）：用 [`MIN_VISIBLE_SEC`] 短窗口兜底，
-    ///   保证"至少看得见一次下沉"。
+    /// 保证"至少看得见一次下沉"。
     fn is_physically_down(&self, code: KeyCode, now: f64) -> bool {
         if self.held.contains(&code) {
             return true;
@@ -478,6 +486,11 @@ impl VirtualKeyboardModule {
     /// 模块不碰 OS（否则合成事件单测随真机键态翻红）；测试传桩闭包即可。
     pub(crate) fn reconcile_held(&mut self, physically_down: impl Fn(KeyCode) -> bool) {
         self.held.retain(|code| physically_down(*code));
+        // ★ 纠偏 shift：`shift` 是独立字段，只在 on_event 的 KeyDown/KeyUp 里改写。
+        // 若 Shift 的 WM_KEYUP 丢了（UAC/提权窗口常见），held 已被上面剔除、高亮正确熄灭，
+        // 但 self.shift 仍停在 true —— 所有可上档键会永久显示上档字符（'!' 而非 '1'）。
+        // 以 held 为准重算，让 OS 实时键态成为 shift 的唯一真相源（判据同 on_event 末尾）。
+        self.shift = self.held.contains(&KeyCode::LShift) || self.held.contains(&KeyCode::RShift);
     }
 }
 
@@ -498,7 +511,15 @@ impl Module for VirtualKeyboardModule {
             return;
         }
         // 高亮开关是方案控件（`defaults.highlight`）的目标 —— 走 VkConfig 才认方案里写的值。
-        let vk_cfg = vk_config::VkConfig::load(&config.virtual_keyboard);
+        // ★ 改走缓存（与 draw 的 `vk_cfg_cached` 统一）：此前这里每帧 +
+        // 每条输入事件都 `VkConfig::load`（compose + 两次 resolver + controls_of），
+        // 还在 `load_with_catalog` 里**无条件清掉皮肤路径解析缓存**——同帧随后 draw
+        // 重新逐键解析（每帧 208 次 String 分配 + 104 次 PathBuf 克隆；增补审查报告
+        // ）。缓存按 settings 相等复用：settings 变化时重建仍会清缓存，
+        // "补了皮肤图后切一次风格即可生效"的语义不变；资产热替换走另一条路
+        // （`refresh_assets_if_changed` → `invalidate_asset_cache` → `clear_all_caches`），
+        // 与本缓存互不干扰。
+        let vk_cfg = self.vk_cfg_cached(&config.virtual_keyboard);
         self.highlight = vk_cfg.highlight();
         // 顺手刷新两道门的标记（tick 本来就构建了 VkConfig，不额外解析）。
         self.wants_wheel = vk_cfg.wants_wheel();
@@ -531,8 +552,8 @@ impl Module for VirtualKeyboardModule {
             return;
         }
         // ★ 布局只决定位置/大小/形状/文字；填不填色完全由 style 决定。
-        //   旧布局里的 `outline:true` 已废弃并忽略：它曾把 style 的 fill 强制透明，
-        //   导致「键帽色」「鼠标键帽色」在某些布局上无声失效。
+        // 旧布局里的 `outline:true` 已废弃并忽略：它曾把 style 的 fill 强制透明，
+        // 导致「键帽色」「鼠标键帽色」在某些布局上无声失效。
         let dpi = crate::platform::display::dpi_scale();
         let caps = crate::platform::win_util::caps_lock_on();
 
@@ -541,12 +562,12 @@ impl Module for VirtualKeyboardModule {
         // 值来自方案控件（`defaults.opacity`），不是 config 字段本身。
         list.push_alpha(vk_cfg.opacity());
         let g = self.geom(s, &vk_cfg);
-        // ★ 地图图的**画布**（2026-11-26 用户第 3 条）：键帽在屏幕上的**最终**
-        //   包围盒（含 gap 带来的实际位移）。整张图按 cover 映射到这个最终画布上，
-        //   每颗键取自己那块 —— 拖「键间空隙」或改键帽大小时，图跟着重新分配，
-        //   不会像旧口径那样「键挪了、图没挪」（看着就是图在键里被拉变形）。
-        //   鼠标件（poly）也计入画布：用户要求「按键和鼠标都要有图片」，
-        //   鼠标布局下画布就是那几只鼠标件自己。
+        // ★ 地图图的**画布**（用户第 3 条）：键帽在屏幕上的**最终**
+        // 包围盒（含 gap 带来的实际位移）。整张图按 cover 映射到这个最终画布上，
+        // 每颗键取自己那块 —— 拖「键间空隙」或改键帽大小时，图跟着重新分配，
+        // 不会像旧口径那样「键挪了、图没挪」（看着就是图在键里被拉变形）。
+        // 鼠标件（poly）也计入画布：用户要求「按键和鼠标都要有图片」，
+        // 鼠标布局下画布就是那几只鼠标件自己。
         /* 画布含键帽 + 鼠标机身（backdrop）：机身也要吃地图图，其 rect 必须参与 cover
         映射，否则机身落在画布外 → map_paint 门禁退回 None → 只剩纯色。 */
         let map_canvas = skin::MapCanvas::of_rects(
@@ -559,12 +580,12 @@ impl Module for VirtualKeyboardModule {
             ),
         );
         // ★ 装饰底盘（鼠标机身等）：画在所有键位**之下**，不参与高亮/命中。
-        //   ` `：用矢量圆角块拼鼠标轮廓，颜色取角色 idle 样式 ⇒ 跟随所选风格。
-        //   ★ 2026-11-26 用户：地图风格下**机身也要吃地图图**（此前只有左右键、
-        //   滚轮、侧键有图，机身是纯色——用户指出不合理）。机身本来就已计入 map_canvas
-        //   包围盒（见 draw_bounds），只是绘制时漏了切图；这里补上：按机身自己的 poly 轮廓
-        //   裁形（或圆角矩形），底图垫在下面（透明处透 style.fill），描边照画在上面。
-        //   Idle 固定：机身不参与高亮，按下不换帧。
+        // 无皮肤图时用矢量圆角块拼鼠标轮廓，颜色取角色 idle 样式 ⇒ 跟随所选风格。
+        // ★ 用户：地图风格下**机身也要吃地图图**（此前只有左右键、
+        // 滚轮、侧键有图，机身是纯色——用户指出不合理）。机身本来就已计入 map_canvas
+        // 包围盒（见 `map_canvas`），只是绘制时漏了切图；这里补上：按机身自己的 poly 轮廓
+        // 裁形（或圆角矩形），底图垫在下面（透明处透 style.fill），描边照画在上面。
+        // Idle 固定：机身不参与高亮，按下不换帧。
         if let Some(bd) = vk_cfg.layout().backdrop.clone() {
             let rect = g.backdrop_rect(&bd);
             let st = vk_cfg.resolve_role(&bd.role, vk_config::StyleState::Idle);
@@ -639,47 +660,47 @@ impl Module for VirtualKeyboardModule {
             // 直接吃掉了 —— 面板拖到 0 也还是 1px 圆角，用户看到的"设置无效"。
             // 也不再按"键高的 14%"自动算：一个参数只回答一个问题，不留隐式分支。
             // ★ 风格里的 radius 是**逻辑像素**（文档口径 `radius ≤ 8 = unit/4`），
-            //   与 unit/gap 同款乘全局缩放与 DPI；机身早就这么算（见上方 `bd.radius`），
-            //   键帽此前漏了这一步，150% 屏上圆角只有标称的 2/3、与机身口径分叉。
+            // 与 unit/gap 同款乘全局缩放与 DPI；机身早就这么算（见上方 `bd.radius`），
+            // 键帽此前漏了这一步，150% 屏上圆角只有标称的 2/3、与机身口径分叉。
             let radius = cap_radius_px(style.radius, vk_cfg.scale(), dpi);
 
-            // ★ 侧壁（`styles.<n>.side` + `depth`，2026-09-28）：键帽立体感的通用画法。
-            //   先画"下移 depth 的侧壁键帽"，再画本体 —— 侧壁从底边露出一圈即厚度。
-            //   按下时本体**整体下移 depth**：底边与侧壁底对齐，像被按进底座
-            //   （即"按下吃掉硬阴影"）；松开弹回。无侧壁（alpha=0 或
-            //   depth=0）两条路径与旧版逐字节一致，出厂方案零变化。
+            // ★ 侧壁（`styles.<n>.side` + `depth`）：键帽立体感的通用画法。
+            // 先画"下移 depth 的侧壁键帽"，再画本体 —— 侧壁从底边露出一圈即厚度。
+            // 按下时本体**整体下移 depth**：底边与侧壁底对齐，像被按进底座
+            // （即"按下吃掉硬阴影"）；松开弹回。无侧壁（alpha=0 或
+            // depth=0）两条路径与旧版逐字节一致，出厂方案零变化。
             let depth = if style.side.a() > 0 {
                 // 侧壁厚度同为逻辑像素口径：与圆角、unit/gap 同款换算。
                 cap_depth_px(style.depth, vk_cfg.scale(), dpi)
             } else {
                 0.0
             };
-            // ★ 按压下沉（2026-11-24 拆分）：与高亮彻底解耦——只看 `b.down`（真实
-            //   按住），按住即沉、松开即弹；幅度来自全局 `press_sink_for`，鼠标恒 0。
-            //   皮肤图 / 矢量键帽 / poly 三条路径共用这一个 shift。
+            // ★ 按压下沉（拆分）：与高亮彻底解耦——只看 `b.down`（真实
+            // 按住），按住即沉、松开即弹；幅度来自全局 `press_sink_for`，鼠标恒 0。
+            // 皮肤图 / 矢量键帽 / poly 三条路径共用这一个 shift。
             // ★ `DrawList` 几何是世界物理像素（unit/gap/font 都乘了 dpi），
-            //   press_sink 文档口径是**逻辑像素**（虚拟键盘.md「0–12 逻辑像素」），
-            //   漏乘 dpi 会让 150% 屏上下沉实际只有标称的 2/3。
+            // press_sink 文档口径是**逻辑像素**（虚拟键盘.md「0–12 逻辑像素」），
+            // 漏乘 dpi 会让 150% 屏上下沉实际只有标称的 2/3。
             let shift = if b.down {
                 vk_cfg.press_sink_for(&b.key.role) * dpi
             } else {
                 0.0
             };
 
-            // ★ 皮肤（2026-11-24）：style 角色 `.idle/.pressed.image` 显式声明时，键帽底面交给
-            //   位图。**只对矩形键帽**——鼠标 poly 零件形状千奇百怪，位图拉伸必然走样，
-            //   不吃皮肤（用户口径）。按下 = 整图统一下沉（真实按住驱动，不变色不压暗）。
-            //   桌面/直播窗/浏览器源三表面同吃（同一 DrawList）。缺图回退下面的矢量绘制。
+            // ★ 皮肤：style 角色 `.idle/.pressed.image` 显式声明时，键帽底面交给
+            // 位图。**只对矩形键帽**——鼠标 poly 零件形状千奇百怪，位图拉伸必然走样，
+            // 不吃皮肤（用户口径）。按下 = 整图统一下沉（真实按住驱动，不变色不压暗）。
+            // 桌面/直播窗/浏览器源三表面同吃（同一 DrawList）。缺图回退下面的矢量绘制。
             let mut inner = b.rect;
-            // ★ 地图图（2026-11-26，用户拍板）：style 级 `tokens.map_image` 声明时，
-            //   **一张整图被所有键分割**——每键按自己在**最终几何**里的位置从图上切一块
-            //   当底面，键与键之间留空（透明）。优先级高于 role 级皮肤图（两者都是
-            //   「键帽底面交给位图」，地图图是更外层的整键接管）。
-            //   ★ **按键与鼠标组件都吃地图图**（2026-11-26 用户要求）：
-            //   鼠标件切出来的是图上本来就在那儿的像素、按自己的轮廓裁形，不拉伸不变形。
-            //   机身（backdrop）不吃图，仍是矢量——机身底色由「鼠标 · 键帽色」控制。
-            //   ★ 按压反馈走**按下色相偏移**（tokens.press_hue，与皮肤图同款）；
-            //   ★ 圆角/描边由风格给：位图裁成圆角矩形，描边画在图之上。
+            // ★ 地图图：style 级 `tokens.map_image` 声明时，
+            // **一张整图被所有键分割**——每键按自己在**最终几何**里的位置从图上切一块
+            // 当底面，键与键之间留空（透明）。优先级高于 role 级皮肤图（两者都是
+            // 「键帽底面交给位图」，地图图是更外层的整键接管）。
+            // ★ **按键与鼠标组件都吃地图图**（用户要求）：
+            // 鼠标件切出来的是图上本来就在那儿的像素、按自己的轮廓裁形，不拉伸不变形。
+            // 机身（backdrop）不吃图，仍是矢量——机身底色由「鼠标 · 键帽色」控制。
+            // ★ 按压反馈走**按下色相偏移**（tokens.press_hue，与皮肤图同款）；
+            // ★ 圆角/描边由风格给：位图裁成圆角矩形，描边画在图之上。
             let map = match map_canvas {
                 Some(canvas) => {
                     // 遮罩半径跟**内衬**走（`cap_fill_radius`）：位图目标矩形已内缩
@@ -707,8 +728,8 @@ impl Module for VirtualKeyboardModule {
             let skin_on = skin.is_some() || map.is_some();
             if let Some(sd) = map {
                 // ★ 地图图键帽 = 底色 → 贴图 → 描边（与矢量键帽同一套几何）：
-                //   底色垫在图下面（图片带透明处透出底色），描边画在图之上（1px 真描边），
-                //   圆角由位图自身的圆角遮罩承担（与矢量圆角同一半径）。
+                // 底色垫在图下面（图片带透明处透出底色），描边画在图之上（1px 真描边），
+                // 圆角由位图自身的圆角遮罩承担（与矢量圆角同一半径）。
                 if let Some(poly) = &b.key.poly {
                     // 鼠标剪影：贴图（已按轮廓裁形）+ 轮廓描边（描边色叠在图之上）。
                     for (bmp, r) in &sd.parts {
@@ -740,10 +761,10 @@ impl Module for VirtualKeyboardModule {
                         );
                     }
                     // ★ 贴图必须画在 `inner_rect`（底色同一矩形），不能用 `b.rect`：
-                    //   描边墨迹是键帽矩形的最外一圈 1px（`cap_rects`），底色与贴图走内缩
-                    //   1px 的 `inner_rect`；位图若铺满 `b.rect` 就把描边盖掉并往外多出一圈，
-                    //   左/上侧贴图溢到红框之外（2026-11-26 用户实测）。缩到 inner_rect 后，
-                    //   描边正好压住贴图边缘，与底色三段严格对齐。
+                    // 描边墨迹是键帽矩形的最外一圈 1px（`cap_rects`），底色与贴图走内缩
+                    // 1px 的 `inner_rect`；位图若铺满 `b.rect` 就把描边盖掉并往外多出一圈，
+                    // 左/上侧贴图溢到红框之外（用户实测）。缩到 inner_rect 后，
+                    // 描边正好压住贴图边缘，与底色三段严格对齐。
                     for (bmp, _r) in &sd.parts {
                         let img_rect = map_image_target_rect(b.rect, radius);
                         list.image(
@@ -776,7 +797,7 @@ impl Module for VirtualKeyboardModule {
                 inner = Rect::new(b.rect.x, b.rect.y + sd.shift, b.rect.w, b.rect.h);
             } else if let Some(poly) = &b.key.poly {
                 // ★ KeyOverlay 风格：梯形键帽 / 鼠标剪影（非矩形轮廓）。
-                //   形态走多边形填充+粗描边；文字仍压在外接矩形中心。
+                // 形态走多边形填充+粗描边；文字仍压在外接矩形中心。
                 let cap_rect = Rect::new(b.rect.x, b.rect.y + shift, b.rect.w, b.rect.h);
                 if depth > 0.0 {
                     let side_rect = Rect::new(b.rect.x, b.rect.y + depth, b.rect.w, b.rect.h);
@@ -802,13 +823,13 @@ impl Module for VirtualKeyboardModule {
                 // 不透明时看不出问题，一旦键帽色/总不透明度带上 alpha，"内衬"那层会把
                 // 边框色混进来，键帽主体 = 混色(border, fill) 而不是 fill。
                 //
-                // ★★ 笔宽 **1 整像素**（2026-09-26，原 1.5）+ 描边墨迹框**就是键帽矩形**
-                //   （2026-11-27 修，见 [`cap_rects`]）：windui 内部再内缩半个笔宽建中心线，
-                //   墨迹正好是键帽最外一圈像素 —— 四边厚度**完全一样**。
-                //   1.5px 是"一整行 + 半行"的组合：那半行往哪边摊都不一样厚，于是"右边厚、
-                //   左边薄"；而预先内缩半个笔宽会让矩形四条边全落在半像素上，被 windui 的
-                //   物理像素吸附（`.5` 向上）整体推走 1px，左/上两条描边随后被内衬填色盖没
-                //   （用户实测「描边只在右侧和下方」）。
+                // ★★ 笔宽 **1 整像素**（原 1.5）+ 描边墨迹框**就是键帽矩形**
+                // （修，见 [`cap_rects`]）：windui 内部再内缩半个笔宽建中心线，
+                // 墨迹正好是键帽最外一圈像素 —— 四边厚度**完全一样**。
+                // 1.5px 是"一整行 + 半行"的组合：那半行往哪边摊都不一样厚，于是"右边厚、
+                // 左边薄"；而预先内缩半个笔宽会让矩形四条边全落在半像素上，被 windui 的
+                // 物理像素吸附（`.5` 向上）整体推走 1px，左/上两条描边随后被内衬填色盖没
+                // （用户实测「描边只在右侧和下方」）。
                 let (stroke_rect, stroke_w, inner_rect) = cap_rects(b.rect, radius);
                 let stroke_rect = Rect::new(
                     stroke_rect.x,
@@ -822,12 +843,12 @@ impl Module for VirtualKeyboardModule {
                     inner_rect.w,
                     inner_rect.h,
                 );
-                // ★ 先填底、后压描边（2026-11-29）：整数倍率下两者正好相邻，顺序无关；
-                //   非整数倍率（浏览器源 1.7×）下，半径 0 的 4 矩形描边会被像素吸附成
-                //   压在框内的一行，后画的填色把下/右那条盖成一条暗线（用户实测「底部
-                //   框线看不见」）。描边放最后，任何倍率下都不会被填色盖掉。
-                //   填色仍走内衬：铺满整颗 rect 会让描边压在半透明填色上发暗（1× 时
-                //   左/上、下/右还会一亮一暗），风格观感会变。
+                // ★ 先填底、后压描边：整数倍率下两者正好相邻，顺序无关；
+                // 非整数倍率（浏览器源 1.7×）下，半径 0 的 4 矩形描边会被像素吸附成
+                // 压在框内的一行，后画的填色把下/右那条盖成一条暗线（用户实测「底部
+                // 框线看不见」）。描边放最后，任何倍率下都不会被填色盖掉。
+                // 填色仍走内衬：铺满整颗 rect 会让描边压在半透明填色上发暗（1× 时
+                // 左/上、下/右还会一亮一暗），风格观感会变。
                 if style.fill.a() > 0 {
                     list.fill_round_rect(inner, cap_fill_radius(radius), style.fill);
                 }
@@ -844,9 +865,9 @@ impl Module for VirtualKeyboardModule {
                 // 渲染层手上有 `measure_text` 与 `text_line_metrics`，两轴都按实测来。
                 let font = vk_cfg.font_size() * dpi;
                 // ★ 最轻量描边：不改 DrawCmd 契约——把同一个文字盒按 8 个方向各挪
-                //   1 物理像素先画描边色，再在原位画文字色。TextInBox 以矩形中心
-                //   定位，平移矩形即平移墨迹；windui 没有文字描边 API，这是等价实现。
-                //   位图世界坐标本来就是物理像素，故 1px 不随 dpi 再缩放。
+                // 1 物理像素先画描边色，再在原位画文字色。TextInBox 以矩形中心
+                // 定位，平移矩形即平移墨迹；windui 没有文字描边 API，这是等价实现。
+                // 位图世界坐标本来就是物理像素，故 1px 不随 dpi 再缩放。
                 if skin_on {
                     // 全透明 = 面板里选了「关闭」，不白画 8 遍。
                     if let Some(outline) = style.text_outline.filter(|c| c.a() > 0) {
@@ -874,10 +895,10 @@ impl Module for VirtualKeyboardModule {
                 list.text_in_box_italic(inner, &b.label, font, style.text, None, b.key.italic);
             }
         }
-        // ★ 鼠标移动方向指示器：**最后一个画**（2026-11-28 用户口径：侧键 / 滚轮 /
-        //   移动指示永远压在左右键与机身上面，不许被遮挡）。此前它画在键帽之前，
-        //   按住左右键时指示器会被键帽盖住，方向就看不见了；编辑器里它是数组最后一件
-        //   （最上层），两边现在一致。
+        // ★ 鼠标移动方向指示器：**最后一个画**（用户口径：侧键 / 滚轮 /
+        // 移动指示永远压在左右键与机身上面，不许被遮挡）。此前它画在键帽之前，
+        // 按住左右键时指示器会被键帽盖住，方向就看不见了；编辑器里它是数组最后一件
+        // （最上层），两边现在一致。
         if let Some(ind) = vk_cfg.layout().indicator.clone() {
             // 指示器挂在鼠标机身上：尺寸绝对定位，但整组随 gap 平移（同 mouse_shift）。
             let center = Point::new(
@@ -913,13 +934,20 @@ impl VirtualKeyboardModule {
     ///
     /// 旧实现每帧 `VkConfig::load(s)`：内部做 `compose`、构建两次 `composition.resolver`，
     /// 还生成 `controls_of`（面板控件定义，绘制根本不用）。持续按键时每帧都付这笔钱。
-    /// settings 是 `PartialEq`，相等即复用；`VkConfig` 内部是 `Rc`，clone 只增计数。
-    pub(crate) fn vk_cfg_cached(&self, s: &VirtualKeyboardSettings) -> vk_config::VkConfig {
+    /// settings 是 `PartialEq`，相等即复用。
+    ///
+    /// ★ 返回 `Rc<VkConfig>`：命中路径只增一次引用计数。旧版在这里 `clone()` 整份
+    /// `VkConfig`——`resolver.body`（BTreeMap）、`values`（HashMap）、`controls`（Vec）
+    /// 全是深拷贝，而 tick / draw / 命中区发布每帧各要一次（见 `cfg_cache` 的字段注释）。
+    pub(crate) fn vk_cfg_cached(
+        &self,
+        s: &VirtualKeyboardSettings,
+    ) -> std::rc::Rc<vk_config::VkConfig> {
         if !Self::VK_CFG_CACHE {
-            return vk_config::VkConfig::load(s);
+            return std::rc::Rc::new(vk_config::VkConfig::load(s));
         }
         // 不在 if-let scrutinee 里持有 borrow（门禁 `no_refcell_borrow_in_a_let_chain` 禁止）：
-        // 先借出来判断，命中就 clone 后立刻释放 borrow 再返回。
+        // 先借出来判断，命中就 clone 句柄后立刻释放 borrow 再返回。
         let hit = {
             let cache = self.cfg_cache.borrow();
             match cache.as_ref() {
@@ -930,7 +958,7 @@ impl VirtualKeyboardModule {
         if let Some(cfg) = hit {
             return cfg;
         }
-        let cfg = vk_config::VkConfig::load(s);
+        let cfg = std::rc::Rc::new(vk_config::VkConfig::load(s));
         *self.cfg_cache.borrow_mut() = Some((s.clone(), cfg.clone()));
         cfg
     }
@@ -938,12 +966,12 @@ impl VirtualKeyboardModule {
     /// 资产目录变化（热重载）：丢弃配置缓存与全部皮肤缓存，逼下一帧重新解码。
     ///
     /// 同名皮肤图被替换时 settings 不变，`vk_cfg_cached` 会一直复用旧 VkConfig
-    /// （内含旧位图），mtime 检测根本没机会跑（2026-11-24 用户实测）。上层
+    /// （内含旧位图），mtime 检测根本没机会跑（用户实测）。上层
     /// `Runtime::refresh_assets_if_changed` 在资产变化时调这里强制刷新。
     pub(crate) fn invalidate_asset_cache(&self) {
         // ★ 先作废 catalog 缓存，再丢 VkConfig——顺序反了的话，下一帧
-        //   重建 VkConfig 时 `load_catalog_cached` 仍命中变更前 ≤500ms 的旧目录，
-        //   旧外观又被回填进 cfg_cache 长期驻留。
+        // 重建 VkConfig 时 `load_catalog_cached` 仍命中变更前 ≤500ms 的旧目录，
+        // 旧外观又被回填进 cfg_cache 长期驻留。
         registry::clear_catalog_cache();
         *self.cfg_cache.borrow_mut() = None;
         skin::clear_all_caches();
@@ -954,7 +982,7 @@ impl VirtualKeyboardModule {
     /// 判据只有两条：**键盘开着** 且 **没勾「鼠标穿透」**。其余情况发布非活跃标记，
     /// 钩子那边一律放行（点击照常落到下面的窗口）。
     ///
-    /// ★ **不再看控制面板开没开**（2026-09-18 二次修订）。面板占着时把命中区整体关掉，
+    /// ★ **不再看控制面板开没开**（二次修订）。面板占着时把命中区整体关掉，
     /// 是当初为"HEX 框点不进去"打的补丁；但那个补丁是**全局**的——只要面板还开着，键盘
     /// 就永远点不动，而且**与「鼠标穿透」勾不勾无关**（`panel_open` 在判据最前面短路）。
     /// 用户实测报的正是"无论是否勾选，永远具有鼠标穿透效果"。
@@ -965,6 +993,19 @@ impl VirtualKeyboardModule {
     /// 而只有"看落点"能同时满足。
     ///
     /// 每帧调用：`hit::publish` 内部对"内容没变"做了短路，键盘静止时只花一次比较。
+    ///
+    /// ★ 本函数**必须走 `vk_cfg_cached`，不许裸 `VkConfig::load`**（修）。
+    /// 裸 `load` 有两笔按帧付的钱：
+    /// ① 它内部做 `compose` + 两次 `resolver` + `controls_of`（命中区一个都不用）；
+    /// ② 它**无条件** `skin::clear_resolve_cache()`——而本函数排在
+    /// `Runtime::frame()` 的开头、`vk.draw()` 之前，于是 draw 那一帧里 165 颗键
+    /// 要重新解析 `(style_id, decl)` 键（每次两个 `String` + 一个 `PathBuf`），
+    /// 等于把 `vk.tick` 改走缓存（见 `vk_cfg_cached` 的注释）省下的钱又原样付回去。
+    ///
+    /// 走缓存后语义仍然成立：settings 变了 → 缓存失效 → 重建时照旧清一次解析缓存
+    /// （"补了皮肤图、切一次风格即生效"这条不变）；同名皮肤图被替换时 settings 不变，
+    /// 由 `invalidate_asset_cache()` 显式清 `cfg_cache` + `skin::clear_all_caches()`
+    /// 覆盖——两条路径互不干扰。
     pub fn publish_hit_region(&self, s: &VirtualKeyboardSettings) {
         if !s.enabled || s.click_through {
             // `debug` 而非 `info`：这是**每帧**都会走到的分支（穿通常态 / 功能关闭），
@@ -977,7 +1018,7 @@ impl VirtualKeyboardModule {
             crate::platform::input::hit::publish(Vec::new(), false);
             return;
         }
-        let vk_cfg = vk_config::VkConfig::load(s);
+        let vk_cfg = self.vk_cfg_cached(s);
         let hits = self.layout_hits_with(s, &vk_cfg);
         log::debug!("publish_hit_region: active=true, {} keycaps", hits.len());
         crate::platform::input::hit::publish(hits, true);
@@ -985,15 +1026,18 @@ impl VirtualKeyboardModule {
 
     /// 键盘在当前配置下占的**世界物理**矩形：所有键帽矩形的并集 + 一圈余量。
     ///
-    /// 直播捕获窗的尺寸与摆位都从它来（B6）。★ 必须从**真实键帽矩形**取，而不是再拿
+    /// 直播捕获窗的尺寸与摆位都从它来。★ 必须从**真实键帽矩形**取，而不是再拿
     /// 布局总宽×行高算一遍：两套几何迟早漂移，漂移的后果是窗比画面小——键帽被切边，
     /// 而用户只会看到"直播里键盘缺一条"。余量给 [`BORDER_W`] 的描边留位置。
     /// 键盘没启用、或方案解析不出任何键帽时返回 `None`（= 没有该摆的窗）。
+    ///
+    /// ★ 走 `vk_cfg_cached`（理由同 `publish_hit_region` 的注释）：直播窗与浏览器源
+    /// 按 33ms 轮询它，裸 `load` 等于 30 次/秒重建整份 VkConfig 并清掉皮肤路径缓存。
     pub fn layout_world_bounds(&self, s: &VirtualKeyboardSettings) -> Option<(f32, f32, f32, f32)> {
         if !s.enabled {
             return None;
         }
-        let vk_cfg = vk_config::VkConfig::load(s);
+        let vk_cfg = self.vk_cfg_cached(s);
         self.layout_world_bounds_with(s, &vk_cfg)
     }
 
@@ -1018,7 +1062,7 @@ impl VirtualKeyboardModule {
             y1 = y1.max(r.y + r.h);
         }
         // ★ 装饰底盘也要算进包围盒：鼠标机身通常比键位大，漏了它窗口/直播表面会把
-        //   机身裁掉一圈（` `）。
+        // 机身裁掉一圈。
         if let Some(bd) = vk_cfg.layout().backdrop.as_ref() {
             let g = self.geom(s, vk_cfg);
             let r = g.backdrop_rect(bd);
@@ -1059,7 +1103,7 @@ impl VirtualKeyboardModule {
         out
     }
 
-    /// 命中区专用：矩形 + 异形键的归一化多边形（与 [`layout_rects_with`] 同源几何）。
+    /// 命中区专用：矩形 + 异形键的归一化多边形（与 `layout_rects_with` 同源几何）。
     ///
     /// 普通键 `poly=None`，不产生额外分配；只有鼠标左右键/滚轮这类造型件带顶点。
     pub fn layout_hits_with(
@@ -1098,14 +1142,14 @@ impl VirtualKeyboardModule {
         let gap = vk_cfg.gap() * dpi;
         let step = unit + gap;
 
-        // ★ 混合布局（键盘+鼠标）两套坐标系的接缝（2026-11-26 用户实测 gap=15 时
-        //   鼠标被键盘淹没后修）。键盘键按网格步长 `at*step` 定位；鼠标是造型件，
-        //   尺寸与组内相对缝必须只按 unit（否则宽<1u 的滚轮/侧键只平移不放大，
-        //   上下/左右间距会各自漂移）。若鼠标整组死守 `at*unit`，gap>0 时键盘向右
-        //   膨胀、鼠标原地不动 → 鼠标被右侧键盘盖住（gap=15 时错位约 363px）。
-        //   修法：取鼠标组的**锚点**（机身 backdrop.at，无机身则取首只鼠标键的 at），
-        //   锚点随键盘 step 平移 `anchor*gap`，组内其余件相对锚点仍按 unit。
-        //   gap=0 时 shift=0，与旧行为逐像素一致。
+        // ★ 混合布局（键盘+鼠标）两套坐标系的接缝（用户实测 gap=15 时
+        // 鼠标被键盘淹没后修）。键盘键按网格步长 `at*step` 定位；鼠标是造型件，
+        // 尺寸与组内相对缝必须只按 unit（否则宽<1u 的滚轮/侧键只平移不放大，
+        // 上下/左右间距会各自漂移）。若鼠标整组死守 `at*unit`，gap>0 时键盘向右
+        // 膨胀、鼠标原地不动 → 鼠标被右侧键盘盖住（gap=15 时错位约 363px）。
+        // 修法：取鼠标组的**锚点**（机身 backdrop.at，无机身则取首只鼠标键的 at），
+        // 锚点随键盘 step 平移 `anchor*gap`，组内其余件相对锚点仍按 unit。
+        // gap=0 时 shift=0，与旧行为逐像素一致。
         let mouse_anchor = lay
             .backdrop
             .as_ref()
@@ -1253,10 +1297,10 @@ impl Geom {
     /// 否则它们会比"n 个标准键并排"窄 —— 这是本模块最容易被忽略的一处。
     fn rect_of(&self, x_u: f32, r: f32, k: &layout::KeyDef) -> Rect {
         // ★ `mouse.*` 是造型件（左右键/滚轮上下/侧键的相对缝写死在几何表里），
-        //   尺寸与组内相对缝只按 unit，不混进 (w-1)*gap——否则宽<1u 的零件
-        //   只平移不放大，上下与左右间距会各自漂移。但**整组**要随键盘 gap 平移
-        //   `mouse_shift`（锚点 at*gap），否则 gap>0 时鼠标被向右膨胀的键盘淹没。
-        //   键盘键照常吃 gap，即便自定义布局把它写成绝对坐标 `at`。
+        // 尺寸与组内相对缝只按 unit，不混进 (w-1)*gap——否则宽<1u 的零件
+        // 只平移不放大，上下与左右间距会各自漂移。但**整组**要随键盘 gap 平移
+        // `mouse_shift`（锚点 at*gap），否则 gap>0 时鼠标被向右膨胀的键盘淹没。
+        // 键盘键照常吃 gap，即便自定义布局把它写成绝对坐标 `at`。
         let (ux, uy) = k.at.unwrap_or((x_u, r));
         let (x, y, w, h) = if k.role.starts_with("mouse") {
             (
@@ -1273,17 +1317,17 @@ impl Geom {
                 k.h * self.unit + (k.h - 1.0).max(0.0) * self.gap,
             )
         };
-        // ★★ 吸附到**整数物理像素**（2026-09-26 用户报告"键帽描边一边厚一边薄，
-        //   不同键帽变厚的边还不一样"）。
+        // ★★ 吸附到**整数物理像素**（用户报告"键帽描边一边厚一边薄，
+        // 不同键帽变厚的边还不一样"）。
         //
-        //   根因不是描边代码写错，而是矩形落在了半像素上：`x0` 由"屏幕宽的百分比偏移"
-        //   算出来（出厂水平偏移 0.5% 时就带小数），于是每颗键的 `x` 都带着同一个小数尾巴。
-        //   1px 的描边条带压在 `x.6` 上会被抗锯齿摊成三行（0.4 / 1.0 / 0.1），
-        //   对面那条压在 `x+w-1` 上又是另一种分摊 —— 于是"右/上厚、左/下薄"，
-        //   而每颗键的小数尾巴不同，看着就像"变厚的边随机"。
+        // 根因不是描边代码写错，而是矩形落在了半像素上：`x0` 由"屏幕宽的百分比偏移"
+        // 算出来（出厂水平偏移 0.5% 时就带小数），于是每颗键的 `x` 都带着同一个小数尾巴。
+        // 1px 的描边条带压在 `x.6` 上会被抗锯齿摊成三行（0.4 / 1.0 / 0.1），
+        // 对面那条压在 `x+w-1` 上又是另一种分摊 —— 于是"右/上厚、左/下薄"，
+        // 而每颗键的小数尾巴不同，看着就像"变厚的边随机"。
         //
-        //   吸附用「右边界 = round(x+w) - round(x)」而不是各自取整，相邻键因此共享同一条
-        //   边界像素：`gap = 0` 时严丝合缝、不会漏出一道背景色细缝。
+        // 吸附用「右边界 = round(x+w) - round(x)」而不是各自取整，相邻键因此共享同一条
+        // 边界像素：`gap = 0` 时严丝合缝、不会漏出一道背景色细缝。
         let sx = x.round();
         let sy = y.round();
         Rect::new(sx, sy, (x + w).round() - sx, (y + h).round() - sy)
@@ -1309,7 +1353,7 @@ impl Geom {
 /// 口径：`tokens.radius ≤ 8 = unit/4`，与 `unit/gap` 同一坐标系——两者都乘全局缩放与 DPI
 /// 才变成物理像素（`geom()` 里的 `unit * dpi`、`gap * dpi`，全局缩放已经在 `unit()` 内）。
 /// 机身圆角早就这么算（`bd.radius * scale() * dpi`）；键帽此前漏乘，150% 屏上圆角只有
-/// 标称的 2/3，与机身口径分叉（审计发现， 收口）。
+/// 标称的 2/3，与机身口径分叉（审计发现，收口）。
 fn cap_radius_px(radius: f32, scale: f32, dpi: f32) -> f32 {
     radius.max(0.0) * scale.max(0.0) * dpi.max(0.0)
 }
@@ -1325,7 +1369,7 @@ fn cap_depth_px(depth: f32, scale: f32, dpi: f32) -> f32 {
 /// 决定 ——矩形落在半像素上、笔宽不是整数、或内衬在圆角 0 那一档多缩了一边，
 /// 都会让描边与填色之间露出一列背景（现象与成因见 [`BORDER_W`] 与 [`map_image_target_rect`]）。
 ///
-/// ★ **描边墨迹框就是键帽矩形本身，不许预先内缩**（2026-11-27 用户实测「描边只在右侧
+/// ★ **描边墨迹框就是键帽矩形本身，不许预先内缩**（用户实测「描边只在右侧
 /// 和下方，左侧与上方看不到」）：windui 的 `stroke_round_rect` 把传入矩形当作**墨迹外框**
 /// ——内部已经再内缩半个笔宽去建中心线（`.3rdParty/wind-ui-rust-0.35.0/src/render/skia.rs`
 /// 那句「内缩后描边正好落在 (x,y,w,h) 框内」）。这里过去又内缩了一次半个笔宽，于是传进去的
@@ -1343,7 +1387,7 @@ fn cap_rects(rect: Rect, radius: f32) -> (Rect, f32, Rect) {
 /// 描边是"沿中心线向两侧各扩半个笔宽"，它的**内缘**是一条同心但半径小 `BORDER_W` 的弧；
 /// 内衬矩形已经内缩了 `BORDER_W`，若还按原 `radius` 画圆角，两条弧在 45° 对角方向上会差
 /// 出约 `BORDER_W × 0.41`（1px 时 0.41px）——读数就是圆角处那颗像素既不是描边也不是填色，
-/// 而是透出背景（2026-11-27 探针 `对角(读数) [. . B F F]` 里那个 `137,79,160`）。
+/// 而是透出背景（探针 `对角(读数) [. . B F F]` 里那个 `137,79,160`）。
 /// 半径跟着内缩，描边内缘与填色外缘才是同一条曲线，圆角处不留缝。
 fn cap_fill_radius(radius: f32) -> f32 {
     (radius - BORDER_W).max(0.0)
@@ -1351,19 +1395,19 @@ fn cap_fill_radius(radius: f32) -> f32 {
 
 /// 地图/皮肤位图在键帽里的绘制矩形 = `cap_rects` 的内衬矩形（内缩 1px）。
 ///
-/// ★ 抽成纯函数只为钉死一条契约（2026-11-26 用户实测贴图溢出红框左/上侧）：
-///   位图必须画在这里，不能画在整颗 `rect` —— 描边墨迹就是键帽矩形的**最外一圈 1px**
-///   （见 [`cap_rects`]），底色与贴图走内缩整 1px 的内衬；位图若铺满 `rect` 就把描边盖掉
-///   并往外多出一圈，左/上侧贴图溢到框外。纯函数可被单测直接断言，避免 draw 里改回 `b.rect`。
+/// ★ 抽成纯函数只为钉死一条契约（用户实测贴图溢出红框左/上侧）：
+/// 位图必须画在这里，不能画在整颗 `rect` —— 描边墨迹就是键帽矩形的**最外一圈 1px**
+/// （见 [`cap_rects`]），底色与贴图走内缩整 1px 的内衬；位图若铺满 `rect` 就把描边盖掉
+/// 并往外多出一圈，左/上侧贴图溢到框外。纯函数可被单测直接断言，避免 draw 里改回 `b.rect`。
 fn map_image_target_rect(rect: Rect, radius: f32) -> Rect {
     // **圆角 >0**：描边墨迹就是键帽矩形的最外一圈 ⇒ 内衬四边各内缩一整圈笔宽。
     // **圆角 =0**：渲染层走的是另一条分支——把描边**压在边界上**（那是屏幕标注「矩形」工具
-    //   要的常规描边语义，见 `runtime::render.rs` 里四条边各填一个矩形的写法）。经物理像素
-    //   吸附（`.5` 向上）之后：左/上那条落在框内、右/下那条落在框外一列。内衬若还四边内缩，
-    //   右/下就会**空出一列背景**（2026-11-27 用户实测 ansi_104 + 单色-终端绿，
-    //   `tokens.radius=0 / gap=9 / unit=45`：截图横切面 `16=描边 | 17..59=填色 | 60=纯背景 | 61=描边`）。
-    //   ⇒ 圆角 0 时右/下顶到框边才接得上描边。`gap=0` 时邻键的描边正好共用那一列，
-    //   所以这一接法对两种 gap 都成立（不会把相邻键的分隔线加粗）。
+    // 要的常规描边语义，见 `runtime::render.rs` 里四条边各填一个矩形的写法）。经物理像素
+    // 吸附（`.5` 向上）之后：左/上那条落在框内、右/下那条落在框外一列。内衬若还四边内缩，
+    // 右/下就会**空出一列背景**（用户实测 ansi_104 + 单色-终端绿，
+    // `tokens.radius=0 / gap=9 / unit=45`：截图横切面 `16=描边 | 17..59=填色 | 60=纯背景 | 61=描边`）。
+    // ⇒ 圆角 0 时右/下顶到框边才接得上描边。`gap=0` 时邻键的描边正好共用那一列，
+    // 所以这一接法对两种 gap 都成立（不会把相邻键的分隔线加粗）。
     let extra = if radius > 0.0 { BORDER_W } else { 0.0 };
     Rect::new(
         rect.x + BORDER_W,

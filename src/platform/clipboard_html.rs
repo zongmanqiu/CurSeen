@@ -5,7 +5,7 @@
 //! 浏览器 / Office 复制富文本时，剪贴板上同时有 `CF_UNICODETEXT`（纯文本兜底）与
 //! 注册格式 **"HTML Format"**（CF_HTML：一段带字节偏移头的 HTML）。旧实现只读纯文本，
 //! 历史里存的是"剥掉格式后的骨架"，粘贴回浏览器/Word 丢失全部排版（颜色/加粗/表格/
-//! 链接）——2026-10-07 立项补齐。
+//! 链接）—— 立项补齐。
 //!
 //! # 方案：原样字节，零解析
 //!
@@ -70,7 +70,7 @@ pub fn available() -> bool {
 /// 读取 "HTML Format" 的**原始字节**（含 CF_HTML 头）。失败一律 `None`
 /// （不可用 / 被占用 / 锁不上都是常态，调用方回落纯文本）。
 pub fn read() -> Option<Vec<u8>> {
-    // ★ 走进程级门禁：与 `clip-thumb` 的读、截图模块的写共用同一把锁（2026-10-13）。
+    // ★ 走进程级门禁：与 `clip-thumb` 的读、截图模块的写共用同一把锁。
     crate::platform::clipboard::with_clipboard(|| unsafe {
         let fmt = html_format();
         if fmt == 0 || IsClipboardFormatAvailable(fmt).is_err() {
@@ -92,7 +92,7 @@ pub fn read() -> Option<Vec<u8>> {
         // 与任何写入不重叠。
         let raw = std::slice::from_raw_parts(ptr.cast::<u8>(), size);
         // ★ 全局块按分配粒度向上取整，尾部可能有一串 0 填充 —— 它不属于内容，
-        //   存下来粘贴回也无害，但会让"同内容再复制"的哈希对不上。截到双 NUL 后。
+        // 存下来粘贴回也无害，但会让"同内容再复制"的哈希对不上。截到双 NUL 后。
         let end = raw
             .windows(2)
             .position(|w| w == [0, 0])
@@ -116,16 +116,16 @@ pub fn plausible(blob: &[u8]) -> bool {
 ///
 /// # Safety
 /// 操作全局剪贴板；须在非 UI 阻塞场景调用（与旧 `write_text` 同一纪律）。
-pub unsafe fn write_text_and_html(text: &str, html: Option<&[u8]>) {
+pub unsafe fn write_text_and_html(text: &str, html: Option<&[u8]>) -> bool {
     let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let hg = match GlobalAlloc(GHND, utf16.len() * 2) {
         Ok(h) => h,
-        Err(_) => return,
+        Err(_) => return false,
     };
     let p = GlobalLock(hg);
     if p.is_null() {
         let _ = GlobalFree(Some(hg));
-        return;
+        return false;
     }
     // SAFETY: `p` 是 `GlobalLock(hg)` 成功返回的非空指针，可写 `GlobalAlloc(GHND,
     // utf16.len() * 2)` 个字节，正好等于源的长度（u16 = 2 字节）；源是本地 `Vec`，
@@ -151,10 +151,13 @@ pub unsafe fn write_text_and_html(text: &str, html: Option<&[u8]>) {
         }
     }
 
-    // ★ 走进程级门禁（2026-10-13）：`EmptyClipboard()` 会释放别人正在读的那块内存。
+    // ★ 走进程级门禁：`EmptyClipboard()` 会释放别人正在读的那块内存。
     let opened = crate::platform::clipboard::with_clipboard(|| unsafe {
-        let _ = EmptyClipboard();
-        let _ = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(hg.0)));
+        if EmptyClipboard().is_err()
+            || SetClipboardData(CF_UNICODETEXT, Some(HANDLE(hg.0))).is_err()
+        {
+            return None;
+        }
         if let Some(h) = html_hg.take() {
             // 写失败（格式被拒等）自己回收；写成功所有权归剪贴板，不许再碰。
             if SetClipboardData(html_format(), Some(HANDLE(h.0))).is_err() {
@@ -171,7 +174,9 @@ pub unsafe fn write_text_and_html(text: &str, html: Option<&[u8]>) {
         if let Some(h) = html_hg {
             let _ = GlobalFree(Some(h));
         }
+        return false;
     }
+    true
 }
 
 #[cfg(test)]

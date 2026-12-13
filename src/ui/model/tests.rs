@@ -1,12 +1,16 @@
-// lint 报 unused 与编译事实矛盾（删除后 171 处不可解析，
-// 疑与 tests_more 的 glob 链有关），以编译为准就地豁免并留证。
+//! `PanelModel` 单测（前半）：roundtrip、改动检测、各页控件与 `Config` 的对应关系。
+//!
+//! 与 `tests_more.rs` 共享助手（`use super::tests::*`），两者合计覆盖全部控件。
+//!
+//! ★ `use super::*` 上的 `#[allow(unused_imports)]`：lint 报 unused 与编译事实矛盾
+//! （删掉后 171 处不可解析，疑与 `tests_more` 的 glob 链有关），以编译为准就地豁免并留证。
 #[allow(unused_imports)]
 use super::*;
 
 /// ★ 刷新 = **重扫目录 + 换掉卡片表**，而且
-///   ① 刚放进目录的脚本能出现（这是按钮存在的理由）；
-///   ② 配置一字不动（"正在跑"的实例表还在）；
-///   ③ 新卡片按配置现值初始化（已经打开的开关刷新后仍然是开的）。
+/// ① 刚放进目录的脚本能出现（这是按钮存在的理由）；
+/// ② 配置一字不动（"正在跑"的实例表还在）；
+/// ③ 新卡片按配置现值初始化（已经打开的开关刷新后仍然是开的）。
 ///
 /// 用临时目录而不是 `assets/lua`：判据要能证明"扫描的是**传进来那个目录**"——
 /// 拿真资产测的话，即使实现忽略参数、只会扫出厂目录，这一格也会绿。
@@ -61,8 +65,8 @@ function run(ctx) return \"ok\" end
     assert_eq!(cfg.lua_ext.image_active, vec!["scripts/demo".to_string()]);
 
     // ★★ 审查修：设置页那列镜像行绑的是**面板打开时**的旧卡片信号。
-    //   刷新必须**沿用旧实例**（外形没变时），否则那些行绑到孤儿信号上——
-    //   拨开关看着有反应、`apply_to` 却读不到。
+    // 刷新必须**沿用旧实例**（外形没变时），否则那些行绑到孤儿信号上——
+    // 拨开关看着有反应、`apply_to` 却读不到。
     let demo_old = m
         .lua_ext_cards
         .get()
@@ -117,7 +121,7 @@ menu = \"演示\"
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// ★ 快捷键**互斥**（2026-09-28 用户口径）：一把键只能挂一个功能，后配的赢。
+/// ★ 快捷键**互斥**（用户口径）：一把键只能挂一个功能，后配的赢。
 ///
 /// 不互斥时同一组合挂两个功能，谁生效取决于各处的匹配顺序（书写表 / 动作分支），
 /// 用户看到的是"配了却没反应"，而两份配置看起来都对。
@@ -136,7 +140,7 @@ pub(crate) fn a_newly_captured_hotkey_vacates_its_previous_owner() {
     assert_eq!(cleared.len(), 1, "应报告被回收的那一个");
 }
 
-/// ★ 裸键分类（2026-10-01）：只有标注态工具键允许裸键，其余全部是全局语义。
+/// ★ 裸键分类：只有标注态工具键允许裸键，其余全部是全局语义。
 ///
 /// 分辨力在两端：`Pen1`/`Mosaic`（出厂裸 `1`/`0`）必须放行——出厂键位若被拒，
 /// 捕获校验会把用户重配的工具键也挡掉；`Screen`/`Panel` 必须拒——这两把从 park
@@ -284,7 +288,7 @@ pub(crate) fn float_params_snap_to_the_schema_step() {
     );
 }
 
-/// 脚本参数输入框（2026-09-25）：Float/Int 单元的文本第二入口四条路 + 收敛。
+/// 脚本参数输入框：Float/Int 单元的文本第二入口四条路 + 收敛。
 /// 对账规则与面板固定参数同款（谁与基准偏离谁赢），见 `float_param_sync`。
 #[test]
 pub(crate) fn script_param_text_box_and_slider_stay_in_sync() {
@@ -305,7 +309,7 @@ pub(crate) fn script_param_text_box_and_slider_stay_in_sync() {
     let cell = make_cell(json!(2.0));
 
     // ① referee 必须取**配置现值**（stored 里有键就压过 schema 默认 initial=2.0）：
-    //   滑条/文本都与 stored=3.0 一致 → 值 3.0，且不产生任何回写。
+    // 滑条/文本都与 stored=3.0 一致 → 值 3.0，且不产生任何回写。
     stored.insert("k".to_string(), json!(3.0));
     sig.set(v2s(3.0, 0.2, 5.0));
     text.set("3.0".to_string());
@@ -401,7 +405,7 @@ pub(crate) fn admin_launch_toggle_writes_back_and_is_stable() {
     assert!(!cfg.general.admin_launch);
 }
 
-/// 「取消勾选 → 再勾选」必须落得回去（2026-09-25 真 bug）。
+/// 「取消勾选 → 再勾选」必须落得回去（真 bug）。
 ///
 /// 旧判据 `new_val == initial → 跳过` 会让第二步永久失效：配置里留下 `show_fine=false`
 /// 就再也回不来（关掉悬浮标重开也一样，因为读的就是这份配置）。用户报的
@@ -440,8 +444,8 @@ pub(crate) fn hover_bool_toggled_off_then_on_writes_back() {
     assert_eq!(stored.get("show_fine"), Some(&json!(false)));
 
     // ③ ★ 再勾回来：值回到了 `initial`，但配置里现在是 false —— 必须把 true
-    //    **写回配置**。绝不能摘键交回脚本默认：initial 可能来自配置现值而非默认，
-    //    摘键会让脚本悄悄跳回默认值（"取消勾选没反应"的真凶，2026-09-25 二版）。
+    // **写回配置**。绝不能摘键交回脚本默认：initial 可能来自配置现值而非默认，
+    // 摘键会让脚本悄悄跳回默认值（"取消勾选没反应"的真凶，二版）。
     cell = EffectParamCell::Bool {
         key: "show_fine".to_string(),
         label: "细分刻度".to_string(),
@@ -474,7 +478,7 @@ pub(crate) fn hover_bool_toggled_off_then_on_writes_back() {
     assert_eq!(stored.get("show_fine"), Some(&json!(false)));
 
     // ⑤ "没动过不落盘"的承诺只对"配置无键"成立：配置已有键且与面板一致时
-    //    对账结果就是"已一致"，同样零改动（不能为它摘键、也不能反复写）。
+    // 对账结果就是"已一致"，同样零改动（不能为它摘键、也不能反复写）。
     cell = EffectParamCell::Bool {
         key: "show_fine".to_string(),
         label: "细分刻度".to_string(),
@@ -558,12 +562,12 @@ pub(crate) fn hover_show_fine_toggles_roundtrip_through_the_real_panel() {
     let mut back = back.clone();
     assert!(
         m.apply_to(&mut back),
-        "再勾选必须产生一次配置改动（2026-09-25 修的正是这一步）"
+        "再勾选必须产生一次配置改动（修复的正是这一步）"
     );
     assert_eq!(back.trail.hover_params["ruler"]["show_fine"], json!(true),);
 }
 
-/// ★ 换脚本即刷新（2026-09-28 用户口径）：配置只记录**当前选中脚本**及其参数。
+/// ★ 换脚本即刷新（用户口径）：配置只记录**当前选中脚本**及其参数。
 ///
 /// 三个断言面：
 /// 1. 切走 → 旧脚本的参数条目**整条删除**（含老版本残留的带前缀键）；
@@ -681,7 +685,7 @@ pub(crate) fn trail_extra_prunes_keys_of_other_effects() {
     );
 }
 
-/// ★ 2026-09-26 晚出厂口径的**面板侧**锚点：信号初值必须等于新出厂值。
+/// ★ 出厂口径的**面板侧**锚点：信号初值必须等于新出厂值。
 ///
 /// `core::config` 里的用例锁的是"配置层"，这条锁的是"用户打开面板第一眼看到的
 /// 东西"——两者中间还隔着 `from_config` 那一层翻译（来源下标 / 档位下标 /
@@ -712,14 +716,14 @@ pub(crate) fn panel_signals_start_at_the_2026_09_26_factory_defaults() {
     assert_eq!(m.rec_speaker_source.get(), AUDIO_SRC_DEFAULT);
 
     // ③ 降噪档位下标必须指向「中」，且这个下标的标签真是「中」——下标与标签表
-    //   错位会让用户以为选了"中"、实际录出来是另一档，且不报错。
+    // 错位会让用户以为选了"中"、实际录出来是另一档，且不报错。
     assert_eq!(m.rec_denoise.get(), DEFAULT_MIC_DENOISE);
     assert_eq!(MIC_DENOISE_LABELS[DEFAULT_MIC_DENOISE], "中");
 
-    // ④ 脚本出厂全关：**每一种 role 的开关初值都必须是未勾选**（2026-09-27 起
-    //   所有 role 都画开关，composite 的运行开关与 image 的菜单开关都算）。
-    //   （扫不到脚本 = 环境不对，`assets/lua` 没解析到——这时直接红，
-    //   而不是悄悄退化成"零张卡、全通过"的假绿。）
+    // ④ 脚本出厂全关：**每一种 role 的开关初值都必须是未勾选**——所有 role 都画开关，
+    // composite 的运行开关与 image 的菜单开关都算。
+    // （扫不到脚本 = 环境不对，`assets/lua` 没解析到——这时直接红，
+    // 而不是悄悄退化成"零张卡、全通过"的假绿。）
     assert!(
         !m.lua_ext_cards.get().is_empty(),
         "脚本卡列表空了——`assets/lua` 没扫到，这条用例会退化成假绿"
@@ -818,7 +822,7 @@ pub(crate) fn script_card_toggles_write_to_the_list_of_their_own_role() {
 
 /// 打开面板再原样 diff 回去，不应产生任何改动（否则会每帧误报改动、反复落盘）。
 /// ★ 击键音效参数：按脚本分段落盘 + 切换重建 + 重启恢复（对齐 hover_params）。
-/// ★ 2026-09-25 改版：音效选择是脚本参数里的 `file` 浏览按钮（无外部文件夹配置）。
+/// ★ 改版：音效选择是脚本参数里的 `file` 浏览按钮（无外部文件夹配置）。
 #[test]
 pub(crate) fn ksound_params_are_per_script_and_survive_restart() {
     let mut cfg = Config::default();
@@ -837,7 +841,7 @@ pub(crate) fn ksound_params_are_per_script_and_survive_restart() {
         vec!["sound".to_string(), "repeat_sound".to_string()],
         "统一音效应是 file + bool 两个参数：{keys:?}"
     );
-    // 关掉「长按连发出声」→ apply_to 只写进 统一音效 自己的段。
+    // 关掉「长按连发出声」→ apply_to 只写进统一音效自己的段。
     for c in &m.ksound_params.get() {
         if let EffectParamCell::Bool { sig, .. } = c {
             sig.set(false);

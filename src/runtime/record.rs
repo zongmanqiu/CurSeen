@@ -16,9 +16,9 @@ pub(crate) fn rec_countdown_seconds(remain_ms: f32) -> u32 {
 
 /// 心跳停摆多久就**主动结束**这次录制（毫秒）。
 ///
-/// ★ 2026-10-02 现场：录制线程楔在某个 OS 调用里，不报错、不写帧、连停止位都唤不醒，
-///   界面却一直显示"在录"，用户干等 13 分钟才察觉，最后产物还缺 `moov`。这里把
-///   "永远在录、永远没结果"变成"一分钟内给出结论"。
+/// ★ 现场：录制线程楔在某个 OS 调用里，不报错、不写帧、连停止位都唤不醒，
+/// 界面却一直显示"在录"，用户干等 13 分钟才察觉，最后产物还缺 `moov`。这里把
+/// "永远在录、永远没结果"变成"一分钟内给出结论"。
 ///
 /// 60 秒足够宽松：正常一帧 33ms，连掉 1800 帧只可能是真死。判定在
 /// `Runtime::frame()`：采集心跳与编码线程写入帧数两条里程表取 max。
@@ -44,7 +44,7 @@ pub(crate) struct RecFinishNotice {
 /// 后台线程碰不到 `Rc<RefCell<Runtime>>`，只能经全局槽位回传）。
 static REC_FINISH_NOTICES: Mutex<Vec<RecFinishNotice>> = Mutex::new(Vec::new());
 
-fn push_rec_finish_notice(n: RecFinishNotice) {
+pub(crate) fn push_rec_finish_notice(n: RecFinishNotice) {
     if let Ok(mut v) = REC_FINISH_NOTICES.lock() {
         v.push(n);
     }
@@ -88,18 +88,18 @@ fn audio_output_path() -> std::path::PathBuf {
         ))
 }
 
-/// 画录制倒计时横幅——**全功能唯一入口**（2026-11-16 用户拍板）：录屏 / GIF / 录音、
+/// 画录制倒计时横幅——**全功能唯一入口**（用户拍板）：录屏 / GIF / 录音、
 /// 以后任何需要倒计时提示的新功能，一律调这一个函数、同一句文案「即将开始 N」。
 /// 历史教训：文案里带功能名（「即将录制 GIF」/「即将录音」）让每加一个功能就多一种
 /// 文案，用户报过“完全不同的录制提示”。统一后天然不可能再分叉；要区分“在录什么”
 /// 是状态灯（托盘红点）与产物后缀的事，不是提示横幅的事。
 ///
 /// ★ 开关：`general.show_countdown`（出厂开）——不勾时照常 3 秒等待与可取消，只是
-///   不在桌面画横幅（调用方在 `frame.rs` 拦，本函数不读配置）。
+/// 不在桌面画横幅（调用方在 `frame.rs` 拦，本函数不读配置）。
 ///
-/// ★ 2026-09-22 晚：改走 [`DrawList::draw_centered_banner`] —— 与屏幕标注的提示浮字
-///   （`modules::drawing::notify`）、计时器**同一个底层函数**，底框/内边距/圆角/垂直居中
-///   全库一致（用户口径："这些提示在底层上应该是使用相同的函数，这样才方便管理"）。
+/// ★ 改走 [`DrawList::draw_centered_banner`] —— 与屏幕标注的提示浮字
+/// （`modules::drawing::notify`）、计时器**同一个底层函数**，底框/内边距/圆角/垂直居中
+/// 全库一致（用户口径："这些提示在底层上应该是使用相同的函数，这样才方便管理"）。
 pub(crate) fn draw_countdown_banner(list: &mut DrawList, screen: ScreenRect, remain_ms: f32) {
     pub(crate) const FONT_PT: f32 = 40.0;
     let secs = rec_countdown_seconds(remain_ms);
@@ -148,7 +148,7 @@ impl Runtime {
         self.last_mp4.clone()
     }
 
-    /// 录音一键开关（#3；2026-11-16 用户口径：提示与录屏统一——同一只倒计时钟、
+    /// 录音一键开关（#3；用户口径：提示与录屏统一——同一只倒计时钟、
     /// 同一张居中横幅「即将开始 N」（全功能唯一横幅），归零才开录；再按 = 取消倒计时 /
     /// 停止录音）。音源/降噪沿用 `record.record_mic / record_speaker / mic_denoise`。
     pub(crate) fn toggle_audio_recording(&mut self) {
@@ -174,9 +174,9 @@ impl Runtime {
                 log::info!("录音倒计时已取消");
                 return;
             }
-            // ★ 视频倒计时中按录音键 = **换过去**（与录屏"换格式"同语义，2026-11-16 外审
-            //   揪出：旧实现一律取消并 return，注释却写"换过去"，两相矛盾）：取消视频
-            //   倒计时后落到下方上膛录音，用户一次按键完成换道。
+            // ★ 视频倒计时中按录音键 = **换过去**（与录屏"换格式"同语义
+            // 揪出：旧实现一律取消并 return，注释却写"换过去"，两相矛盾）：取消视频
+            // 倒计时后落到下方上膛录音，用户一次按键完成换道。
             self.rec_pending = None;
             self.pending_crop = None;
         }
@@ -192,7 +192,7 @@ impl Runtime {
         log::info!("录音倒计时开始（{} ms）", REC_COUNTDOWN_MS as u32);
     }
 
-    /// 倒计时上膛唯一入口（2026-11-16 晚）：记锚点与总时长，remain 由帧循环按真实
+    /// 倒计时上膛唯一入口：记锚点与总时长，remain 由帧循环按真实
     /// 流逝时间重算 —— 见 `rec_countdown_anchor` 字段注释（park 唤醒帧不再吞倒计时）。
     pub(crate) fn arm_countdown(&mut self, total_ms: f32) {
         self.rec_countdown_ms = Some(total_ms);
@@ -211,8 +211,8 @@ impl Runtime {
                 self.audio_rec = Some(rec);
                 self.audio_rec_path = Some(path);
                 crate::app::tray::set_tray_recording(true);
-                // ★ 与录屏开录同口径（2026-11-16 晚清理）：不加浮字——托盘红点就是
-                //   "正在录"的常驻状态灯，屏幕上不再多冒一句与录屏不一样的提示。
+                // ★ 与录屏开录同口径（清理）：不加浮字——托盘红点就是
+                // "正在录"的常驻状态灯，屏幕上不再多冒一句与录屏不一样的提示。
                 log::info!("开始录音");
             }
             Err(e) => {
@@ -240,19 +240,18 @@ impl Runtime {
     /// 录制快捷键的**一键开关**：一次按下对应「开始 / 取消倒计时 / 停止 / 换格式」四态之一。
     ///
     /// ★ `kind` 只在"从空闲进入倒计时"时被记住（写进 `rec_pending` —— 它是"归零后录 MP4
-    ///   还是 GIF"的唯一来源）。
+    /// 还是 GIF"的唯一来源）。
     ///
-    /// ★★ 录制中按下**另一把键 = 换格式**（用户 2026-10-03 口径）：停掉当前这段，收尾
-    ///   完成后自动开新格式。用户只按一次键，不用"按了没反应、再按一次"。
-    ///   换不了的是"中途改封装器"——一条流已经按 H.264 或 GIF 写下去了，那做不到。
-    ///   桌面复制同时只容一份，所以"两路并行录制"也做不到，只能串行切换。
+    /// ★★ 录制中按下**另一把键 = 换格式**：停当前段，收尾后自动开新格式。
+    /// 桌面复制每输出只容一份，不能并行录制；一段流已按 H.264 或 GIF 写下去，
+    /// 也无法中途改封装器。
     pub(crate) fn toggle_recording(
         &mut self,
         kind: RecKind,
         crop: Option<crate::core::geometry::ScreenRect>,
     ) {
         // ★★ 上一段楔住了：录制线程还占着桌面复制（进程级单例），此时开新的一段
-        //   必失败。与其让用户得到一次"建立桌面复制失败"的天书，不如当场说清楚。
+        // 必失败。与其让用户得到一次"建立桌面复制失败"的天书，不如当场说清楚。
         if self.rec_wedged {
             self.rec_pending = None;
             self.pending_crop = None;
@@ -276,7 +275,7 @@ impl Runtime {
             }
         } else if self.rec_finishing {
             // ★ 上一次录制还在收尾（线程可能楔住了，见字段注释）：这会儿直接开新的一段
-            //   只会撞上"桌面复制建不起来"。**不拒绝**——登记成待办，收尾完成后接着开。
+            // 只会撞上"桌面复制建不起来"。**不拒绝**——登记成待办，收尾完成后接着开。
             if self.rec_after_finish.is_none() {
                 self.rec_after_finish = Some(kind);
                 self.rec_after_finish_crop = crop;
@@ -303,10 +302,10 @@ impl Runtime {
     /// 这条输入事件是否是截图（三键）/ 录制 / GIF / 裁剪快捷键（覆盖层据此决定是否在 park 态被唤醒）。
     ///
     /// ★★ 截图那两把键要按 **"键或它的 Ctrl 变体"** 判（见 [`hk_matches_or_ctrl`]）。
-    ///   漏掉 Ctrl 变体的症状与下面几条历史 bug 一模一样，而且更隐蔽：覆盖层 park 期间
-    ///   （用户什么都没开、屏幕上空转）Ctrl+Alt+S 只会进输入队列，**没有人推进帧** ——
-    ///   `frame()` 不跑就没人去做快捷键匹配，表现为"按住 Ctrl 截图毫无反应，松开 Ctrl 再按就好"
-    ///   （普通 Alt+S 命中前一条、照常能唤醒，于是看起来像"Ctrl 那一支坏了"）。
+    /// 漏掉 Ctrl 变体的症状与下面几条历史 bug 一模一样，而且更隐蔽：覆盖层 park 期间
+    /// （用户什么都没开、屏幕上空转）Ctrl+Alt+S 只会进输入队列，**没有人推进帧** ——
+    /// `frame()` 不跑就没人去做快捷键匹配，表现为"按住 Ctrl 截图毫无反应，松开 Ctrl 再按就好"
+    /// （普通 Alt+S 命中前一条、照常能唤醒，于是看起来像"Ctrl 那一支坏了"）。
     pub fn action_hotkey_wakes(&self, ev: &InputEvent) -> bool {
         let InputEvent::KeyDown { key, mods, .. } = *ev else {
             return false;
@@ -316,76 +315,76 @@ impl Runtime {
             || hk_matches_or_ctrl(&s.hotkey_pin, key, mods)
             || (!s.hotkey_pin_clipboard.is_empty()
                 && hk_matches(&s.hotkey_pin_clipboard, key, mods))
-            // ★ 长截图快捷键同理（2026-10-01）：一键开关，park 态下它是唯一入口，
-            //   漏在这里 = "空闲时按长截图键毫无反应"。
+            // ★ 长截图快捷键同理：一键开关，park 态下它是唯一入口，
+            // 漏在这里 = "空闲时按长截图键毫无反应"。
             || (!self.config.screenshot.hotkey_scroll.is_empty()
                 && hk_matches(&self.config.screenshot.hotkey_scroll, key, mods))
-            // ★ 宽截图快捷键同理（2026-10-01）：与长截图同一套会话，park 态唯一入口。
+            // ★ 宽截图快捷键同理：与长截图同一套会话，park 态唯一入口。
             || (!self.config.screenshot.hotkey_scroll_wide.is_empty()
                 && hk_matches(&self.config.screenshot.hotkey_scroll_wide, key, mods))
             // ★ 长截图进行中的 Esc = 取消：会话虽让覆盖层不 park（input_needs_frame 含
-            //   会话），但"按键是否踢帧"的判定在通道回调里走的就是本函数——不登记的键
-            //   在 park 判定与踢帧之间有一个 250ms 的空档会丢。登记后任何时刻的 Esc 都
-            //   能到达 `handle_action_key` 的取消分支。
+            // 会话），但"按键是否踢帧"的判定在通道回调里走的就是本函数——不登记的键
+            // 在 park 判定与踢帧之间有一个 250ms 的空档会丢。登记后任何时刻的 Esc 都
+            // 能到达 `handle_action_key` 的取消分支。
             || (self.scroll.is_some()
                 && key == KeyCode::Esc
                 && !(mods.ctrl || mods.alt || mods.shift || mods.win))
             // ★ 录制两把键都是一键开关（开始与停止是同一个键，见 `toggle_recording`）。
             //
-            //   ★★ 从这里往下**一律写完整路径**（不取 `let r = &self.config.record` 别名）：
-            //   `every_action_hotkey_is_registered_as_a_waker` 这道结构门禁是拿
-            //   `self.config.<路径>` 这条**文本**去 `input.rs` 里对账的，别名会让两边
-            //   的字符串对不上、门禁退化成假红。
+            // ★★ 从这里往下**一律写完整路径**（不取 `let r = &self.config.record` 别名）：
+            // `every_action_hotkey_is_registered_as_a_waker` 这道结构门禁是拿
+            // `self.config.<路径>` 这条**文本**去 `input.rs` 里对账的，别名会让两边
+            // 的字符串对不上、门禁退化成假红。
             || (!self.config.record.hotkey.is_empty()
                 && hk_matches(&self.config.record.hotkey, key, mods))
             // ★ 选区录屏快捷键同理：park 期间（没在录、屏幕上什么都没发生）它是唯一的入口，
-            //   漏在这里 = "空闲时按选区录屏毫无反应"。
+            // 漏在这里 = "空闲时按选区录屏毫无反应"。
             || (!self.config.record.region_hotkey.is_empty()
                 && hk_matches(&self.config.record.region_hotkey, key, mods))
             // ★ MP4 时间裁剪快捷键同理：park 期间它是唯一入口，漏了 = "空闲时按了没反应"。
             || (!self.config.record.trim_hotkey.is_empty()
                 && hk_matches(&self.config.record.trim_hotkey, key, mods))
             // ★ 纯录音快捷键同理：park 期间它是唯一入口，漏了 = "空闲时按录音键毫无反应"。
-            //   ★★ 不受 `record.enabled` 管辖（2026-11-16 晚用户实测拍板）：仅录音是独立
-            //   功能——自己的 WASAPI 通道，不占桌面复制单例；用户关掉「视频录制」卡只
-            //   该关录屏，不该把录音一起哑掉（生产实测：record.enabled=false + F4 配好，
-            //   按键全无反应，连倒计时横幅都没有）。要停用就清空热键。
+            // ★★ 不受 `record.enabled` 管辖（用户实测拍板）：仅录音是独立
+            // 功能——自己的 WASAPI 通道，不占桌面复制单例；用户关掉「视频录制」卡只
+            // 该关录屏，不该把录音一起哑掉（生产实测：record.enabled=false + F4 配好，
+            // 按键全无反应，连倒计时横幅都没有）。要停用就清空热键。
             || (!self.config.record.audio.hotkey.is_empty()
                 && hk_matches(&self.config.record.audio.hotkey, key, mods))
             // ★ GIF 快捷键也走同一条倒计时通道，不在这里列上的话覆盖层 park 期间它按不动。
             || (!self.config.gif.hotkey.is_empty()
                 && hk_matches(&self.config.gif.hotkey, key, mods))
             // ★ 裁剪快捷键同理：park 期间（没在录、屏幕上什么都没发生）它是唯一的入口，
-            //   漏在这里 = "空闲时按裁剪键毫无反应"。
+            // 漏在这里 = "空闲时按裁剪键毫无反应"。
             || (!self.config.gif.trim_hotkey.is_empty()
                 && hk_matches(&self.config.gif.trim_hotkey, key, mods))
-            // ★ 剪贴板呼出快捷键同理（2026-09-24 用户报"快捷键无法呼出"）：常驻工具，
-            //   `modules::clipboard` 的 tick 只在 frame() 里跑，park 期间不列上这里
-            //   就是唯一的入口丢失——应用醒着时能呼出、空闲后按了没反应（时好时坏）。
+            // ★ 剪贴板呼出快捷键同理（用户报"快捷键无法呼出"）：常驻工具，
+            // `modules::clipboard` 的 tick 只在 frame() 里跑，park 期间不列上这里
+            // 就是唯一的入口丢失——应用醒着时能呼出、空闲后按了没反应（时好时坏）。
             || (!self.config.clipboard.hotkey.is_empty()
                 && hk_matches(&self.config.clipboard.hotkey, key, mods))
-            // ★ 便签呼出快捷键同理（2026-09-24 补）：`modules::sticky_note` 的 tick 同样
-            //   只在 frame() 里跑，park 期间漏在这里就是"刚开机能叫出来、放一会儿按
-            //   不动"。便签与剪贴板同属**常驻工具**，没有自己的功能开关可以撑住出帧。
+            // ★ 便签呼出快捷键同理（补）：`modules::sticky_note` 的 tick 同样
+            // 只在 frame() 里跑，park 期间漏在这里就是"刚开机能叫出来、放一会儿按
+            // 不动"。便签与剪贴板同属**常驻工具**，没有自己的功能开关可以撑住出帧。
             || (!self.config.sticky_note.hotkey.is_empty()
                 && hk_matches(&self.config.sticky_note.hotkey, key, mods))
-            // ★ 计时器快捷键同理（2026-09-24 补）：它的起停走 `handle_action_key`
-            //   （`runtime/input.rs`），而那里只在 frame() 里被调。`input_needs_frame`
-            //   只认"计时器**已经**在跑"（`timer_running`）——空闲时按下开始键这一下
-            //   恰好落在空档里，表现为"第一次按没反应，多按几次/动一下鼠标才好"。
+            // ★ 计时器快捷键同理（补）：它的起停走 `handle_action_key`
+            // （`runtime/input.rs`），而那里只在 frame() 里被调。`input_needs_frame`
+            // 只认"计时器**已经**在跑"（`timer_running`）——空闲时按下开始键这一下
+            // 恰好落在空档里，表现为"第一次按没反应，多按几次/动一下鼠标才好"。
             || (!self.config.global.timer.hotkey.is_empty()
                 && hk_matches(&self.config.global.timer.hotkey, key, mods))
             // ★ 全屏放大快捷键同理：关着的时候按下才是"打开"这一下（`input_needs_frame`
-            //   只认 `enabled` 为真，即已经开着），漏了它就是"闲置一会儿按了没反应"。
+            // 只认 `enabled` 为真，即已经开着），漏了它就是"闲置一会儿按了没反应"。
             || (!self.config.magnifier_fullscreen.hotkey.is_empty()
                 && hk_matches(&self.config.magnifier_fullscreen.hotkey, key, mods))
-            // ★ 画中画放大快捷键同理（2026-09-26 新增）：关着按下才是"打开"，空闲时
-            //   它是唯一入口（面板开关得先醒着才点得到）。
+            // ★ 画中画放大快捷键同理（新增）：关着按下才是"打开"，空闲时
+            // 它是唯一入口（面板开关得先醒着才点得到）。
             || (!self.config.magnifier_pip.hotkey.is_empty()
                 && hk_matches(&self.config.magnifier_pip.hotkey, key, mods))
-            // ★ 脚本热键（2026-09-29）：`scripts/` 下脚本卡里的 `hotkey` 参数派生出来的
-            //   动态名单（`Runtime::script_hotkeys`）。同样是"空闲时唯一入口"的常驻键，
-            //   不列上这里 = 应用睡下去之后 AI 对话快捷键按了没反应。
+            // ★ 脚本热键：`scripts/` 下脚本卡里的 `hotkey` 参数派生出来的
+            // 动态名单（`Runtime::script_hotkeys`）。同样是"空闲时唯一入口"的常驻键，
+            // 不列上这里 = 应用睡下去之后 AI 对话快捷键按了没反应。
             || self
                 .script_hotkeys()
                 .iter()
@@ -399,17 +398,51 @@ impl Runtime {
 
     /// 停止并收尾所有进行中的录制（退出前兜底）。
     ///
-    /// ★ 2026-10-02 起经 [`Recorder::finish_detached`] + 通道**有限等待**（正常收尾
-    ///   亚秒级；上限给足 35s）：等不到就放弃——宁可产物缺索引，也不让退出挂死。
-    /// ★★ 2026-11-16 外审接线：本函数从 2.1.5 起一直是无调用点的死代码（退出路径
-    ///   不走它），现接进 `run_overlay` 消息循环返回后的真实退出边界。音频臂
-    ///   `finish_detached(20s, |_| {})` 不等待（视频臂等 35s）：录音收尾亚秒级且
-    ///   `AudioRecorder::drop` 会 join 兑底，退出不挂、文件能收完。
+    /// ★ 起经 [`Recorder::finish_detached`] + 通道**有限等待**（正常收尾
+    /// 亚秒级；上限给足 35s）：等不到就放弃——宁可产物缺索引，也不让退出挂死。
+    /// 正常退出与更新安装共用。音频臂同样通过完成通道有限等待（20s），
+    /// 不能只 spawn 收尾线程就 `process::exit`——那样进程退出不跑 Drop，
+    /// AAC 的 moov/tail 可能还没写完。
     pub fn stop_recording_if_any(&mut self) {
         // 纯录音退出前同样要收尾（AAC 编码器 flush 才有完整 moov）。
         if let Some(rec) = self.audio_rec.take() {
             crate::app::tray::set_tray_recording(false);
-            rec.finish_detached(std::time::Duration::from_secs(20), |_| {});
+            let (tx, rx) = std::sync::mpsc::channel();
+            rec.finish_detached(std::time::Duration::from_secs(20), move |r| {
+                let _ = tx.send(r);
+            });
+            match rx.recv_timeout(std::time::Duration::from_secs(25)) {
+                Ok(Err(e)) => log::warn!("退出前录音收尾失败：{e}"),
+                Ok(Ok(())) => {}
+                Err(_) => log::warn!("退出时录音收尾超时，不再等待（产物可能不完整）"),
+            }
+        }
+        // 长截图同样可能正在后台 join；退出前有限等待，避免进程直接退出丢掉
+        // 已拼接好的画布（与录制收尾同一纪律）。超时则不继续挂住退出。
+        let pending = std::mem::take(&mut self.scroll_finishing);
+        for p in pending {
+            if !p.cancelled {
+                match p.rx.recv_timeout(std::time::Duration::from_secs(20)) {
+                    Ok((outcome, rect)) => self.deliver_scroll(outcome, rect),
+                    Err(_) => log::warn!("退出时长截图收尾超时，不再等待"),
+                }
+            }
+        }
+        // 仍在采集的会话：请求停止并给一个短暂的后台收尾窗口。
+        if let Some(s) = self.scroll.take() {
+            s.cap.request_stop();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .name("curseen-scroll-exit".into())
+                .spawn(move || {
+                    let outcome = s.cap.finish();
+                    let _ = tx.send((outcome, s.rect));
+                })
+                .ok();
+            match rx.recv_timeout(std::time::Duration::from_secs(20)) {
+                Ok((outcome, rect)) => self.deliver_scroll(outcome, rect),
+                Err(_) => log::warn!("退出时长截图采集收尾超时，不再等待"),
+            }
         }
         // 待录音的倒计时随退出取消。
         self.audio_pending = false;
@@ -436,20 +469,20 @@ impl Runtime {
     /// 倒计时归零后真正开始录制（见 [`Self::handle_action_key`]）。
     ///
     /// ★ MP4 与 GIF **共用同一条采集管线**（`recorder::Session` 抓帧 + 缩放），差别只有
-    ///   两处：封装器（MF SinkWriter ↔ `core::gif_enc`）与"有没有音轨"。所以这里只有
-    ///   一份 `RecOptions`，靠 `kind` 分流——别再写第二套抓屏代码。
+    /// 两处：封装器（MF SinkWriter ↔ `core::gif_enc`）与"有没有音轨"。所以这里只有
+    /// 一份 `RecOptions`，靠 `kind` 分流——别再写第二套抓屏代码。
     ///
-    /// 固定录主显示器（用户口径 2026-09-17：多屏录制区域暂不需要）。
+    /// 固定录主显示器（用户口径：多屏录制区域暂不需要）。
     pub(crate) fn start_recording_now(&mut self) {
         let kind = self.rec_pending.take().unwrap_or(RecKind::Mp4);
         let rec = self.config.record.clone();
         let gif = self.config.gif.clone();
-        // ★ 两条产物目录**分开**（用户口径 2026-09-20）：MP4 落 `temp/record`，GIF 落
-        //   `temp/gif`。目录按需创建，所以在各自的臂里各取一次——别在这个位置把两个都建
-        //   出来（录一段 MP4 就顺手多一个空的 `gif/` 目录，用户会以为坏了）。
+        // ★ 两条产物目录**分开**（用户口径）：MP4 落 `temp/record`，GIF 落
+        // `temp/gif`。目录按需创建，所以在各自的臂里各取一次——别在这个位置把两个都建
+        // 出来（录一段 MP4 就顺手多一个空的 `gif/` 目录，用户会以为坏了）。
         //
-        //   GIF 单开一个目录还多一层用处：裁剪窗「打开…」的默认目录就指向它
-        //   （见 `layer::gif_trim::pick_file`）——"最近录的那些都在这儿"。
+        // GIF 单开一个目录还多一层用处：裁剪窗「打开…」的默认目录就指向它
+        // （见 `layer::gif_trim::pick_file`）——"最近录的那些都在这儿"。
 
         let (path, fps, max_long_edge, hardware) = match kind {
             RecKind::Mp4 => {
@@ -469,12 +502,12 @@ impl Runtime {
             }
             RecKind::Gif => {
                 // ★ 不再读「输出尺寸」档位：选框就是尺寸控制器，输出一律按选框 1:1，
-                //   只有超过安全上限才缩（防"框了整屏 → 体积爆掉"，见 `GIF_MAX_LONG_EDGE`）。
+                // 只有超过安全上限才缩（防"框了整屏 → 体积爆掉"，见 `GIF_MAX_LONG_EDGE`）。
                 (
                     crate::core::paths::module_temp_dir(crate::core::paths::MODULE_GIF)
                         .join(format!("CurSeen_{}.gif", timestamp())),
                     // ★ GIF 帧延时单位是 10ms（见 `core::gif_enc`），fps 直接映射成延时，
-                    //   所以只接受档位表里的值；配置里被手改成怪数就夹到合法区间。
+                    // 所以只接受档位表里的值；配置里被手改成怪数就夹到合法区间。
                     gif.fps.clamp(1, 50),
                     crate::core::config::GIF_MAX_LONG_EDGE,
                     Hardware::Off,
@@ -482,16 +515,42 @@ impl Runtime {
             }
         };
 
+        // GIF 边框（用户口径）：**GIF 独立配置**（`gif.border_*`，GIF 卡里
+        // 自己的「边框线」行）——模块自治："我们只是复用那些 UI 和函数，而不是让截图
+        // 控制 gif"。档位表与出厂色和截图共用，值各存各的。起录那一刻读入——录制中改
+        // 配置不影响进行中的一段（与帧率同语义）。颜色毒串兜底出厂色（第一层黑、第二
+        // 层白）。★ 只 GIF 带边框（用户拍板：MP4 不做）；MP4 臂恒 0 层。
+        let (gif_border_ring, gif_border_inner, gif_border_outer) = match kind {
+            RecKind::Gif => {
+                let ring = match gif.border_mode.as_str() {
+                    "single" => 1,
+                    "double" => 2,
+                    _ => 0,
+                };
+                let rgb = |hex: &str, fb: [u8; 3]| -> [u8; 3] {
+                    crate::core::color::Rgba::parse_hex(hex)
+                        .map(|c| [c.r, c.g, c.b])
+                        .unwrap_or(fb)
+                };
+                (
+                    ring,
+                    rgb(&gif.border_color, [0, 0, 0]),
+                    rgb(&gif.border_color_outer, [255, 255, 255]),
+                )
+            }
+            RecKind::Mp4 => (0, [0, 0, 0], [255, 255, 255]),
+        };
+
         let opts = RecOptions {
             kind,
             path,
             area: RecordArea::Primary,
             // ★ 只有 GIF 带选框：选区录屏则走 `pending_crop`（确认那一刻填进来的矩形，
-            //   开录即消费并清空，见下方 `pending_crop = None`）。普通 MP4 录整块显示器
-            //   （多屏录制区域暂不需要），`pending_crop` 为 `None`。
+            // 开录即消费并清空，见下方 `pending_crop = None`）。普通 MP4 录整块显示器
+            // （多屏录制区域暂不需要），`pending_crop` 为 `None`。
             //
-            //   ★ GIF 用**拷贝**而不是 `take()`：录完用户可能想"就这块再来一遍"，
-            //     选框留着，控件条上的「开始 / 停止」还能再按第二次。
+            // ★ GIF 用**拷贝**而不是 `take()`：录完用户可能想"就这块再来一遍"，
+            // 选框留着，控件条上的「开始 / 停止」还能再按第二次。
             crop: match kind {
                 RecKind::Gif => self.gif_sel,
                 RecKind::Mp4 => self.pending_crop,
@@ -514,16 +573,19 @@ impl Runtime {
             mic_device: rec.mic_source().unwrap_or_default().to_string(),
             speaker_device: rec.speaker_source().unwrap_or_default().to_string(),
             gif_loop: gif.loop_forever,
+            gif_border_ring,
+            gif_border_inner,
+            gif_border_outer,
         };
         // ★ MP4 选区矩形的消费点：开录即清空，避免这块矩形残留到"下次普通整屏录"
-        //   （普通录屏入口 `toggle_recording(RecKind::Mp4, None)` 也会把它清掉，这里
-        //   双保险，且是"真的用过了"的那一刻清）。GIF 选框 `gif_sel` 则**保留** ——
-        //   控件条上的「开始 / 停止」还能再按第二次（见 `arm_gif`）。
+        // （普通录屏入口 `toggle_recording(RecKind::Mp4, None)` 也会把它清掉，这里
+        // 双保险，且是"真的用过了"的那一刻清）。GIF 选框 `gif_sel` 则**保留** ——
+        // 控件条上的「开始 / 停止」还能再按第二次（见 `arm_gif`）。
         self.pending_crop = None;
         match Recorder::start(opts) {
             Ok(r) => {
                 self.recorder = Some(r);
-                // 托盘圆点变红（2026-09-27 用户口径）：录制是唯一"看不见但一直在干活"的
+                // 托盘圆点变红（用户口径）：录制是唯一"看不见但一直在干活"的
                 // 状态，托盘是它唯一常驻可见的状态灯。倒计时不算——那 3 秒还能取消。
                 crate::app::tray::set_tray_recording(true);
                 log::info!(
@@ -537,15 +599,15 @@ impl Runtime {
             Err(e) => {
                 log::warn!("无法开始录制: {e}");
                 // ★ 起录失败也要把托盘红点按回去：失败前"在录"这件事从未成立，
-                //   而托盘是录制状态唯一常驻可见的灯 —— 留着红点就是谎报。
-                //   ★ 但只表达"视频这一路不在录"：录音是独立状态机可能还在跑
-                //   （2026-11-16 外审二轮补：与停止路径同口径，红点归"任一在录"管）。
+                // 而托盘是录制状态唯一常驻可见的灯 —— 留着红点就是谎报。
+                // ★ 但只表达"视频这一路不在录"：录音是独立状态机可能还在跑
+                // （二轮补：与停止路径同口径，红点归"任一在录"管）。
                 if self.audio_rec.is_none() {
                     crate::app::tray::set_tray_recording(false);
                 }
-                // ★★ 桌面复制建不起来 ≠ 要重启（2026-10-03 改）。它是"上一段的复制对象
-                //   还没释放"，等上一段收尾完就好（旧文案让用户重启程序，重启并没有用，
-                //   而真正要做的是"等一下"）。措辞按成因分：仍在收尾 → 等；其它 → 重启。
+                // ★★ 桌面复制建不起来 ≠ 要重启（改）。它是"上一段的复制对象
+                // 还没释放"，等上一段收尾完就好（旧文案让用户重启程序，重启并没有用，
+                // 而真正要做的是"等一下"）。措辞按成因分：仍在收尾 → 等；其它 → 重启。
                 let msg = e.to_string();
                 let text = if self.rec_finishing {
                     "上一次录制尚未结束，请稍候重试"
@@ -562,11 +624,11 @@ impl Runtime {
     /// 停止录制并收尾；成功且开了「录完提示」时登记桌面右下角提示窗
     /// （overlay 经 [`Self::take_rec_toast`] 消费，用户手动关闭）。
     ///
-    /// ★★ 2026-10-02 起收尾**不占 UI 线程**：`finish` 要 join 录制线程（写 moov 索引、
-    ///    等编码器吐完），长录制或编码器卡住时可能几十秒甚至永不返回——旧实现同步等，
-    ///    表现就是"按停止没反应、面板打不开、任务管理器杀进程"，杀掉又让 mp4 缺
-    ///    `moov` 打不开。现在只发停止位 + 立即给"正在保存"反馈，收尾在后台跑，结论
-    ///    经 [`REC_FINISH_NOTICES`] 回到 [`Self::consume_finished_recordings`]。
+    /// ★★ 起收尾**不占 UI 线程**：`finish` 要 join 录制线程（写 moov 索引、
+    /// 等编码器吐完），长录制或编码器卡住时可能几十秒甚至永不返回——旧实现同步等，
+    /// 表现就是"按停止没反应、面板打不开、任务管理器杀进程"，杀掉又让 mp4 缺
+    /// `moov` 打不开。现在只发停止位 + 立即给"正在保存"反馈，收尾在后台跑，结论
+    /// 经 [`REC_FINISH_NOTICES`] 回到 [`Self::consume_finished_recordings`]。
     pub(crate) fn stop_recording_now(&mut self) {
         let Some(rec) = self.recorder.take() else {
             return;
@@ -574,15 +636,15 @@ impl Runtime {
         // 选区录制的那块裁剪矩形随录制终结一并作废。
         self.pending_crop = None;
         // 录制已停，托盘红点立刻切回常态——但不代表"没有任何录制"：录音是独立状态机
-        // 可能还在跑，红点归"任一在录"管（2026-11-16 外审补）。
+        // 可能还在跑，红点归"任一在录"管（补）。
         if self.audio_rec.is_none() {
             crate::app::tray::set_tray_recording(false);
         }
         // 收尾结论（路径/格式/硬件结论）先摘出来，随后台线程入槽。
         // ★ 置"收尾中"：录制线程这会儿可能还卡在某次 OS 调用里（见过卡在
-        //   `AcquireNextFrame`），`recorder` 已经没了但线程没死。没有这个标记的话，
-        //   用户再按一次快捷键会被判成"没在录"而**又起一段**，新那段多半连桌面复制
-        //   都建不起来（上一段的对象还占着），界面则一直挂着"在录"。见字段注释。
+        // `AcquireNextFrame`），`recorder` 已经没了但线程没死。没有这个标记的话，
+        // 用户再按一次快捷键会被判成"没在录"而**又起一段**，新那段多半连桌面复制
+        // 都建不起来（上一段的对象还占着），界面则一直挂着"在录"。见字段注释。
         self.rec_finishing = true;
         let path = rec.path().to_path_buf();
         let kind = rec.kind();
@@ -633,12 +695,12 @@ impl Runtime {
             return audio_done;
         }
         // ★ 收尾结论回来了 —— 无论干净/中断/失败，"上一次录制"这件事到此结束，
-        //   快捷键重新可用（`finish_detached` 保证回调一定被触发，含超时弃子那条路）。
+        // 快捷键重新可用（`finish_detached` 保证回调一定被触发，含超时弃子那条路）。
         self.rec_finishing = false;
         // ★★★ 收尾结论回来 = 桌面复制已释放，此刻起新的一段才不会再撞 `0x80070057`。
-        //   所以"换格式"的待办在这里兑现，用户按一次键就完成切换（见
-        //   `Runtime::switch_recording_to`）。放在 for 循环**之后**：先把上一段的结论
-        //   播报完（浮字会被新浮字盖掉，但日志与提示窗都该拿到），再起新的。
+        // 所以"换格式"的待办在这里兑现，用户按一次键就完成切换（见
+        // `Runtime::switch_recording_to`）。放在 for 循环**之后**：先把上一段的结论
+        // 播报完（浮字会被新浮字盖掉，但日志与提示窗都该拿到），再起新的。
         let queued = self.rec_after_finish.take();
         let queued_crop = self.rec_after_finish_crop.take();
         for n in notices {
@@ -648,8 +710,7 @@ impl Runtime {
                 hardware,
                 outcome,
             } = n;
-            // ★ 分段之后产物可能是**目录**（多段）也可能是单文件：`path` 只是名义路径，
-            //   多段时它并不存在。UI / 日志一律用真实位置，否则会把用户指向空文件。
+            // 单文件直写：产物路径就是录制时传入的路径。
             let actual = crate::platform::recorder::product_path(&path);
             match outcome {
                 // ★★ 分三种结局，别把"中断"混进"完成"（见 `FinishOutcome` 的说明）。
@@ -678,8 +739,8 @@ impl Runtime {
                     );
                     if o.wedged {
                         // ★★ 楔住的线程还占着桌面复制（进程级单例）——**在它退出前新的一段
-                        //   根本建不起来**。如实标记，快捷键会据此拒绝并说明原因，
-                        //   而不是让用户按下之后得到一次"建立桌面复制失败"的天书。
+                        // 根本建不起来**。如实标记，快捷键会据此拒绝并说明原因，
+                        // 而不是让用户按下之后得到一次"建立桌面复制失败"的天书。
                         self.rec_wedged = true;
                         self.action_notify.show("录制卡住，需重启软件才能继续录");
                     } else {
@@ -706,7 +767,7 @@ impl Runtime {
         // 若又开了新录制会自动跳过。
         crate::platform::working_set::request_trim_soon();
         // ★ 换格式的待办在这时候才兑现（此时桌面复制已释放）。GIF 不走倒计时直接进
-        //   选区——它必须先框一块才录（见 `begin_gif_selection`），和"换格式"是两件事。
+        // 选区——它必须先框一块才录（见 `begin_gif_selection`），和"换格式"是两件事。
         if let Some(kind) = queued {
             log::info!("收尾完成，接着开 {kind:?}");
             self.begin_recording_after_switch(kind, queued_crop);
@@ -717,7 +778,7 @@ impl Runtime {
     /// 换格式收尾完成后：把待办兑现成"新一段的开录流程"。
     ///
     /// MP4 走倒计时（给用户三秒后悔）；GIF **不能**进倒计时——GIF 得先框一块屏幕，
-    ///   所以直接进区域选择。
+    /// 所以直接进区域选择。
     fn begin_recording_after_switch(
         &mut self,
         kind: RecKind,
@@ -742,7 +803,7 @@ mod tests {
     use super::*;
 
     /// ★ 录音产物路径契约（#3）：进 `record/audio/` 子目录（与 mp4 分开，裁剪窗
-    ///   "打开"默认目录互不污染），文件名 `CurSeen_<时间戳>.m4a`（封装只有 m4a 一档）。
+    /// "打开"默认目录互不污染），文件名 `CurSeen_<时间戳>.m4a`（封装只有 m4a 一档）。
     #[test]
     fn audio_output_path_goes_to_record_audio_with_m4a_name() {
         let p = audio_output_path();
@@ -771,7 +832,7 @@ mod tests {
         assert!(err.contains("至少开一路"), "报错要指路：{err}");
     }
 
-    /// ★★ 仅录音快捷键不受 `record.enabled` 管辖（2026-11-16 晚用户实测拍板）：
+    /// ★★ 仅录音快捷键不受 `record.enabled` 管辖（用户实测拍板）：
     /// 生产现场 `record.enabled=false` + F4 配好，按键全无反应、连倒计时横幅都没有——
     /// 仅录音是独立功能（自有 WASAPI 通道，不占桌面复制单例），关「视频录制」卡只
     /// 关录屏。这条钉 **park 唤醒**：热键非空就必须能唤醒覆盖层。
@@ -828,7 +889,7 @@ mod tests {
         assert!(rt.audio_rec_opts.is_some(), "录音参数随倒计时暂存");
     }
 
-    /// ★★ 换过去语义（2026-11-16 外审揪出后修复）：视频倒计时中按录音键 = 取消视频
+    /// ★★ 换过去语义（揪出后修复）：视频倒计时中按录音键 = 取消视频
     /// 倒计时并上膛录音，一次按键完成换道；仅录音倒计时中再按才是取消。旧实现
     /// 对任何在跑的倒计时一律取消并 return，与自己的注释矛盾。
     #[test]
@@ -864,7 +925,7 @@ mod tests {
         );
     }
 
-    /// ★★ 倒计时按**真实时间**走（锚点语义，2026-11-16 晚"没有屏幕提示"的真正根因）：
+    /// ★★ 倒计时按**真实时间**走（锚点语义，"没有屏幕提示"的真正根因）：
     /// park 长眠后帧停跑，旧逐帧扣 raw_ms 的写法会把 3000ms 倒计时在唤醒帧一口气
     /// 扣完 —— 横幅一帧都没画就开录。锚点语义：remain = 总时长 - 锚点以来真实流逝，
     /// 帧节奏/停帧天然免疫；真实时间没到 3s 就绝不开录。
@@ -896,7 +957,7 @@ mod tests {
         assert!(rt.audio_rec_opts.is_none(), "上膛参数被消费");
     }
 
-    /// ★ 后台收尾结论的槽位（2026-10-02）：push → take 取走即无、再取为空。
+    /// ★ 后台收尾结论的槽位：push → take 取走即无、再取为空。
     /// 收尾线程与 UI 帧循环就靠这条通路衔接（`stop_recording_now` 不再同步等收尾）。
     #[test]
     fn finished_recordings_slot_roundtrips_and_drains() {
@@ -924,7 +985,7 @@ mod tests {
         );
     }
 
-    /// ★★★ 「换格式」待办的兑现时机（用户 2026-10-03 口径：录着 MP4 时按 GIF 键要能录 GIF）。
+    /// ★★★ 「换格式」待办的兑现时机（用户口径：录着 MP4 时按 GIF 键要能录 GIF）。
     ///
     /// 桌面复制同一时刻只容一份，所以"两路并行"做不到，只能串行切换；而上一段的复制对象
     /// 要等**收尾线程跑完**才释放，早一步开新的一段就撞 `0x80070057`。
@@ -968,7 +1029,7 @@ mod tests {
         }
     }
 
-    /// ★★ 收尾结论不能只靠 `frame()` 消费（2026-11-10 用户报「录完很久才弹提示」）。
+    /// ★★ 收尾结论不能只靠 `frame()` 消费（用户报「录完很久才弹提示」）。
     ///
     /// 停止录制后的「正在保存…」只撑 2 秒，淡出后 `frame_demand()` 报 Idle、覆盖层不再
     /// 出帧；`rec_finishing` 只让 `input_needs_frame()` 为真（不 park），**不等于继续出帧**。
@@ -1002,7 +1063,7 @@ mod tests {
     /// ★ 录制倒计时走**共享横幅函数**（`DrawList::draw_centered_banner`）：断言它产出
     /// 「圆角底框 + 居中的 `TextCentered`」，而不是自己那套方角 `fill_rect` + 手算 padding。
     ///
-    /// ★★ 2026-11-16 用户拍板：全功能统一成唯一横幅 `draw_countdown_banner`（文案一律
+    /// ★★ 用户拍板：全功能统一成唯一横幅 `draw_countdown_banner`（文案一律
     /// 「即将开始 N」）——旧的按 kind 分文案（「即将录制 GIF」/「即将录音」）已删，
     /// 不可能出现第二种倒计时提示；这条同时就是唯一性钉子。
     #[test]
@@ -1064,13 +1125,13 @@ mod tests {
     #[test]
     fn resident_tool_hotkeys_wake_the_overlay() {
         let mut cfg = Config::default();
-        // ★ 2026-09-26 起两把放大镜快捷键**出厂留空**（用户自配）——空串判不了
-        //   "串 ↔ 事件"，这里显式配上有意义的值再测唤醒行为。
+        // ★ 起两把放大镜快捷键**出厂留空**（用户自配）——空串判不了
+        // "串 ↔ 事件"，这里显式配上有意义的值再测唤醒行为。
         cfg.magnifier_fullscreen.hotkey = "Alt+Z".into();
         cfg.magnifier_pip.hotkey = "Alt+P".into();
-        // ★ 2026-09-27 起**便签、剪贴板与计时器的快捷键也出厂留空**（用户自配；见 §55
-        //   「所有快捷键出厂留空」）。同一条理由：空串判不了"串 ↔ 事件"，这里显式配上
-        //   有意义的值（`Alt+N` / `Alt+V` / `Alt+T`）再测唤醒行为。
+        // ★ 起**便签、剪贴板与计时器的快捷键也出厂留空**（用户自配；见
+        // 「所有快捷键出厂留空」）。同一条理由：空串判不了"串 ↔ 事件"，这里显式配上
+        // 有意义的值（`Alt+N` / `Alt+V` / `Alt+T`）再测唤醒行为。
         cfg.sticky_note.hotkey = "Alt+N".into();
         cfg.clipboard.hotkey = "Alt+V".into();
         cfg.global.timer.hotkey = "Alt+T".into();
@@ -1122,7 +1183,7 @@ mod tests {
         }
     }
 
-    /// ★★ 回归（2026-09-30 用户报告）：**卡片开关关着的脚本，它的热键既不能派发、
+    /// ★★ 回归（用户报告）：**卡片开关关着的脚本，它的热键既不能派发、
     /// 也不能唤醒 park 中的覆盖层。**
     ///
     /// 症状原文："我没有开启这个功能（AI 写脚本），但我能够直接用快捷键调出窗口"。
@@ -1184,6 +1245,55 @@ mod tests {
         );
     }
 
+    /// ★ 脚本热键名单缓存：`config_version` 递增后必须重扫 params，
+    /// 未递增时复用上一份。契约：改 `config.lua_ext.params` 一定伴随面板 apply
+    /// （panel.rs 里 applied ⇒ config_version+1），所以“只改 config 不 bump”
+    /// 在生产路径不存在——这条断言把契约钉死，谁破坏它谁负责补 bump。
+    #[test]
+    fn script_hotkeys_cache_refreshes_when_config_version_bumps() {
+        let spec_hotkey = |spec: &str| {
+            let mut m = std::collections::HashMap::new();
+            m.insert(
+                "hotkey".to_string(),
+                serde_json::Value::String(spec.to_string()),
+            );
+            m
+        };
+        let mut cfg = Config::default();
+        cfg.lua_ext
+            .params
+            .insert("scripts/ai_chat".to_string(), spec_hotkey("Alt+J"));
+        let mut rt = Runtime::new(cfg);
+        // 开关关着：先填一次缓存（派发名单空，with_state 含 1 条未启用项）。
+        assert_eq!(
+            rt.script_hotkeys_with_state().len(),
+            1,
+            "配了热键的脚本在带状态清单里（开关关着）"
+        );
+        assert!(rt.script_hotkeys().is_empty());
+
+        // 勾开开关 + 递增 version（= 面板 apply 的动作对）：名单必须刷新。
+        rt.config
+            .lua_ext
+            .set_role_active("composite", "scripts/ai_chat", true);
+        rt.config_version = rt.config_version.wrapping_add(1);
+        assert_eq!(
+            rt.script_hotkeys_with_state().len(),
+            1,
+            "version 递增后必须重扫 params"
+        );
+
+        // 关掉开关但不递增 version：缓存生效，名单不动（契约见测试头注释）。
+        rt.config
+            .lua_ext
+            .set_role_active("composite", "scripts/ai_chat", false);
+        assert_eq!(
+            rt.script_hotkeys_with_state().len(),
+            1,
+            "version 未变 → 复用缓存（生产路径上改 config 必伴随 apply 递增）"
+        );
+    }
+
     /// 结构性门禁：`handle_action_key` 里消费的每一把快捷键，都必须在
     /// `action_hotkey_wakes` 里登记过。
     ///
@@ -1197,7 +1307,7 @@ mod tests {
     #[test]
     fn every_action_hotkey_is_registered_as_a_waker() {
         // ★ 切生产段的手法同 `platform::clipboard_history::tests::production_src`：
-        //   先找 `mod tests {` 再往回找它的 `#[cfg(test)]`，按第一次出现切会漏掉大半文件。
+        // 先找 `mod tests {` 再往回找它的 `#[cfg(test)]`，按第一次出现切会漏掉大半文件。
         let cut_at_tests = |src: &'static str| -> &'static str {
             let cut = src
                 .find("mod tests {")
@@ -1219,18 +1329,18 @@ mod tests {
         };
         // `handle_action_key` 里所有 `self.config.<路径以 hotkey 结尾>` 的引用。
         // （截图三把走 `resolve_snap_hotkey(&self.config.screenshot, …)`，路径里没有
-        //   hotkey 字样，扫不到 —— 它们由 `hk_matches_or_ctrl` 那两行保证，本门禁不覆盖。）
+        // hotkey 字样，扫不到 —— 它们由 `hk_matches_or_ctrl` 那两行保证，本门禁不覆盖。）
         let mut checked = 0usize;
         for (i, _) in input.match_indices("self.config.") {
             let tail = &input[i + "self.config.".len()..];
             // ★ 按**标识符段**切（`.clone()` 这类尾巴要丢掉）：否则抽出来的路径是
-            //   `record.hotkey.clone`，跟名单里的 `self.config.record.hotkey` 对不上，
-            //   门禁恒扫不到东西 —— 表现为"至少应扫到五把"这条自证断言挂掉。
+            // `record.hotkey.clone`，跟名单里的 `self.config.record.hotkey` 对不上，
+            // 门禁恒扫不到东西 —— 表现为"至少应扫到五把"这条自证断言挂掉。
             // ★★ 两处都得严格：
-            //   ① 只取**紧贴其后**的那一段路径（ASCII 标识符 + `.`）。`char::is_alphanumeric()`
-            //      把中文也算字母（`快捷键` 为真），放任它扫下去会把后面的注释粘成"路径"。
-            //   ② `.clone()` 这类尾巴要丢掉，否则抽出的是 `record.hotkey.clone`，
-            //      跟名单里的 `self.config.record.hotkey` 对不上（恒扫不到 = 门禁假绿）。
+            // ① 只取**紧贴其后**的那一段路径（ASCII 标识符 + `.`）。`char::is_alphanumeric()`
+            // 把中文也算字母（`快捷键` 为真），放任它扫下去会把后面的注释粘成"路径"。
+            // ② `.clone()` 这类尾巴要丢掉，否则抽出的是 `record.hotkey.clone`，
+            // 跟名单里的 `self.config.record.hotkey` 对不上（恒扫不到 = 门禁假绿）。
             let path: String = tail
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.')

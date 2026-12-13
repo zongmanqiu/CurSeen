@@ -39,7 +39,7 @@
 //!
 //! 空窗不是"没做完"的状态，而是**裁剪器的正常入口**：用户想裁的往往不是刚录的那一段
 //! （可能是上周的、别人发来的）。所以空窗有自己的灰轨道，四个按钮里只有「打开…」
-//! 可用；提示文字一律不加（2026-09-30 用户定稿："标题栏有了就行"）。
+//! 可用；提示文字一律不加（用户定稿："标题栏有了就行"）。
 //!
 //! # 保存 = 另存为
 //!
@@ -50,7 +50,7 @@
 //! # 窗口外壳：系统标题栏 + 可缩放
 //!
 //! 留着系统标题栏（`WS_OVERLAPPEDWINDOW`，即**不**设 `frameless`），因此自带最小化 / 最大化 /
-//! 关闭与拖动，用户可以把它放大到看清画面（2026-09-30 用户报"裁剪窗没法放大"）。布局按
+//! 关闭与拖动，用户可以把它放大到看清画面（用户报"裁剪窗没法放大"）。布局按
 //! **当前客户区**算（见 [`layout`]），拉大时预览吃满剩余高度。
 //!
 //! # 这个窗**不进置顶带**（与控件条/选框正相反）
@@ -58,7 +58,7 @@
 //! 开窗后的聚焦走 [`win_util::focus_window_by_title`](crate::platform::win_util::focus_window_by_title)
 //! 而不是 `activate_window_by_title`：后者会 `SetWindowPos(HWND_TOPMOST)` 把窗口搬进置顶带，
 //! 于是它压在**所有**普通窗口之上 —— 包括本窗自己要弹的原生「打开 / 另存为」对话框。
-//! 症状就是用户 2026-09-20 报的"点「打开…」时选框全被遮挡、根本没法挑文件"。
+//! 症状就是用户报的"点「打开…」时选框全被遮挡、根本没法挑文件"。
 //!
 //! 附带一个更隐蔽的坏处：置顶时仍点得到本窗，而 `ctx.defer_blocking` 的闭包是在**窗口过程
 //! 内部**执行的、里面又会开一个带消息泵的模态对话框 ⇒ 每次点击都会在上一层模态循环里再套
@@ -101,7 +101,7 @@ use crate::runtime::Runtime;
 /// 窗口名（标题栏里 `-` **右边**那半）。
 ///
 /// 标题栏全文走 [`window_title`]：**文档名 - 软件名**，与记事本（「文档 - 记事本」）同一套
-/// 口径（2026-09-30 用户口径）。★ 标题是动态的，而 `FindWindowW` 只认**完整标题**——所以
+/// 口径（用户口径）。★ 标题是动态的，而 `FindWindowW` 只认**完整标题**——所以
 /// 本模块自己记一份当前标题（[`cur_title`]），按标题关窗 / 聚焦 / 重画都用它，不写本常量。
 pub const TITLE: &str = "CurSeen 裁剪 GIF";
 
@@ -162,7 +162,7 @@ const TRACK_H: f32 = 10.0;
 /// 轨道下面的**时间刻度行**（"第 1 帧" / 总帧数）。
 ///
 /// ★ 它必须**独立成一行**：刻度原本画在轨道命中框的末尾，而按钮顶边只比轨道底边低 6px，
-///   16px 高的字直接压到按钮上（2026-09-30 用户报"数字快接触到按钮了"）。
+/// 16px 高的字直接压到按钮上（用户报"数字快接触到按钮了"）。
 const TICK_H: f32 = 16.0;
 /// 刻度是轨道的注脚，贴得紧一点；它**与按钮**之间才用整 [`GAP`]。
 const TICK_GAP: f32 = 2.0;
@@ -177,9 +177,9 @@ const BUTTON_N: usize = 4;
 /// 按钮文案，下标与 [`Layout::buttons`] 一一对应。
 ///
 /// ★ 第 0 个（「打开…」）**左对齐**，其余三个右对齐 —— 它是**文件级**动作，另外三个是
-///   **编辑级**动作。混在一排里会让人以为"打开"和"保存"是同一层级的对称操作；Windows
-///   自己也习惯把"浏览 / 打开"放在左边（见 [`layout`]）。
-/// ★ 不设「取消」：系统标题栏的 ✕ 就是取消（2026-09-30 用户定稿）。
+/// **编辑级**动作。混在一排里会让人以为"打开"和"保存"是同一层级的对称操作；Windows
+/// 自己也习惯把"浏览 / 打开"放在左边（见 [`layout`]）。
+/// ★ 不设「取消」：系统标题栏的 ✕ 就是取消（用户定稿）。
 const BUTTON_LABELS: [&str; BUTTON_N] = ["打开…", "删除此段", "撤销", "保存"];
 
 const ACCENT: (u8, u8, u8) = (76, 139, 245);
@@ -246,7 +246,7 @@ struct Layout {
 /// 窗口当前尺寸 → 各块矩形。**随窗口缩放重算**，所以预览会跟着变大（见模块头）。
 ///
 /// 预览吃满"扣掉摘要/轨道/按钮之后的全部剩余高度"，下限 [`PREVIEW_MIN_H`]；
-/// 宽度同理跟客户区走。（★ 顶部不留页眉：提示行删掉后留白也一并删——2026-09-30 用户
+/// 宽度同理跟客户区走。（★ 顶部不留页眉：提示行删掉后留白也一并删—— 用户
 /// 定稿，报错改画在摘要行，见 [`TrimCanvas::paint`]。）
 fn layout(w: f32, h: f32) -> Layout {
     let content_w = (w - 2.0 * PAD).max(40.0);
@@ -260,7 +260,7 @@ fn layout(w: f32, h: f32) -> Layout {
     // 两簇之间那段空白是**刻意留的**——它把"换一份文件"与"改这一段"在视觉上分成两组，
     // 这也正是 Windows 文件对话框的惯例（浏览/打开在左，确定/取消在右）。
     // ★ 按钮顶边至少离刻度行一整个 [`GAP`]（旧版只留 6px，刻度文字压在按钮上）。
-    //   高度不够就往下压（宁可挤，也不让按钮出界）。
+    // 高度不够就往下压（宁可挤，也不让按钮出界）。
     let by = (h - PAD - BUTTON_H).max(ticks.y + ticks.h + GAP);
     let mut buttons = [Box2::new(0.0, 0.0, 0.0, 0.0); BUTTON_N];
     buttons[0] = Box2::new(PAD, by, BUTTON_W, BUTTON_H);
@@ -281,7 +281,7 @@ fn layout(w: f32, h: f32) -> Layout {
 /// **帧边界** → 轨道 x。边界取值 `0..=total`：`0` 在最左、`total` 在最右。
 ///
 /// ★ 用"边界"而不是"帧号"是关键：删掉最后一段时右把手要能停在**最右端**（= 边界 total），
-///   按帧号 `total-1` 算的话它永远差一格，用户会觉得"拖不到头"。
+/// 按帧号 `total-1` 算的话它永远差一格，用户会觉得"拖不到头"。
 fn bound_to_x(k: usize, total: usize, track: Box2) -> f32 {
     if total == 0 {
         return track.x;
@@ -358,9 +358,9 @@ fn secs(cs: u32) -> String {
 /// 裁剪器的**全部可变状态**：文件 + 选择 + 预览。
 ///
 /// ★ 它单独成结构体、并被 `Rc<RefCell<_>>` 持有，唯一的原因是「打开…」「保存」要弹原生
-///   模态对话框，而那个调用必须放进 `ctx.defer_blocking` 的 `FnOnce() + 'static` 闭包里
-///   （见模块头）—— 闭包**拿不到 `&mut self`**，所以状态必须能共享。顺带的好处：这个
-///   结构体不碰窗口、不碰 Canvas，除了几何之外的逻辑都能直接单测。
+/// 模态对话框，而那个调用必须放进 `ctx.defer_blocking` 的 `FnOnce() + 'static` 闭包里
+/// （见模块头）—— 闭包**拿不到 `&mut self`**，所以状态必须能共享。顺带的好处：这个
+/// 结构体不碰窗口、不碰 Canvas，除了几何之外的逻辑都能直接单测。
 struct TrimCore {
     /// 当前打开的文件。`None` = 空窗（还没选文件）。
     path: Option<PathBuf>,
@@ -388,9 +388,9 @@ struct TrimCore {
     /// **有一个原生对话框正开着**（重入守卫）。
     ///
     /// ★ 为什么非有不可：`ctx.defer_blocking` 的闭包是在**窗口过程内部**执行的，而那个
-    ///   闭包会开一个带消息泵的模态对话框 —— 对话框泵消息时我们的窗口照样收事件。于是
-    ///   "对话框开着再点一次「打开…」"会套出**第二层**对话框。实测（2026-09-20 日志）
-    ///   连点三次得到三层对话框，全都躲在当时还置顶的裁剪窗后面，用户只看到"点了没反应"。
+    /// 闭包会开一个带消息泵的模态对话框 —— 对话框泵消息时我们的窗口照样收事件。于是
+    /// "对话框开着再点一次「打开…」"会套出**第二层**对话框。实测（日志）
+    /// 连点三次得到三层对话框，全都躲在当时还置顶的裁剪窗后面，用户只看到"点了没反应"。
     ///
     /// 两道防线：`hwndOwner`（对话框模态于本窗，点不到窗口）+ 这条守卫（逻辑上也不允许
     /// 排队）。**不能只留前者**：属主只是"提示"级别的约束，而模态循环里的事件次序不是
@@ -442,13 +442,13 @@ impl TrimCore {
     /// 换一份文件。
     ///
     /// ★ 失败时**原样保留旧内容**，并把原因挂到 `status` 上（见 [`Self::try_load`] 的说明）。
-    ///   用户在裁剪到一半时点「打开…」挑错了文件（或者挑了个坏的），不该把手上这份的
-    ///   进度一起弄丢。
+    /// 用户在裁剪到一半时点「打开…」挑错了文件（或者挑了个坏的），不该把手上这份的
+    /// 进度一起弄丢。
     fn load(&mut self, path: PathBuf) -> Result<(), String> {
         let r = self.try_load(path);
         // ★ **`status` 的写权只在这里**。界面上显示错误的通路只有这一条，把"挂原因"留给
-        //   调用方就会出现"文档说挂了、代码里没挂"的两份真相 —— 真出问题时表现为
-        //   "点「打开…」挑了个坏文件，窗口一动不动"，最难查的一类。成功则一并清掉旧原因。
+        // 调用方就会出现"文档说挂了、代码里没挂"的两份真相 —— 真出问题时表现为
+        // "点「打开…」挑了个坏文件，窗口一动不动"，最难查的一类。成功则一并清掉旧原因。
         self.status = match &r {
             Ok(()) => None,
             Err(e) => Some(format!("打不开：{e}")),
@@ -645,12 +645,12 @@ impl TrimCanvas {
     /// 裁剪器"。
     ///
     /// ★ 三件事都在这里把关：
-    ///   1. **重入守卫** —— 已经有一个对话框开着就整条丢弃（见 [`TrimCore::dialog_open`]）。
-    ///      这是 2026-09-20 那个"点「打开…」毫无反应、日志里三条连续取消"的直接修复点。
-    ///   2. **属主 = 本窗** —— 对话框模态于我们：它永远在我们之上，我们也点不到，从物理上
-    ///      再堵一次重入。
-    ///   3. **初始目录 = `temp/gif/`** —— 刚录的 GIF 都在这儿，这是用户最常挑的地方。
-    ///      （目录是提示不是保证，用户上次改过目录时系统会记得那个。）
+    /// 1. **重入守卫** —— 已经有一个对话框开着就整条丢弃（见 [`TrimCore::dialog_open`]）。
+    /// 这是那个"点「打开…」毫无反应、日志里三条连续取消"的直接修复点。
+    /// 2. **属主 = 本窗** —— 对话框模态于我们：它永远在我们之上，我们也点不到，从物理上
+    /// 再堵一次重入。
+    /// 3. **初始目录 = `temp/gif/`** —— 刚录的 GIF 都在这儿，这是用户最常挑的地方。
+    /// （目录是提示不是保证，用户上次改过目录时系统会记得那个。）
     fn pick_file(&mut self, ctx: &mut EventCtx) {
         let core = self.core.clone();
         if !core.borrow_mut().begin_dialog() {
@@ -658,8 +658,8 @@ impl TrimCanvas {
             return;
         }
         // ★ 属主句柄必须在**这里**取：`native_window_handle()` 在窗口过程入口按"当前正在
-        //   分发消息的窗口"写入，只有事件回调栈里读到的才是本窗（同 `layer::pin`）。而闭包
-        //   跑在事件分发**完全返回之后**，那时它已经不保证是本窗了。
+        // 分发消息的窗口"写入，只有事件回调栈里读到的才是本窗（同 `layer::pin`）。而闭包
+        // 跑在事件分发**完全返回之后**，那时它已经不保证是本窗了。
         let owner = windui::platform::native_window_handle();
         // 初始目录 = GIF 产物目录。**共用 `MODULE_GIF`** 而不是再写一个 "gif"：两处写死
         // 字面量时改一处就会出现"录到 A、打开默认在 B"，而且什么都不报。
@@ -671,9 +671,9 @@ impl TrimCanvas {
                 None => log::info!("裁剪：用户在「打开」里取消"),
                 Some(p) => {
                     // ★ 先把借用收进一个局部变量再 match：`match core.borrow_mut().load(..)`
-                    //   会让 `RefMut` 活到整个 match 语句结束，Err 分支里再借一次就是 panic
-                    //   （Rust 2021 的临时量生命周期，本项目已在 `pin_req` / `take_rec_toast`
-                    //   踩过）。失败原因由 `load` 自己挂到 `status`（见其文档），这里只记日志。
+                    // 会让 `RefMut` 活到整个 match 语句结束，Err 分支里再借一次就是 panic
+                    // （Rust 2021 的临时量生命周期，本项目已在 `pin_req` / `take_rec_toast`
+                    // 踩过）。失败原因由 `load` 自己挂到 `status`（见其文档），这里只记日志。
                     let r = core.borrow_mut().load(p.clone());
                     match r {
                         Ok(()) => log::info!("裁剪窗载入 {}", p.display()),
@@ -796,9 +796,9 @@ impl Widget for TrimCanvas {
         // 记住这一刻的客户区尺寸：窗口被拉大/最大化后，命中判定与布局都按它算。
         self.win.set((bw, bh));
         // ★ 把 `CUR_TITLE` 校准成**这个活窗**的标题：`.single()` 让"重复按快捷键"只聚焦、
-        //   不重建窗，而那条路上 `spawn` 仍会带着新文件名写一次 `CUR_TITLE`——若它就这么
-        //   留下，之后所有按标题的关窗/聚焦/重画都会落空（静默失效）。活窗每帧校准一次，
-        //   谁在画谁说了算。
+        // 不重建窗，而那条路上 `spawn` 仍会带着新文件名写一次 `CUR_TITLE`——若它就这么
+        // 留下，之后所有按标题的关窗/聚焦/重画都会落空（静默失效）。活窗每帧校准一次，
+        // 谁在画谁说了算。
         set_cur_title_raw(self.title.get());
 
         let lay = self.lay();
@@ -830,7 +830,7 @@ impl Widget for TrimCanvas {
                 canvas.draw_image(img, irect(r), Fit::Fill, 0.0, 1.0);
             }
             // 只有"载入了但这帧解不出来"才提示；空窗就是一块黑板——状态标题栏说了算
-            // （2026-09-30 用户定稿：提示太多余）。
+            // （用户定稿：提示太多余）。
             None if st.is_loaded() => {
                 canvas.draw_text(
                     "这一帧解不出来",
@@ -843,8 +843,8 @@ impl Widget for TrimCanvas {
             None => {}
         }
 
-        // ── 摘要 / 报错**同一行**：页眉整行删掉后顶部不再留白（2026-09-30 用户定稿），
-        //    有报错时红字顶替摘要画在这一行——报错本来就是当下最要紧的状态，不占独立空间。
+        // ── 摘要 / 报错**同一行**：页眉整行删掉后顶部不再留白（用户定稿），
+        // 有报错时红字顶替摘要画在这一行——报错本来就是当下最要紧的状态，不占独立空间。
         let (kept_frames, kept_cs) = st.plan_stats();
         let summary = if let Some(s) = &st.status {
             s.clone()
@@ -1147,11 +1147,15 @@ pub fn open_blank(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>) {
     log::info!("GIF 裁剪窗已打开（空状态，等用户选文件）");
 }
 
+/// 当前是否已有 GIF 裁剪窗（标题是动态的，用本模块维护的完整标题查找）。
+pub fn window_exists() -> bool {
+    crate::platform::win_util::window_exists_by_title(&cur_title())
+}
+
 /// 两个入口共用的开窗动作。
 ///
-/// `.single("gif_trim")` 是"快捷键重复按不会开出第二个窗"的保证：已经开着时框架只把它
-/// 聚焦、**连内容都不重建**（见 windui `App::single` 的文档与它自己的用例）。所以这里
-/// 不需要自己查"窗开没开"。
+/// `.single("gif_trim")` 保证快捷键重复按只聚焦旧窗；但“明确打开另一份文件”不能悄悄
+/// 丢弃新请求，因此调用方应先查 [`window_exists`]，已开时提示用户在旧窗里「打开…」。
 fn spawn(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, core: TrimCore) {
     let win = (WIN_W as f32, WIN_H as f32);
     // 标题栏 = "文档名 - 软件名"（见 [`TITLE`]）。信号给 windui（它每帧拉取并
@@ -1172,7 +1176,7 @@ fn spawn(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, core: TrimCore) {
 
     ctx.open_window(
         // ★ 留系统标题栏（不设 `frameless`）+ 可缩放：用户能最大化/拖大看画面，见模块头。
-        //   `min_size` 是下限——再小按钮两簇会撞上，布局也会退化成"只剩一条缝"。
+        // `min_size` 是下限——再小按钮两簇会撞上，布局也会退化成"只剩一条缝"。
         Window::new(TITLE, WIN_W, WIN_H)
             .single("gif_trim")
             .title(title_sig)
@@ -1181,9 +1185,11 @@ fn spawn(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, core: TrimCore) {
             .position(x, y)
             .bg(color(PANEL, 255))
             .on_close_request(move |_ctx| {
-                rt_close.borrow_mut().close_gif_trim();
+                rt_close
+                    .borrow_mut()
+                    .close_trim(crate::runtime::TrimKind::Gif);
                 // ★ 解码器 + 画布 + 预览图，一窗 ≈ 24 MB（见 TrimCore::release_memory
-                //   的分项表）。当场吐出来，再请 `working_set` 整一次工作集。
+                // 的分项表）。当场吐出来，再请 `working_set` 整一次工作集。
                 core_close.borrow_mut().release_memory();
                 crate::platform::working_set::request_trim_soon();
                 true
@@ -1191,12 +1197,11 @@ fn spawn(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, core: TrimCore) {
             .content(move || Element::leaf().widget(canvas).fill()),
     );
     // ★ 用 `focus_window_by_title` 而**不是** `activate_window_by_title`：后者会把这个窗
-    //   搬进置顶带（`SetWindowPos(HWND_TOPMOST)`），而本窗要弹的原生文件对话框是**普通
-    //   窗口** —— 裁剪窗一旦置顶，对话框就永远在它下面，用户看不见也点不到（2026-09-20
-    //   用户报告"打开 gif 时全被遮挡"）。这里要的只是"叫到前台 + 给焦点"，z 序留在普通档。
+    // 搬进置顶带（`SetWindowPos(HWND_TOPMOST)`），而本窗要弹的原生文件对话框是**普通
+    // 窗口** —— 裁剪窗一旦置顶，对话框就永远在它下面，用户看不见也点不到（用户报告"打开 gif 时全被遮挡"）。这里要的只是"叫到前台 + 给焦点"，z 序留在普通档。
     //
-    //   ★ 别把这条当成"可选优化"：置顶时用户为了够到对话框会在裁剪窗上连点，而延后闭包
-    //     跑在窗口过程里，每一次点击都会在上一层模态循环里再套一层对话框（实测三层）。
+    // ★ 别把这条当成"可选优化"：置顶时用户为了够到对话框会在裁剪窗上连点，而延后闭包
+    // 跑在窗口过程里，每一次点击都会在上一层模态循环里再套一层对话框（实测三层）。
     let _ = crate::platform::win_util::focus_window_by_title(&cur_title());
 }
 
@@ -1205,7 +1210,7 @@ mod tests {
     use super::*;
 
     /// 关窗必须把解码器 + 预览图（≈ 24 MB，见 `TrimCore::release_memory` 的分项表）
-    /// 当场吐掉。回归锁：2026-10-01 用户报"关掉所有模块内存不回落"，本窗是最大单块。
+    /// 当场吐掉。回归锁：用户报"关掉所有模块内存不回落"，本窗是最大单块。
     #[test]
     fn release_memory_clears_reader_and_preview() {
         let mut core = TrimCore::empty();
@@ -1323,7 +1328,7 @@ mod tests {
     }
 
     /// 刻度数字**不得贴着按钮**：它曾经画在轨道命中框的末尾，而按钮只比轨道低 6px，
-    /// 16px 高的字直接压到按钮上（2026-09-30 用户报"数字快接触到按钮了"）。
+    /// 16px 高的字直接压到按钮上（用户报"数字快接触到按钮了"）。
     #[test]
     fn tick_labels_keep_a_full_gap_from_the_buttons() {
         for (w, h) in [
@@ -1538,13 +1543,13 @@ mod tests {
 
     /// 同一时刻**只允许一个原生对话框在飞**。
     ///
-    /// ★ 守的是 2026-09-20 那场真事故：`ctx.defer_blocking` 的闭包是在**窗口过程内部**
-    ///   执行的，而里面开的模态对话框会继续给我们的窗口泵消息 ⇒ 对话框开着时再点一次
-    ///   「打开…」就在上一层模态循环里**套出第二层**对话框。用户看到的是"点了没反应"
-    ///   （那时窗口还置顶，对话框全躲在它后面），日志里是三条连续"用户在「打开」里取消"。
+    /// ★ 守的是那场真事故：`ctx.defer_blocking` 的闭包是在**窗口过程内部**
+    /// 执行的，而里面开的模态对话框会继续给我们的窗口泵消息 ⇒ 对话框开着时再点一次
+    /// 「打开…」就在上一层模态循环里**套出第二层**对话框。用户看到的是"点了没反应"
+    /// （那时窗口还置顶，对话框全躲在它后面），日志里是三条连续"用户在「打开」里取消"。
     ///
     /// ★ 判据里那个"还名额"的一半比抢的一半更要紧：`begin_dialog` 漏还一次，「打开…」
-    ///   与「保存」就**永久**失灵了，而且不报任何错。
+    /// 与「保存」就**永久**失灵了，而且不报任何错。
     #[test]
     fn only_one_native_dialog_can_be_in_flight() {
         let mut c = TrimCore::empty();
@@ -1561,7 +1566,7 @@ mod tests {
         assert!(c.begin_dialog(), "归还之后必须还能再抢一次");
 
         // ★ 「换文件」（`load`）不许碰这个名额：它是**对话框状态**，不是文件状态。
-        //   混在一起的话，"裁到一半换了份文件"就会白占掉一个名额。
+        // 混在一起的话，"裁到一半换了份文件"就会白占掉一个名额。
         c.end_dialog();
         let dir = std::env::temp_dir().join(format!("curseen_trimui_guard_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1629,8 +1634,8 @@ mod tests {
         let p = production_src();
 
         // ① 开窗后的聚焦**不走**抢置顶带的那个函数。
-        //    判据取**调用形式**（带 `win_util::` 与左括号）而不是光秃秃的函数名：注释里
-        //    会正当地提到它（"不要用 activate_window_by_title，理由…"）。
+        // 判据取**调用形式**（带 `win_util::` 与左括号）而不是光秃秃的函数名：注释里
+        // 会正当地提到它（"不要用 activate_window_by_title，理由…"）。
         assert!(
             p.contains("focus_window_by_title(&cur_title())"),
             "裁剪窗开窗后必须用「不抢置顶带」的聚焦函数（标题是动态的，见 `TITLE` 注释）"
@@ -1653,8 +1658,8 @@ mod tests {
         );
 
         // ③ 「打开…」的初始目录必须与录完落盘的地方**共用同一个常量** ——
-        //    各写一个 `"gif"` 字面量时，改一处就会出现"录到 A、打开默认在 B"，
-        //    而且什么都不报。
+        // 各写一个 `"gif"` 字面量时，改一处就会出现"录到 A、打开默认在 B"，
+        // 而且什么都不报。
         assert!(
             p.contains("module_temp_dir(crate::core::paths::MODULE_GIF)"),
             "「打开…」的初始目录必须指向 GIF 产物目录，且与落盘处共用同一个常量"
@@ -1714,7 +1719,7 @@ mod tests {
         assert_eq!(rgb(&f, 3, 3), PANEL, "标题栏底色应是面板白");
 
         // ② 预览区：8×4 的图按高度塞进 688×232 → 图宽 464、左右各留 ~112px 深底；
-        //    正中则是第 0 帧的内容（纯黑）。两处一起断言 = "铺了深底 **且** 画了图"。
+        // 正中则是第 0 帧的内容（纯黑）。两处一起断言 = "铺了深底 **且** 画了图"。
         let py = (lay.preview.y + lay.preview.h / 2.0) as i32;
         assert_eq!(
             rgb(&f, (lay.preview.x + 3.0) as i32, py),
@@ -1751,9 +1756,9 @@ mod tests {
         let f = render(&c);
         let lay = c.lay();
 
-        // ① 预览区：整块深底，**一个字的墨都没有**——空窗不加任何提示（2026-09-30 用户
-        //    定稿："提示太多余，标题栏有了就行"。状态由 `未打开文件 - CurSeen 裁剪 GIF`
-        //    这个系统标题栏承担）。
+        // ① 预览区：整块深底，**一个字的墨都没有**——空窗不加任何提示（用户
+        // 定稿："提示太多余，标题栏有了就行"。状态由 `未打开文件 - CurSeen 裁剪 GIF`
+        // 这个系统标题栏承担）。
         let mut hint_px = 0;
         for y in (lay.preview.y as i32)..((lay.preview.y + lay.preview.h) as i32) {
             for x in (lay.preview.x as i32)..((lay.preview.x + lay.preview.w) as i32) {
@@ -1856,8 +1861,8 @@ mod tests {
         c.core.borrow_mut().load(big.clone()).expect("换文件");
 
         // ★ `Ref` 实现了 `Drop` ⇒ NLL **不能**把它缩短到"最后一次使用"处，借用一直活到
-        //   `st` 的作用域结束。所以下面必须显式分块，否则后一次 `borrow_mut` 会撞上
-        //   "already borrowed"（与 `MutexGuard` 要显式 drop 是同一件事）。
+        // `st` 的作用域结束。所以下面必须显式分块，否则后一次 `borrow_mut` 会撞上
+        // "already borrowed"（与 `MutexGuard` 要显式 drop 是同一件事）。
         {
             let st = c.core.borrow();
             assert_eq!(st.total, 8, "总帧数要跟着换");

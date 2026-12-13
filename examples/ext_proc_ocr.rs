@@ -52,7 +52,7 @@ fn side_file() -> PathBuf {
     curseen_ui::scripting::api_ext::tmpdir_path().join("ocr_in.png-result.txt")
 }
 
-/// 搭一个"用户自己装的脚本包"：真脚本 + `ocr/` 子目录里的真工具文件。
+/// 搭一个"用户自己装的脚本包"：真脚本 + `ocr_tool/` 子目录里的真工具文件。
 fn build_pack(pack: &Path) -> Option<()> {
     let src = PathBuf::from(TOOL_SRC);
     if !src.is_dir() {
@@ -150,7 +150,7 @@ fn main() {
 
     // —— 只读那一臂：对着**真实安装目录**验"外置引擎是否真的生效" ——
     // `CURSEEN_OCR_PACK=<脚本根目录>` 时只跑这一臂：不搭临时包、不改脚本副本、不删任何东西
-    // （那三臂是破坏性的，会把你装好的 `ocr/` 删掉）。用来回答"产品现在到底走的哪条"。
+    // （那三臂是破坏性的，会把你装好的 `ocr_tool/` 删掉）。用来回答"产品现在到底走的哪条"。
     if let Ok(real) = std::env::var("CURSEEN_OCR_PACK") {
         let dir = PathBuf::from(&real);
         let out = run_script(&dir, "scripts/OCR/2.ocr_text", img.clone());
@@ -195,32 +195,40 @@ fn main() {
         //   （cls 对它分类正确）——试过，撤掉 `-a 0` 也照样绿。夹具必须落在判据管的那个分支里。
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/ocr_dense_latin.png");
-        if let Some(shot) = curseen_ui::platform::screenshot::load_png(&fixture) {
-            if let Some(img2) = shot_to_bitmap(&shot) {
-                match run_script(&dir, "scripts/OCR/2.ocr_text", img2) {
-                    Ok(t) => {
-                        let flat = norm(&t);
-                        println!(
-                            "   密集长行样本：{}",
-                            t.lines().take(3).collect::<Vec<_>>().join(" / ")
-                        );
-                        for want in [
-                            "cargo bloat --release -p rupix-common --lib --crates -n 30",
-                            "cargo bloat --release -p rupix-pro --lib --crates -n 30",
-                        ] {
-                            if !flat.contains(&norm(want)) {
-                                println!(
-                                    "!! 密集长行没逐字命中（角度分类器关了吗？脚本里应有 `-a 0`）"
-                                );
-                                std::process::exit(1);
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        println!("!! 密集长行样本失败：{e}");
+        let Some(shot) = curseen_ui::platform::screenshot::load_png(&fixture) else {
+            eprintln!(
+                "!! 关键臂失败：密集长行夹具缺失或无法解码：{}",
+                fixture.display()
+            );
+            std::process::exit(1);
+        };
+        let Some(img2) = shot_to_bitmap(&shot) else {
+            eprintln!(
+                "!! 关键臂失败：密集长行夹具无法转为位图：{}",
+                fixture.display()
+            );
+            std::process::exit(1);
+        };
+        match run_script(&dir, "scripts/OCR/2.ocr_text", img2) {
+            Ok(t) => {
+                let flat = norm(&t);
+                println!(
+                    "   密集长行样本：{}",
+                    t.lines().take(3).collect::<Vec<_>>().join(" / ")
+                );
+                for want in [
+                    "cargo bloat --release -p rupix-common --lib --crates -n 30",
+                    "cargo bloat --release -p rupix-pro --lib --crates -n 30",
+                ] {
+                    if !flat.contains(&norm(want)) {
+                        println!("!! 密集长行没逐字命中（角度分类器关了吗？脚本里应有 `-a 0`）");
                         std::process::exit(1);
                     }
                 }
+            }
+            Err(e) => {
+                println!("!! 密集长行样本失败：{e}");
+                std::process::exit(1);
             }
         }
         if bad.is_empty() {
@@ -243,7 +251,7 @@ fn main() {
     // —— 臂 1：外置引擎 ——
     let arm_ext = run_script(&pack, "2.ocr_text", img.clone());
     let side_after_ext = side_file().is_file();
-    println!("== 臂 1 外置引擎（脚本目录里有 ocr\\CurSeenOcr.exe）==");
+    println!("== 臂 1 外置引擎（脚本目录里有 ocr_tool\\CurSeenOcr.exe）==");
     match &arm_ext {
         Ok(t) => {
             println!("{t}");
@@ -287,7 +295,7 @@ fn main() {
         Err(e) => println!("   脚本返回失败：{e}"),
     }
 
-    // —— 臂 3：整个 `ocr/` 都不在 → 该点名缺的文件（热键那条路的兜底）——
+    // —— 臂 3：整个 `ocr_tool/` 都不在 → 该点名缺的文件（热键那条路的兜底）——
     let _ = std::fs::remove_dir_all(pack.join("ocr_tool"));
     let arm_sys = run_script(&pack, "2.ocr_text", img.clone());
     println!("\n== 臂 3 没装外置引擎（该点名缺的文件，不许提系统引擎）==");

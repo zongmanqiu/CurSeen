@@ -39,6 +39,57 @@ fn text_pin_content(text: &str, screen: ScreenRect) -> Option<snap::PinContent> 
     Some(snap::PinContent::Image(Rc::new(bmp)))
 }
 
+/// 截图输出的 **1px 边框配置**（用户口径）：档位 `border_mode`（`none` /
+/// `single` / `double`）非 `none` 时，每次截图完成都给产物烘边框进像素。作用域 = 全部
+/// 三条**截图**出口：普通截图（`Shot` / `ShotPin`）、Ctrl 编辑态、长截图 / 宽截图
+/// （`deliver_scroll`，用户口径："长截图和宽截图都是截图，也是图片，也要有
+/// 这个框"）。GIF / 录屏不是截图语义，不在此列。
+///
+/// 颜色解析失败兜底**出厂色**（第一层黑、第二层白）：与 Lua `hex_to_rgb` 同一条纪律
+/// ——配置毒值（手改 config.json 写了怪串）不该让截图功能整个失效，降级成
+/// "边框照加、颜色取默认"。
+fn hex_rgba_or(hex: &str, fallback: crate::core::color::Rgba) -> crate::core::color::Rgba {
+    crate::core::color::Rgba::parse_hex(hex).unwrap_or(fallback)
+}
+
+/// 按配置给**拥有所有权的**截图产物加边框（编辑态 `compose` 产物走这条）。
+/// 档位为 `none`（或不认识的串）时原样返回。
+fn bordered_by_cfg(bmp: RgbaBitmap, cfg: &crate::core::config::ScreenshotSettings) -> RgbaBitmap {
+    let black = crate::core::color::Rgba {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 255,
+    };
+    let white = crate::core::color::Rgba {
+        r: 255,
+        g: 255,
+        b: 255,
+        a: 255,
+    };
+    match cfg.border_mode.as_str() {
+        "single" => bmp.bordered(hex_rgba_or(&cfg.border_color, black), None),
+        "double" => bmp.bordered(
+            hex_rgba_or(&cfg.border_color, black),
+            Some(hex_rgba_or(&cfg.border_color_outer, white)),
+        ),
+        _ => bmp,
+    }
+}
+
+/// 按配置给**共享引用**的截图产物加边框（`confirm_snap` 的裁剪结果与 `deliver_scroll`
+/// 的长截图画布都是 `Rc`）。档位为 `none` 时原样返回（`Rc` 克隆，零拷贝）；否则克隆
+/// 像素重造——长画布（1920×10000 ≈ 77 MB）上这份拷贝只在收工那一刻发生一次，可接受。
+pub(super) fn with_output_border(
+    bmp: Rc<RgbaBitmap>,
+    cfg: &crate::core::config::ScreenshotSettings,
+) -> Rc<RgbaBitmap> {
+    match cfg.border_mode.as_str() {
+        "single" | "double" => Rc::new(bordered_by_cfg((*bmp).clone(), cfg)),
+        _ => bmp,
+    }
+}
+
 /// 剪贴板历史里的一条素材 → 贴图内容。
 ///
 /// 图片解**全尺寸原件**（`temp/clipboard/images/<hash>.png`，历史捕获时落的那份）：
@@ -55,7 +106,7 @@ fn history_pin_content(
             let shot =
                 crate::platform::screenshot::load_png(&crate::core::paths::from_app_relative(rel))?;
             // ★ 文件来的图必须走 `_alpha`：`shot_to_bitmap` 那一档按抓屏语义把 α 一律
-            //   刷成 255，会毁掉带透明通道的图（见该函数的文档）。
+            // 刷成 255，会毁掉带透明通道的图（见该函数的文档）。
             let bmp = crate::core::backdrop::shot_to_bitmap_alpha(&shot)?;
             Some(snap::PinContent::Image(Rc::new(bmp)))
         }
@@ -85,16 +136,16 @@ impl Runtime {
         }
         // ★ 编辑态里再按截图快捷键 = "重新框一块"：先把上一轮会话收掉。
         //
-        //   不收的话，新框选确认时 `enter_shot_edit` 会直接覆盖 `edit` 字段，上一轮的
-        //   冻结帧与已经画好的笔迹被**静默**丢掉；而那次确认之前，屏上还挂着上一轮的
-        //   选区与工具栏（`DrawingController` 停在 `ShotEdit` 档），看着像"框选卡住了"。
-        //   显式收口之后，这个动作只剩一种解释：重新来一次。
+        // 不收的话，新框选确认时 `enter_shot_edit` 会直接覆盖 `edit` 字段，上一轮的
+        // 冻结帧与已经画好的笔迹被**静默**丢掉；而那次确认之前，屏上还挂着上一轮的
+        // 选区与工具栏（`DrawingController` 停在 `ShotEdit` 档），看着像"框选卡住了"。
+        // 显式收口之后，这个动作只剩一种解释：重新来一次。
         if self.edit.is_some() {
             log::info!("编辑态里按了截图快捷键：放弃上一轮编辑，重新框选");
             self.cancel_shot_edit();
         }
-        // ★ 截图/贴图是独立行为，**不再**收起控制面板（用户口径 2026-09-17：面板
-        //   开着也照常截图；区域窗本身是全屏置顶窗，盖在面板之上，互不干扰）。
+        // ★ 截图/贴图是独立行为，**不再**收起控制面板（用户口径：面板
+        // 开着也照常截图；区域窗本身是全屏置顶窗，盖在面板之上，互不干扰）。
         match screenshot::grab(self.screen) {
             Ok(shot) => {
                 // 原帧只用来转位图，转完即弃 → 就地换序（省一份 8.3 MB 与一次拷贝）。
@@ -128,29 +179,30 @@ impl Runtime {
     pub fn confirm_snap(&mut self, rect: Rect) {
         // ★ 先收放大镜再干活：它是一块独立置顶窗，下面几条 `return` 路径也带不走它。
         self.region_magnifier.hide();
-        // ★★ 进"截图**编辑态**"有**两个**入口，二者是**或**关系（2026-09-23 用户口径修正）：
+        // ★★ 进"截图**编辑态**"有**两个**入口，二者是**或**关系（用户口径修正）：
         //
-        //   ① 按下快捷键那一刻按着 Ctrl —— `resolve_snap_hotkey` 已把模式定成 `ShotEdit`；
-        //   ② **框选阶段**按住 Ctrl —— "先按快捷键、再按住 Ctrl 拖框"。
+        // ① 按下快捷键那一刻按着 Ctrl —— `resolve_snap_hotkey` 已把模式定成 `ShotEdit`；
+        // ② **框选阶段**按住 Ctrl —— "先按快捷键、再按住 Ctrl 拖框"。
         //
-        //   ★ 从前只有 ①。用户报（2026-09-23）：*"我使用快捷键触发后，就是只需要鼠标左键
-        //     进行选区。但是我按住 Ctrl 却无法实现选区后的调整，那就是错的。这个和我用什么
-        //     快捷键不应该有关系。"* 而且 *"连我们原来已经实现的功能都破坏了"* ——
-        //     因为 `Ctrl+F3` 这类**本身含 Ctrl** 的快捷键，`with_ctrl` 拼不出变体（物理上
-        //     不存在"再按住 Ctrl"），只剩本体一条路；拖框时 Ctrl 一直按着也白按。
-        //     只有把判定扩到 ②，这类配置与这类手势才都回到编辑态。
+        // ★ 从前只有 ①。用户报：*"我使用快捷键触发后，就是只需要鼠标左键
+        // 进行选区。但是我按住 Ctrl 却无法实现选区后的调整，那就是错的。这个和我用什么
+        // 快捷键不应该有关系。"* 而且 *"连我们原来已经实现的功能都破坏了"* ——
+        // 因为 `Ctrl+F3` 这类**本身含 Ctrl** 的快捷键，`with_ctrl` 拼不出变体（物理上
+        // 不存在"再按住 Ctrl"），只剩本体一条路；拖框时 Ctrl 一直按着也白按。
+        // 只有把判定扩到 ②，这类配置与这类手势才都回到编辑态。
         //
-        //   判定放在**这里**（松手确认那一刻）有两个理由：
-        //     · `pending` 只在这段会话里活着，过了这一步整张帧就没了；
-        //     · 用户按 Ctrl 的时机本来就在"框选"这一段，取此刻的键态最贴近他的意图。
+        // 判定放在**这里**（松手确认那一刻）有两个理由：
+        // · `pending` 只在这段会话里活着，过了这一步整张帧就没了；
+        // · 用户按 Ctrl 的时机本来就在"框选"这一段，取此刻的键态最贴近他的意图。
         //
-        //   ① 的优先级不受影响：`ShotEdit` 已经带着 `pin`，直接采用（不重判 Ctrl，
-        //   否则"按 Ctrl+截图并贴图"会在松开 Ctrl 时退化成不贴图）。
+        // ① 的优先级不受影响：`ShotEdit` 已经带着 `pin`，直接采用（不重判 Ctrl，
+        // 否则"按 Ctrl+截图并贴图"会在松开 Ctrl 时退化成不贴图）。
         //
-        //   ★ 这里**不裁**：编辑阶段要整张帧当画布（用户还会拖选区、放大镜要取样），
-        //   真正的裁剪推迟到 `Enter` 那一刻（见 [`Self::confirm_shot_edit`]）。
-        //   判据取 `pending_mode()` 而**不是** `confirm` 之后再看 `mode`：`confirm` 会把
-        //   `pending` 消费掉，那时候整张帧已经没了。
+        // ★ 这里**不裁**：编辑阶段要整张帧当画布（用户还会拖选区、放大镜要取样），
+        // 真正的裁剪推迟到编辑完成（工具栏保存/完成，见 [`Self::confirm_shot_edit`]）；
+        // 编辑态 Enter 不作为确认快捷键。
+        // 判据取 `pending_mode()` 而**不是** `confirm` 之后再看 `mode`：`confirm` 会把
+        // `pending` 消费掉，那时候整张帧已经没了。
         if let Some(mode) = self.snap.pending_mode() {
             // "要不要进编辑态"的判定收在 [`shot_edit_entry`] 里（纯函数、可测）。
             let pin = shot_edit_entry(mode, crate::platform::input::keyboard::ctrl_held());
@@ -166,10 +218,10 @@ impl Runtime {
             return;
         };
         // ★★ 两种「要的是矩形、不是截图」的模式在这里分岔，**必须排在剪贴板/留档之前**：
-        //   - 选区录屏：确认即进倒计时（一键开关，不需要 GIF 那种控件条）；
-        //   - GIF 选框：只把矩形交给控件条等「开始」。
-        //   剪贴板 / 留档 / 白闪都是「截图」语义，套在「要录哪一块」上是错的——用户
-        //   没截图，把剪贴板冲掉是纯副作用（：GIF 分支原来排在两个副作用之后）。
+        // - 选区录屏：确认即进倒计时（一键开关，不需要 GIF 那种控件条）；
+        // - GIF 选框：只把矩形交给控件条等「开始」。
+        // 剪贴板 / 留档 / 白闪都是「截图」语义，套在「要录哪一块」上是错的——用户
+        // 没截图，把剪贴板冲掉是纯副作用（GIF 分支原来排在两个副作用之后）。
         match mode {
             snap::SnapMode::Mp4Region => {
                 self.arm_mp4_region(rect);
@@ -182,8 +234,8 @@ impl Runtime {
             _ => {}
         }
         // ★ 长截图 / 宽截图：确认那一刻同样**不走截图出口**（不裁帧、不进剪贴板、
-        //   不留档、不白闪 —— 与选区录屏同一条理由，那些都是「截图」语义）。矩形交
-        //   `arm_scroll` 进就绪态；产物在**收工**那一刻才写入剪贴板。方向由触发键定。
+        // 不留档、不白闪 —— 与选区录屏同一条理由，那些都是「截图」语义）。矩形交
+        // `arm_scroll` 进就绪态；产物在**收工**那一刻才写入剪贴板。方向由触发键定。
         match mode {
             snap::SnapMode::Scroll => self.arm_scroll(rect, false),
             snap::SnapMode::ScrollWide => self.arm_scroll(rect, true),
@@ -192,15 +244,19 @@ impl Runtime {
         if matches!(mode, snap::SnapMode::Scroll | snap::SnapMode::ScrollWide) {
             return;
         }
+        // ★ 截图自动加边框（用户口径）：勾选后每次截图完成都给产物四周烘
+        // 1px 边框进像素。放在剪贴板 / 留档 / 贴图环**之前**——三条输出路共用这一份
+        // 产物，在这里加一次就是全部；到这里只剩 Shot / ShotPin（其余模式已提前返回）。
+        let cropped = with_output_border(cropped, &self.config.screenshot);
         // ★ 裁剪结果本身就是非预乘 RGBA：剪贴板与留档都从它直接出发，不再造一份整帧
-        //   BGRA 中间帧（旧路 `bitmap_to_shot` 既有一次整帧分配，又让剪贴板再拷一遍、
-        //   快档 PNG 再换序一遍）。
+        // BGRA 中间帧（旧路 `bitmap_to_shot` 既有一次整帧分配，又让剪贴板再拷一遍、
+        // 快档 PNG 再换序一遍）。
         // ★ 一定进剪贴板（原「存入剪贴板」开关删除：截图就是要能直接粘出去）。
         if let Err(e) = screenshot::to_clipboard_rgba(&cropped) {
             log::warn!("区域截图写入剪贴板失败: {e}");
         } else {
             // ★ 记下"这次写入的序列号"。轮询与贴图快捷键看到它就知道剪贴板里是我们自己刚截的图，
-            //   不要再当"外部复制"读一遍——那会丢掉原位（用户口径 2 的根因）。
+            // 不要再当"外部复制"读一遍——那会丢掉原位（用户口径 2 的根因）。
             let n = crate::platform::clipboard::sequence_number();
             self.own_clip_seq = Some(n);
             self.clip_seq = n; // 顺带让 250ms 轮询跳过这一条（同一张图不必再进一次环）
@@ -208,20 +264,20 @@ impl Runtime {
         // 临时留档：`<exe>/temp/screenshot/`。用户要留下的那份走贴图右键「另存为」，
         // 这里只保证"程序自己产生的东西有个固定落点"，便于排查与回溯。
         // ★ 走快档：留档在确认的同步路径上（白闪要等它），而用户从来看不到这个文件；
-        //   1920×1080 实测默认档 median 122–123 ms、快档 14–15 ms（文件 2.9×，只落在 temp）。
+        // 1920×1080 实测默认档 median 122–123 ms、快档 14–15 ms（文件 2.9×，只落在 temp）。
         let (sw, sh) = (cropped.w, cropped.h);
         let dir = crate::core::paths::module_temp_dir(crate::core::paths::MODULE_SCREENSHOT);
         let path = dir.join(format!("CurSeen_{}.png", timestamp()));
         let saved = screenshot::save_png_rgba_fast(&cropped, &path).is_ok();
-        // ★★ 两种模式都**记录原位**（用户口径 2，2026-09-17）：*"只要是通过我们的功能截图的，
-        //    就要记录信息。这样贴图的时候才方便。"*
-        //    - ShotPin：立刻贴图 + 原位（`pin_push` 同时入环并请求开窗）；
-        //    - Shot  ：只入环**并带上原位**，不弹窗。以前这一支什么都不做，于是纯截图的图
-        //      只能靠剪贴板轮询"捡"进环，而轮询那条路给不出原位 → 用户后来按贴图键时
-        //      落在屏幕正中（这正是用户报的现象）。
+        // ★★ 两种模式都**记录原位**（用户口径 2）：*"只要是通过我们的功能截图的，
+        // 就要记录信息。这样贴图的时候才方便。"*
+        // - ShotPin：立刻贴图 + 原位（`pin_push` 同时入环并请求开窗）；
+        // - Shot ：只入环**并带上原位**，不弹窗。以前这一支什么都不做，于是纯截图的图
+        // 只能靠剪贴板轮询"捡"进环，而轮询那条路给不出原位 → 用户后来按贴图键时
+        // 落在屏幕正中（这正是用户报的现象）。
         match mode {
             // ★ GIF / 选区录屏：已由上方「确认即交矩形」的分岔提前返回处理，正常走不到
-            //   这里；保留这一臂只为让匹配在编译期收敛（它们不会落到截图语义）。
+            // 这里；保留这一臂只为让匹配在编译期收敛（它们不会落到截图语义）。
             snap::SnapMode::Gif | snap::SnapMode::Mp4Region => {
                 unreachable!("Gif/Mp4Region 应由 confirm_snap 的提前返回处理")
             }
@@ -237,16 +293,21 @@ impl Runtime {
                 self.snap.note_shot(snap::PinContent::Image(cropped), rect);
             }
             // ★ 编辑态在函数开头就分岔走了（那条路**不裁帧**，整张冻结帧交给编辑会话），
-            //   正常永远走不到这一支。留着是为了让编译器知道四种模式都有人管；真到这儿
-            //   说明 `SnapMgr::confirm` 与 `pending_mode()` 的分岔被改坏了——报出来比静默
-            //   吞掉好（症状会表现为"按住 Ctrl 截图，出来的是没笔迹的裁剪块"）。
+            // 正常永远走不到这一支。留着是为了让编译器知道四种模式都有人管；真到这儿
+            // 说明 `SnapMgr::confirm` 与 `pending_mode()` 的分岔被改坏了——报出来比静默
+            // 吞掉好（症状会表现为"按住 Ctrl 截图，出来的是没笔迹的裁剪块"）。
             snap::SnapMode::ShotEdit { .. } => {
                 log::error!("截图编辑态走到了普通截图出口（模式分岔失效）");
                 return;
             }
         }
-        // 白闪：截图成功唯一且不可错过的反馈（原「保存后提示」浮字已随功能删除）。
+        // 白闪表示“已抓取”，不代表留档成功；磁盘失败要如实告诉用户，
+        // 否则日志里 saved=false，界面却像一切都已保存。
         self.action_notify.flash();
+        if !saved {
+            self.action_notify
+                .show("截图已复制/入环，但 temp 留档保存失败");
+        }
         log::info!(
             "区域截图完成：{}×{}（{mode:?}，留档={saved}，{}）",
             sw,
@@ -288,7 +349,7 @@ impl Runtime {
             }
             DrawRequest::AnnotateExit => {
                 // ★ 先合成**再** stop：`stop()` 会把那张整屏冻结帧还给系统（8–33 MB），
-                //   顺序反了就只剩墨迹、底图没了。
+                // 顺序反了就只剩墨迹、底图没了。
                 let had_ink = self.drawing.has_ink();
                 let composed = self.compose_annotation();
                 let saved = composed
@@ -299,8 +360,8 @@ impl Runtime {
                     Some(path) => {
                         log::info!("屏幕标注已留档: {}", path.display());
                         // ★ 用 `stop_quiet()`：中央的位置只够一句话，下面那句"已保存到"
-                        //   要占掉它。目录名由常量拼出（改目录时提示跟着变，不会再出现
-                        //   "提示说 A、文件掉在 B"）。
+                        // 要占掉它。目录名由常量拼出（改目录时提示跟着变，不会再出现
+                        // "提示说 A、文件掉在 B"）。
                         self.drawing.stop_quiet();
                         self.action_notify.show(&format!(
                             "已保存到　temp\\{}",
@@ -308,8 +369,8 @@ impl Runtime {
                         ));
                     }
                     // ★ 什么都没画 → `compose_annotation` 返回 `None`，这是**正常**路径
-                    //   （不留"和桌面一模一样"的文件），不是错误。只有"画过东西却没存成"
-                    //   才值得进日志。
+                    // （不留"和桌面一模一样"的文件），不是错误。只有"画过东西却没存成"
+                    // 才值得进日志。
                     None => {
                         if had_ink {
                             log::warn!("屏幕标注退出留档失败（合成或 PNG 编码失败）");
@@ -320,8 +381,8 @@ impl Runtime {
                     }
                 }
                 // ★ 会话里现抓的整屏底图已经进了渲染图片缓存（`render::IMG_CACHE`，
-                //   一条 = Rc 8.1MB + WImage 8.1MB）。退出即清：缓存外的 Rc 已随 stop
-                //   释放，没人再画得出那张图 —— 不清就是"开关三次 20→70MB"的泄漏。
+                // 一条 = Rc 8.1MB + WImage 8.1MB）。退出即清：缓存外的 Rc 已随 stop
+                // 释放，没人再画得出那张图 —— 不清就是"开关三次 20→70MB"的泄漏。
                 crate::runtime::render::clear_image_cache();
             }
         }
@@ -330,9 +391,9 @@ impl Runtime {
     /// 屏幕标注 / 白板的产物：**离屏合成**（底图 + 墨迹）→ 非预乘 RGBA。
     ///
     /// ★ 不抓屏（旧做法，已弃）：抓屏要么在屏上留 150ms 的"无工具栏帧"（用户看着工具栏
-    ///   闪一下），要么把退出推迟到抓捕完成 —— 而退出是即时语义；更糟的是它拍到的是**屏幕**，
-    ///   会把此刻盖在上面的别的窗口、以及我们自己的工具栏一起拍进产物。离屏合成与屏上
-    ///   **同源**（同一个 `Backdrop::paint_into` + 同一份笔迹指令表），且不需要任何等待。
+    /// 闪一下），要么把退出推迟到抓捕完成 —— 而退出是即时语义；更糟的是它拍到的是**屏幕**，
+    /// 会把此刻盖在上面的别的窗口、以及我们自己的工具栏一起拍进产物。离屏合成与屏上
+    /// **同源**（同一个 `Backdrop::paint_into` + 同一份笔迹指令表），且不需要任何等待。
     ///
     /// 什么都没画时返回 `None`（退出留档的判据：不留"和桌面一模一样"的文件）。
     pub(crate) fn compose_annotation(&mut self) -> Option<RgbaBitmap> {
@@ -340,8 +401,8 @@ impl Runtime {
             return None;
         }
         // ★ 透明幕布：画的时候手里没有底图，出图前补一张"此刻的桌面"（藏在
-        //   `platform::screenshot::grab_hiding` 里：先藏掉覆盖层再抓，否则工具栏会被
-        //   拍进产物 —— 旧的"抓屏派"就是这么被否掉的）。抓不到就照旧只出墨迹。
+        // `platform::screenshot::grab_hiding` 里：先藏掉覆盖层再抓，否则工具栏会被
+        // 拍进产物 —— 旧的"抓屏派"就是这么被否掉的）。抓不到就照旧只出墨迹。
         if self.drawing.needs_live_backdrop() {
             let title = crate::platform::topmost::OVERLAY_TITLE;
             match crate::platform::screenshot::grab_hiding(title, self.screen) {
@@ -380,10 +441,10 @@ impl Runtime {
     /// 把一张待存盘的图交给 UI 线程去弹「另存为」（本帧只登记，不弹框）。
     ///
     /// ★ 为什么不能就地弹：原生对话框自带消息泵、会阻塞到松手为止，而本函数是**在
-    ///   `frame()` 里**跑的 —— 那时 `&mut Runtime` 还被借用着，对话框一旦抽消息，
-    ///   覆盖层的窗口过程就会回来再借一次同一份状态（windui 铁律 6）。所以登记 + 发一条
-    ///   `UiMsg`，由 UI 线程的事件分发点 `ctx.defer_blocking` 去执行（与「贴图 Ctrl+S」
-    ///   同款，见 `overlay::toasts::save_shot_as`）。
+    /// `frame()` 里**跑的 —— 那时 `&mut Runtime` 还被借用着，对话框一旦抽消息，
+    /// 覆盖层的窗口过程就会回来再借一次同一份状态（windui 铁律 6）。所以登记 + 发一条
+    /// `UiMsg`，由 UI 线程的事件分发点 `ctx.defer_blocking` 去执行（与「贴图 Ctrl+S」
+    /// 同款，见 `overlay::toasts::save_shot_as`）。
     pub(crate) fn stash_save_as(&mut self, bmp: &RgbaBitmap, prefix: &str) {
         let Some(shot) = crate::core::backdrop::bitmap_to_shot(bmp) else {
             log::warn!("另存为：位图无法转回帧格式");
@@ -416,9 +477,9 @@ impl Runtime {
             self.screen,
         );
         // ★ 画布就是**刚才框选用的那张冻结帧**（不是现抓一帧）：用户看到的、以及即将被裁进
-        //   图片的，是开始截图那一刻的画面。另抓一帧会晚于它，笔迹就落在与图片对不上的位置
-        //   上（表现是"我画的圈没圈住那个按钮"）。这也是"截图与屏幕标注在本质上是同一个
-        //   函数"最直白的体现：同一份底图，只换了入口。
+        // 图片的，是开始截图那一刻的画面。另抓一帧会晚于它，笔迹就落在与图片对不上的位置
+        // 上（表现是"我画的圈没圈住那个按钮"）。这也是"截图与屏幕标注在本质上是同一个
+        // 函数"最直白的体现：同一份底图，只换了入口。
         self.drawing
             .start_with_backdrop(Backdrop::Frozen(frame.clone()), sel_rect(sel));
         self.edit = Some(ShotEdit::new(sel, frame, pin));
@@ -440,10 +501,10 @@ impl Runtime {
     /// # `save_as`：要不要再弹一次原生对话框
     ///
     /// - `true` = 工具栏「保存」：除了默认位置的留档，还要让用户挑落点。两者不冲突 ——
-    ///   默认留档是"程序自己产生的东西有个固定落点"（便于排查回溯），另存为是"我要的这份
-    ///   放哪儿"。
-    /// - `false` = 工具栏那颗打勾「完成」（★ 2026-10-03）：用户已经明确说过"就这张"，
-    ///   再弹框是**多余的第二次确认**——这正是用户报"底部只有退出、没有 OK"时缺的那一档。
+    /// 默认留档是"程序自己产生的东西有个固定落点"（便于排查回溯），另存为是"我要的这份
+    /// 放哪儿"。
+    /// - `false` = 工具栏那颗打勾「完成」（★ ）：用户已经明确说过"就这张"，
+    /// 再弹框是**多余的第二次确认**——这正是用户报"底部只有退出、没有 OK"时缺的那一档。
     ///
     /// 除这一句以外两条路**完全一致**（同一段合成、同一串副作用），所以差异收在参数里，
     /// 不在这里分叉成两份实现。
@@ -452,17 +513,55 @@ impl Runtime {
             return;
         };
         // ★ 先取材再收工：`stop()` 会清掉笔迹历史（顺带释放那张 8–33 MB 的冻结帧），
-        //   顺序反了就合成出一张干干净净的底图 —— 用户画的东西全没了。
+        // 顺序反了就合成出一张干干净净的底图 —— 用户画的东西全没了。
         let mut ink = DrawList::new();
         self.drawing.controller().draw_annotations_into(&mut ink);
         self.drawing.controller_mut().stop();
         self.region_magnifier.hide();
 
-        let Some(bmp) = shot_edit::compose(&e, &ink, self.screen) else {
+        // ★ 选区贴着某个窗口外框时，用 WGC 抓窗口本体当底图（边框本色 + 圆角 alpha）；
+        // 抓不到/尺寸不符/没贴窗框 → 回退 GDI 冻结帧。与直接截图（snap.rs）同款纪律。
+        // Ctrl 编辑态以前一律走 GDI，用户报"直接捕获窗口平滑、Ctrl+选框不干净"——
+        // 两条路像素来源不同，这里对齐。
+        let (fx, fy, fw, fh) = e.frame_rect(self.screen).unwrap_or((0, 0, 0, 0));
+        let wgc_base = if fw > 0 && fh > 0 {
+            crate::platform::window_probe::window_at_rect(ScreenRect::new(
+                fx + self.screen.x,
+                fy + self.screen.y,
+                fw,
+                fh,
+            ))
+            .and_then(|hwnd| {
+                match crate::platform::wgc_capture::capture_window(hwnd) {
+                    Ok(mut bmp) => {
+                        if bmp.w as i32 != fw || bmp.h as i32 != fh {
+                            log::warn!("WGC 编辑态产物尺寸不符，回退 GDI");
+                            return None;
+                        }
+                        let radius = crate::platform::wgc_capture::window_corner_radius(hwnd);
+                        crate::platform::wgc_capture::apply_corner_mask(&mut bmp, radius);
+                        Some(bmp)
+                    }
+                    Err(e) => {
+                        log::warn!("WGC 编辑态捕获失败（{e}），回退 GDI 裁剪");
+                        None
+                    }
+                }
+            })
+        } else {
+            None
+        };
+        let Some(bmp) = wgc_base
+            .and_then(|base| shot_edit::compose_with_base(&e, &ink, self.screen, base))
+            .or_else(|| shot_edit::compose(&e, &ink, self.screen))
+        else {
             log::warn!("截图编辑产物合成失败（选区与冻结帧不相交）");
             self.action_notify.show("截图失败");
             return;
         };
+        // 编辑态也是截图（用户口径"每次截图完成后"）：与 `confirm_snap` 同一档位、
+        // 同一 1px 语义，加在剪贴板 / 留档 / 入环之前。
+        let bmp = bordered_by_cfg(bmp, &self.config.screenshot);
         // 合成结果本身就是非预乘 RGBA：剪贴板与留档直接吃它，不再转一份 Shot。
         if let Err(err) = screenshot::to_clipboard_rgba(&bmp) {
             log::warn!("截图编辑写入剪贴板失败: {err}");
@@ -479,10 +578,17 @@ impl Runtime {
         let path = dir.join(format!("CurSeen_{}.png", timestamp()));
         let saved = screenshot::save_png_rgba_fast(&bmp, &path).is_ok();
 
-        // 入环（+ 按需立刻贴图）：原位取**世界**坐标的选区，贴图窗才会落在用户框的那一块上。
-        let origin = e.region();
+        // 入环（+ 按需立刻贴图）：`e.region()` 是世界坐标；PinRequest.origin 与普通
+        // 截图一致，使用相对当前冻结帧的坐标，pin_placement 会加回 screen.x/y。
+        let region = e.region();
+        let origin = Rect {
+            x: region.x - self.screen.x as f32,
+            y: region.y - self.screen.y as f32,
+            w: region.w,
+            h: region.h,
+        };
         // ★「保存」那条路还要把同一张图交给另存为对话框（落盘用 `Shot`），先登记；
-        //   「打勾完成」没有对话框，直接把位图移进贴图环——旧路无条件 clone 一份整帧。
+        // 「打勾完成」没有对话框，直接把位图移进贴图环——旧路无条件 clone 一份整帧。
         if save_as {
             self.stash_save_as(&bmp, "CurSeen");
         }
@@ -493,13 +599,17 @@ impl Runtime {
             self.snap.note_shot(content, origin);
         }
         // 白闪：截图成功唯一且不可错过的反馈。紧接着再补一句"存哪儿了"——用户口径
-        // （2026-09-23）：*"截图，Ctrl 进行调整和编辑，同样可以进行保存。但是保存时没有提示。"*
+        // *"截图，Ctrl 进行调整和编辑，同样可以进行保存。但是保存时没有提示。"*
         // 两条是同一对象上的两个通道（白闪是全屏白幕、浮字是中央横幅），可同时存在。
         self.action_notify.flash();
-        self.action_notify.show(&format!(
-            "已保存到　temp\\{}",
-            crate::core::paths::MODULE_SCREENSHOT
-        ));
+        if saved {
+            self.action_notify.show(&format!(
+                "已保存到　temp\\{}",
+                crate::core::paths::MODULE_SCREENSHOT
+            ));
+        } else {
+            self.action_notify.show("截图已交付，但 temp 留档保存失败");
+        }
         log::info!(
             "截图编辑完成：{}×{}（pin={}，留档={saved}，{}）",
             sw,
@@ -553,8 +663,8 @@ impl Runtime {
     /// 覆盖层虽已清 `WS_EX_TRANSPARENT`（`MouseMode::Interactive`），但命中测试最终
     /// 听 `WM_NCHITTEST` 的逐点回答——这里漏了屏幕标注就恒回 `HTTRANSPARENT`，笔的
     /// `WM_POINTER`、`WM_TABLET_QUERYSYSTEMGESTURESTATUS` 全被送进桌面，windui 补丁
-    /// 092/093 成了死代码，起笔只能等翻译层迟到 ~0.5s 的鼠标副本（数位板"起笔延迟"
-    /// 四报的最终根因，2026-09-29 定位）。鼠标不走此路也正常：`WH_MOUSE_LL` 不经
+    /// 092/093 成了死代码，笔只能等翻译层迟到 ~0.5s 的鼠标副本（数位板"起笔延迟"
+    /// 四报的最终根因，定位）。鼠标不走此路也正常：`WH_MOUSE_LL` 不经
     /// 命中测试，这就是它一直没暴露本洞的原因。
     pub fn drawing_owns_pointer(&self) -> bool {
         !matches!(
@@ -605,9 +715,9 @@ impl Runtime {
                 ..
             } => {
                 // ★ 工具栏优先：工具条与选区边框带**可能重叠**（选区几乎铺满屏幕时它会退回
-                //   屏幕底边，而选区底边很可能正好压在那里）。点在按钮上就**放行**，让画笔
-                //   去执行那个动作；否则这一下会被当成"拖动选区"吃掉 —— 表现为"某些位置上
-                //   的按钮点不动"，而用户完全看不出原因（工具栏明明画在那儿）。
+                // 屏幕底边，而选区底边很可能正好压在那里）。点在按钮上就**放行**，让画笔
+                // 去执行那个动作；否则这一下会被当成"拖动选区"吃掉 —— 表现为"某些位置上
+                // 的按钮点不动"，而用户完全看不出原因（工具栏明明画在那儿）。
                 if self.drawing.toolbar_hit(Point {
                     x: x as f32,
                     y: y as f32,
@@ -635,7 +745,7 @@ impl Runtime {
                 if let Some(e) = self.edit.as_mut() {
                     apply_zone(&mut e.sel, screen, zone, x - lx, y - ly);
                     // ★ 增量语义：每一步以上一步的**终点**为基准。一次性算总位移会在丢帧时
-                    //   把选区推到位移的两倍处（与 `gif_resize_or_move` 同一条理由）。
+                    // 把选区推到位移的两倍处（与 `gif_resize_or_move` 同一条理由）。
                     e.drag = Some((zone, x, y));
                 }
                 true
@@ -667,9 +777,9 @@ impl Runtime {
     /// **一次区域选择会话是否开着**（见 `SnapMgr::is_pending`）。
     ///
     /// ★ 光标放大镜的**所有权判据**：会话在跑时归区域选择窗（源 = 它那份冻结帧），
-    ///   否则归主覆盖层（GIF 调整阶段，源 = 实时抓屏）。两边同时出帧时必须二选一 ——
-    ///   主覆盖层能不能出帧取决于用户开没开拖尾/标注之类的功能，靠"它大概在 park 吧"
-    ///   来分工是不可靠的。
+    /// 否则归主覆盖层（GIF 调整阶段，源 = 实时抓屏）。两边同时出帧时必须二选一 ——
+    /// 主覆盖层能不能出帧取决于用户开没开拖尾/标注之类的功能，靠"它大概在 park 吧"
+    /// 来分工是不可靠的。
     pub fn region_session_open(&self) -> bool {
         self.snap.is_pending()
     }
@@ -684,7 +794,7 @@ impl Runtime {
     /// 贴图快捷键：把剪贴板历史里的一条图文钉到桌面，**按历史顺序**（新→旧，翻到
     /// 深度上限绕回最新）。
     ///
-    /// ★★ 2026-11-11 换源（用户报）：素材原来只有"本次运行攒的贴图环"——环靠 250ms
+    /// ★★ 换源（用户报）：素材原来只有"本次运行攒的贴图环"——环靠 250ms
     /// 轮询碰运气收内容，进程一重启就空，于是连续按贴图键只会在那一两条之间来回
     /// （用户原话："结果却只是重复贴图同一段文字"）。现在素材直接取**剪贴板历史**
     /// （`platform::clipboard_history::pin_items`）：那里本来就按复制顺序存着全部图文，
@@ -766,8 +876,8 @@ impl Runtime {
     /// 直接沿环回溯——那张已经在环里且带着原位。
     fn pin_from_ring(&mut self, cur: u32) {
         // ★ 剪贴板里如果就是"我们自己刚截的那张"，**不要读**：它已经在环里且带着原位。
-        //   把 `None` 交给状态机 = "剪贴板没有新东西"，于是沿环回溯到那张截图，原位还在
-        //   （用户口径 2：纯截图后按贴图键必须落回截图那一块，而不是屏幕正中）。
+        // 把 `None` 交给状态机 = "剪贴板没有新东西"，于是沿环回溯到那张截图，原位还在
+        // （用户口径 2：纯截图后按贴图键必须落回截图那一块，而不是屏幕正中）。
         let clip = if self.own_clip_seq == Some(cur) {
             None
         } else {
@@ -801,6 +911,9 @@ impl Runtime {
     /// 区域选择窗关闭 → 取消（幂等）。
     pub fn snap_cancel(&mut self) {
         self.snap.cancel();
+        // Alt+F4 / 系统菜单关闭不一定经过 region 自己的 cancel()；在这里统一兜底，
+        // 避免独立置顶放大镜在覆盖层停止重绘后仍留在屏幕上。
+        self.region_magnifier.hide();
     }
 
     // ─── 叠层（截图 / 屏幕注释共用）──
@@ -913,17 +1026,17 @@ impl Runtime {
     /// 只读一个 u32 序列号，比读一次图文内容便宜几个数量级，所以可以挂在既有的 250ms
     /// 对账上而不付任何代价。没变的序列号直接跳过。
     ///
-    /// ★ 只在**剪贴板模块关着**时才有意义（2026-11-11）：模块开着时贴图素材直接来自
+    /// ★ 只在**剪贴板模块关着**时才有意义：模块开着时贴图素材直接来自
     /// 剪贴板历史（历史线程按 `WM_CLIPBOARDUPDATE` 逐条收，不漏不重），再由这里读一遍
     /// 等于把同一张图解码两次，还会因"文本优先"把浏览器复制来的图认成一段文字
     /// （用户报的"贴图只是一段文字"里就有这一层）。所以模块一开，这段整个跳过。
     ///
     /// 两个贴图快捷键都停用时同样跳过：没有任何出口能用上这些内容，不必积累。
     pub(crate) fn poll_clipboard(&mut self) {
-        // ★ 截图总开关关着就整段跳过（2026-10-24）：贴图/贴剪贴板快捷键的派发在
-        //   `handle_action_key` 里同样受 `screenshot.enabled` 管（`input.rs`），关着时
-        //   没有任何出口能用上这里收进来的内容。此前只判快捷键非空，关掉截图后仍每
-        //   250ms 读剪贴板、继续往贴图环里囤位图。
+        // ★ 截图总开关关着就整段跳过：贴图/贴剪贴板快捷键的派发在
+        // `handle_action_key` 里同样受 `screenshot.enabled` 管（`input.rs`），关着时
+        // 没有任何出口能用上这里收进来的内容。此前只判快捷键非空，关掉截图后仍每
+        // 250ms 读剪贴板、继续往贴图环里囤位图。
         if !self.config.screenshot.enabled {
             return;
         }
@@ -954,7 +1067,7 @@ mod tests {
     use super::*;
     use crate::runtime::tests_kit::*;
 
-    /// ★ 截图总开关是贴图环轮询的总闸（2026-10-24，用户报「全关还有东西在跑」）：
+    /// ★ 截图总开关是贴图环轮询的总闸：
     /// 关着时连剪贴板序列号都不该读。开的那一半必须有反应——否则这条门写成恒
     /// `return` 也是绿的（对照臂）。
     #[test]
@@ -987,9 +1100,82 @@ mod tests {
             .unwrap_or(0)
     }
 
+    /// ★ 截图自动加边框：档位 `none` → 产物原样（零拷贝语义下宽高不变）；
+    /// `single` → +2px、外圈是第一层色；`double` → +4px、黑圈白圈各就各位。
+    /// 毒色串兜底出厂色而不是让截图失效。出厂档位必须是"无"。
+    #[test]
+    fn output_border_follows_config() {
+        let bmp = Rc::new(RgbaBitmap::new(4, 2, vec![9u8; 4 * 2 * 4]).expect("位图"));
+        // 空对象反序列化 = 全字段出厂值（serde default），顺带锁住"出厂无边框"。
+        let mut cfg: crate::core::config::ScreenshotSettings =
+            serde_json::from_str("{}").expect("全默认字段应可空对象反序列化");
+        assert_eq!(cfg.border_mode, "none", "出厂必须是「无」");
+        let out = with_output_border(bmp.clone(), &cfg);
+        assert_eq!((out.w, out.h, out == bmp), (4, 2, true), "无 = 原样");
+
+        cfg.border_mode = "single".into();
+        cfg.border_color = "#112233".into();
+        let out = with_output_border(bmp.clone(), &cfg);
+        assert_eq!((out.w, out.h), (6, 4), "单层四周各 +1px");
+        let px = |b: &RgbaBitmap, x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * b.w + x) * 4) as usize;
+            b.rgba[i..i + 4].try_into().expect("4 字节")
+        };
+        assert_eq!(px(&out, 0, 0), [0x11, 0x22, 0x33, 255], "角 = 第一层色");
+        assert_eq!(px(&out, 1, 1), [9, 9, 9, 9], "中心保留原图");
+
+        cfg.border_mode = "double".into();
+        cfg.border_color_outer = "#FEDCBA".into();
+        let out = with_output_border(bmp.clone(), &cfg);
+        assert_eq!((out.w, out.h), (8, 6), "双层四周各 +2px");
+        assert_eq!(px(&out, 0, 0), [0xFE, 0xDC, 0xBA, 255], "最外圈 = 第二层色");
+        assert_eq!(px(&out, 1, 1), [0x11, 0x22, 0x33, 255], "次圈 = 第一层色");
+        assert_eq!(px(&out, 2, 2), [9, 9, 9, 9], "中心保留原图");
+    }
+
+    /// 毒色串兜底：解析不了各退**出厂色**（第一层黑、第二层白；功能照常，颜色降级），
+    /// 绝不让截图链路失败。
+    #[test]
+    fn border_color_falls_back_on_garbage() {
+        let black = crate::core::color::Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let white = crate::core::color::Rgba {
+            r: 255,
+            g: 255,
+            b: 255,
+            a: 255,
+        };
+        assert_eq!(hex_rgba_or("不是颜色", black), black);
+        assert_eq!(hex_rgba_or("#GGGGGG", white), white);
+        assert_eq!(hex_rgba_or("#00FF00", black).g, 255, "合法串必须原样解析");
+    }
+
+    /// ★ GIF 边框是**独立配置**（用户口径："我们只是复用那些 UI 和函数，
+    /// 而不是让截图控制 gif"）：出厂"无" + 黑/白，且改 GIF 的档位**不碰**截图那份。
+    #[test]
+    fn gif_border_config_is_independent() {
+        let mut cfg: crate::core::config::Config =
+            serde_json::from_str("{}").expect("全默认字段应可空对象反序列化");
+        assert_eq!(cfg.gif.border_mode, "none", "GIF 边框出厂必须是「无」");
+        assert_eq!(cfg.gif.border_color, "#000000");
+        assert_eq!(cfg.gif.border_color_outer, "#FFFFFF");
+
+        // 改 GIF 的不碰截图的（两份字段，只共用档位表与解析函数）。
+        cfg.gif.border_mode = "double".into();
+        cfg.screenshot.border_mode = "none".into();
+        assert_ne!(
+            cfg.gif.border_mode, cfg.screenshot.border_mode,
+            "独立配置：两边必须能各存各的"
+        );
+    }
+
     /// ★★ 回归锁：GIF 选框确认**只交矩形**，不能碰截图出口的两件事。
     ///
-    /// 缺陷现场（2026-10-24 静态审查 + 探针复现）：剪贴板写入与 `temp/screenshot` 留档
+    /// 缺陷现场（静态审查 + 探针复现）：剪贴板写入与 `temp/screenshot` 留档
     /// 排在 `match mode` 之前，于是每次确认 GIF 选框都会把用户剪贴板换成一张裁剪图，
     /// 并留下一个用户不会用到的 PNG。
     ///
@@ -999,7 +1185,7 @@ mod tests {
     /// - PNG 数量：`save_png_rgba_fast` 真的没被调用。
     ///
     /// ★ 不断言全局剪贴板序列号：本机是共享桌面，别的进程改剪贴板会让它假红；本 Runtime
-    ///   的记账字段才是"这一笔是谁写的"的判据。
+    /// 的记账字段才是"这一笔是谁写的"的判据。
     #[test]
     fn gif_confirm_only_arms_the_selector() {
         let mut rt = drawing_only();
@@ -1034,7 +1220,7 @@ mod tests {
 
     /// ★★ 任务 2 的回归锁：编辑态两条确认出口的**唯一差别是弹不弹原生框**。
     ///
-    /// 2026-10-03 用户口径："截图，如果进入编辑状态。底部是不是要有打勾选项？表示OK了？
+    /// 用户口径："截图，如果进入编辑状态。底部是不是要有打勾选项？表示OK了？
     /// 现在只有退出选项。" —— 打勾「完成」就是为了补上"不弹框的那条路"。
     ///
     /// 这条必须钉住 `pending_save_as`（弹框的唯一入口）：两边**产物完全一样**（都进
@@ -1060,7 +1246,7 @@ mod tests {
         rt2.confirm_shot_edit(true);
         assert!(
             rt2.take_pending_save_as().is_some(),
-            "「保存」= 另存为，必须弹框（用户 2026-09-23 口径）"
+            "「保存」= 另存为，必须弹框（用户口径）"
         );
     }
 
@@ -1105,6 +1291,76 @@ mod tests {
         assert!(
             !rt.drawing.controller().is_drawing(),
             "取消后画笔不该还停在 ShotEdit 档"
+        );
+    }
+
+    /// ★ 编辑态方向键微调（用户口径："方向键之类的，都是我们按了 ctrl，
+    /// 可以调整选框时用的"）：裸键 1px、Shift = 10px、长按连发（`repeated`）逐次生效，
+    /// 越界钳在屏内；Enter **彻底不认**（用户口径"按下 enter 键不应该有
+    /// 反应"——既不确认也不取消，选区纹丝不动）。
+    #[test]
+    fn edit_state_arrow_keys_nudge_the_selection() {
+        let key = |c: KeyCode, shift: bool, repeated: bool| InputEvent::KeyDown {
+            key: c,
+            mods: if shift {
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::default()
+                }
+            } else {
+                Modifiers::default()
+            },
+            repeated,
+            time_ms: 0,
+        };
+
+        let mut rt = drawing_only();
+        enter_edit(&mut rt, ScreenRect::new(100, 100, 200, 150));
+
+        // ① 裸方向键：每按一次 1px。
+        rt.handle_action_key(&key(KeyCode::Right, false, false));
+        assert_eq!(
+            rt.shot_edit_selection(),
+            Some(ScreenRect::new(101, 100, 200, 150)),
+            "→ 应右移 1px"
+        );
+        // ② Shift+方向：一次 10px。
+        rt.handle_action_key(&key(KeyCode::Down, true, false));
+        assert_eq!(
+            rt.shot_edit_selection(),
+            Some(ScreenRect::new(101, 110, 200, 150)),
+            "Shift+↓ 应下移 10px"
+        );
+        // ③ 长按连发逐次生效（`repeated=true` 不被动作键早退拦下）。
+        for _ in 0..3 {
+            rt.handle_action_key(&key(KeyCode::Left, false, true));
+        }
+        assert_eq!(
+            rt.shot_edit_selection(),
+            Some(ScreenRect::new(98, 110, 200, 150)),
+            "← 长按 3 次应左移 3px"
+        );
+        // ④ Enter 在编辑态什么都不做（用户口径）。
+        rt.handle_action_key(&key(KeyCode::Enter, false, false));
+        assert_eq!(
+            rt.shot_edit_selection(),
+            Some(ScreenRect::new(98, 110, 200, 150)),
+            "Enter 不该动选区"
+        );
+        assert!(
+            rt.shot_edit_active(),
+            "Enter 也不该把编辑态收掉（用户口径）"
+        );
+        // ⑤ 越界钳制：把选区推到左边缘再按 ←，x 钳在 0。
+        let mut rt2 = drawing_only();
+        enter_edit(&mut rt2, ScreenRect::new(3, 500, 200, 150));
+        for _ in 0..5 {
+            rt2.handle_action_key(&key(KeyCode::Left, false, true));
+        }
+        assert_eq!(
+            rt2.shot_edit_selection(),
+            Some(ScreenRect::new(0, 500, 200, 150)),
+            "越界必须钳在屏内"
         );
     }
 

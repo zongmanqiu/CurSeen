@@ -104,12 +104,32 @@ pub fn matches(spec: &str, key: KeyCode, mods: Modifiers) -> bool {
         // 而配置形如 "Ctrl"（只写修饰键）的快捷键是误配置，不该被激活。
         return false;
     }
+    // ★ 零分配预过滤：主键 token 必须出现在 spec 的某个段里，
+    // 否则直接早退——`handle_action_key` 的判定链每键要问十几个 spec，旧的
+    // 每次都付 normalize（split + sort + join，两三次分配）全价，长按自动
+    // 重复时每秒几百次白付。
+    // 预过滤只是"够不够格去精确比较"的守门员：pressed 串的主键 token 与 spec
+    // 的段集交集为空时，normalize 后的全等必然为假，所以语义零变化（判定
+    // 本身仍是 normalize + pressed 全等；见 tests 的对拍测试）。
+    let token = key_token(key, mods.shift);
+    if token.is_empty() {
+        return false;
+    }
+    if !spec_mentions_token(spec, &token) {
+        return false;
+    }
     let target = normalize(spec);
     if target.is_empty() {
         return false;
     }
     let hit = pressed(key, mods);
     !hit.is_empty() && hit == target
+}
+
+/// spec 的段里是否有主键 token（ASCII 大小写无关、去空白），零分配。
+fn spec_mentions_token(spec: &str, token: &str) -> bool {
+    spec.split('+')
+        .any(|p| p.trim().eq_ignore_ascii_case(token))
 }
 
 /// 「同一个快捷键再按住 Ctrl」的规格串；该快捷键本身不可能有 Ctrl 变体时返回**空串**。
@@ -281,16 +301,16 @@ pub enum DrawingAction {
     Ellipse,
     Text,
     Mosaic,
-    /// 序号贴纸（2026-10-01）：切到 `Tool::Stamp`，点一下盖一个带编号的圈。
+    /// 序号贴纸：切到 `Tool::Stamp`，点一下盖一个带编号的圈。
     Stamp,
 }
 
 /// 屏幕标注「有快捷键的工具」的**唯一全序**（= 工具栏前三组扁平展开后的按钮序）。
 ///
 /// ★ 三处界面都按这张表排：工具栏按钮序、屏幕页「快捷键」子卡的行序、设置页「快捷键」
-///   集合表的行序。顺序只写一份、其余两处照抄，是 2026-10-01 用户口径（"快捷键顺序要和
-///   工具栏一样"）落地的做法——三处各写一份迟早走偏，而走偏的表现是"按 4 键切到马赛克
-///   而不是橡皮"这种最难查的错：每一处都单独看是"排好了"的。
+/// 集合表的行序。顺序只写一份、其余两处照抄，是用户口径（"快捷键顺序要和
+/// 工具栏一样"）落地的做法——三处各写一份迟早走偏，而走偏的表现是"按 4 键切到马赛克
+/// 而不是橡皮"这种最难查的错：每一处都单独看是"排好了"的。
 ///
 /// 前两位（`ToggleScreen` / `ToggleWhiteboard`）是开关、不是工具，故不在此表内——
 /// 它们永远排在工具前面（开关是进这层的方式，不该挤占工具的位置）。
@@ -315,7 +335,7 @@ pub fn match_drawing(
     hotkeys: &DrawingHotkeys,
 ) -> Option<DrawingAction> {
     // ★ 表的行序与 [`DRAW_TOOL_ORDER`] 一致（工具在前、两把开关在最前）——出厂值互不相
-    //   同，顺序只决定"同一把键绑到两个动作时谁赢"，但保持同一份顺序省得两头查。
+    // 同，顺序只决定"同一把键绑到两个动作时谁赢"，但保持同一份顺序省得两头查。
     let table: [(&str, DrawingAction); 13] = [
         (&hotkeys.draw_hk_screen, DrawingAction::ToggleScreen),
         (&hotkeys.draw_hk_white, DrawingAction::ToggleWhiteboard),
@@ -531,8 +551,8 @@ mod tests {
         ));
     }
 
-    /// ★ 全局热键的裸键白名单（2026-10-01）：带修饰键放行；裸键只认 F1..F24 /
-    ///   PrtSc / Pause / ScrollLock；空串 = 停用恒真。
+    /// ★ 全局热键的裸键白名单：带修饰键放行；裸键只认 F1..F24 /
+    /// PrtSc / Pause / ScrollLock；空串 = 停用恒真。
     ///
     /// 分辨力集中在「裸字母 / 裸数字 / 裸 ESC 必须拒」——那正是"打字时每次按下都触发"
     /// 的事故形态。数字被拒也再次钉住了工具键走 [`global_safe`] 的**调用点约束**：
@@ -618,7 +638,7 @@ mod tests {
         );
     }
 
-    /// ★ 「序号」快捷键（2026-10-01）：**出厂留空 = 停用**，填了才切到序号工具。
+    /// ★ 「序号」快捷键：**出厂留空 = 停用**，填了才切到序号工具。
     ///
     /// 这条门的分辨力全在最后那个 `None`：若哪天 `match_drawing` 的表忘了补 `Stamp` 槽
     /// （槽数对不上会直接编译错，但"补了槽没补字段"是静默的），用户配完这把键会"点了没反应"。
@@ -640,5 +660,73 @@ mod tests {
             match_drawing(KeyCode::Char('n'), mods(false, true, false, false), &hk),
             Some(DrawingAction::Stamp)
         );
+    }
+
+    /// ★ 预过滤与老实现语义对拍：`matches` 现在先查“主键 token 是否
+    /// 出现在 spec 段里”再 normalize，判定结果必须与无预过滤的参考实现全等。
+    /// spec 集特意覆盖：大小写/空白/顺序变体、纯修饰键、多主键、空串。
+    #[test]
+    fn prefilter_matches_reference_semantics() {
+        fn reference(spec: &str, key: KeyCode, m: Modifiers) -> bool {
+            if is_modifier_key(key) {
+                return false;
+            }
+            let target = normalize(spec);
+            if target.is_empty() {
+                return false;
+            }
+            let hit = pressed(key, m);
+            !hit.is_empty() && hit == target
+        }
+        let specs = [
+            "",
+            "   ",
+            "Alt+G",
+            "alt+g",
+            "ALT + G",
+            "G+ALT",
+            "Shift + Ctrl + D",
+            "Ctrl+Alt+Q",
+            "F3",
+            "f11",
+            "CTRL",
+            "Ctrl+Ctrl",
+            "A+B",
+            "1",
+            "Ctrl+Ctrl+D",
+            "Ctrl+Shift+1",
+        ];
+        let keys = [
+            KeyCode::Char('g'),
+            KeyCode::Char('d'),
+            KeyCode::Char('a'),
+            KeyCode::Char('1'),
+            KeyCode::Char('!'),
+            KeyCode::Char('Q'),
+            KeyCode::F(3),
+            KeyCode::F(11),
+            KeyCode::Enter,
+            KeyCode::Space,
+            KeyCode::LCtrl,
+            KeyCode::RWin,
+        ];
+        for ctrl in [false, true] {
+            for alt in [false, true] {
+                for shift in [false, true] {
+                    for win in [false, true] {
+                        let m = mods(ctrl, alt, shift, win);
+                        for key in keys {
+                            for spec in specs {
+                                assert_eq!(
+                                    matches(spec, key, m),
+                                    reference(spec, key, m),
+                                    "spec={spec:?} key={key:?} mods=({ctrl},{alt},{shift},{win})"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

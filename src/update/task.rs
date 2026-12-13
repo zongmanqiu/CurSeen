@@ -24,7 +24,7 @@ use windui::prelude::Sender;
 use crate::core::events::{UiMsg, UpdateEvent};
 use crate::update::{downloader, manifest, Version};
 
-/// ★ 检查 / 下载各只允许**一个**在跑（2026-09-30）。
+/// ★ 检查 / 下载各只允许**一个**在跑。
 ///
 /// 连点「检查更新」会起多条 `curseen-update` 线程、重复发 `CheckStarted`；下载更糟——两条
 /// 线程往**同一个** zip 路径写。二者都是"按下即有副作用、跑到不完不算完"，去重放在编排层
@@ -85,7 +85,7 @@ pub fn start_check(
 /// `urls` 顺序 = 先首选源、再备用源（可有一条空串）。首选源连不上/传输失败时
 /// **自动换另一路重试**——镜像选择只决定"先试哪个"，这与商店安装、清单拉取的语义一致。
 ///
-/// ★ 下载完**不校验字节**（2026-11-09 用户口径）：地址必须是官方域名、文件名必须是
+/// ★ 下载完**不校验字节**（用户口径）：地址必须是官方域名、文件名必须是
 /// `CurSeen_<版本>.zip`（[`manifest::check`] 已验），HTTPS 传输失败会自己报错。
 /// 曾经的 sha256 比对只会让"重新打包忘了改清单"变成用户点更新后失败。
 pub fn start_download(tx: &Option<Sender<UiMsg>>, urls: &[String; 2]) -> Result<(), String> {
@@ -166,7 +166,7 @@ fn source_label(url: &str) -> &'static str {
 
 /// 起一个分离的更新线程。线程名固定，便于在调试器里认出来。
 ///
-/// ★ 2026-11-28（14.txt 外审）：`spawn` 的 `Result` 不许吞。入口 `start_check` /
+/// ★ `spawn` 的 `Result` 不许吞。入口 `start_check` /
 /// `start_download` 已经返回 `Result`，却在这里只写日志、照旧回 `Ok`——用户点了
 /// 「检查更新」，按钮转了一下又没反应，日志里才有真相（一次我们自己制造的假成功）。
 /// 与 `scripting::ext_runner` 的同类路径对齐：起不来就如实上报。
@@ -263,7 +263,7 @@ mod tests {
         assert!(started < download, "必须先报已开始，再开始下载");
     }
 
-    /// ★ 回归（2026-09-30）：检查 / 下载各只允许一个在跑，第二次 take 必须拿不到——
+    /// ★ 回归：检查 / 下载各只允许一个在跑，第二次 take 必须拿不到——
     /// 否则连点按钮会起多条线程（下载还往同一个 zip 路径写）。
     #[test]
     fn check_and_download_cannot_run_twice() {

@@ -22,7 +22,7 @@ mod migrate;
 #[cfg(test)]
 use composed::*;
 
-pub use composed::{scheme_list, style_list, VkConfig};
+pub use composed::{pet_scheme_list, scheme_list, style_list, VkConfig};
 pub use control::{Bind, ControlDef, ControlGroup, ControlKind, ControlOwner};
 pub use migrate::{
     migrate_hold_to_highlight, migrate_press_sink_to_settings, migrate_scale_to_settings,
@@ -210,7 +210,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// ★ 2026-11-24：皮肤图下拉只落在「按键」卡：同名文件夹里有 PNG 或风格声明了
+    /// ★ 皮肤图下拉只落在「按键」卡：同名文件夹里有 PNG 或风格声明了
     /// image 时出现（选项 = 无 + 文件名，默认 = 风格现值）；都没有则整行隐藏。
     #[test]
     fn skin_choice_control_lists_folder_pngs() {
@@ -344,7 +344,7 @@ mod tests {
         let s = VirtualKeyboardSettings {
             layout: "board".into(),
             style: "decl".into(),
-            // 缩放全局化（2026-11-24）：几何倍率只认 settings.scale；风格里的
+            // 缩放全局化：几何倍率只认 settings.scale；风格里的
             // tokens.scale=9 是故意写的干扰项，若被采纳 unit 会变成 180。
             scale: 2.0,
             ..Default::default()
@@ -534,6 +534,40 @@ mod tests {
     /// catalog），旧映射自我指向 `wasd_gaming` 导致过滤永假、迁移对真实用户
     /// **永不生效**（compose 回退 layouts.first() 且窗口参数留在旧键下静默失效）。
     /// 现在必须显式迁到 ansi_104，并把窗口项重挂到新布局键下。
+    #[test]
+    fn migration_preserves_params_of_other_layouts() {
+        use std::collections::BTreeMap;
+        let dir = temp_dir("migrate_other_layout_params");
+        write(
+            &dir,
+            "ansi_104.layout.json",
+            r##"{"schema":1,"kind":"layout","id":"ansi_104","name":"ANSI 104","rows":[{"keys":[{"code":"A"}]}]}"##,
+        );
+        write(
+            &dir,
+            "ansi_dual.style.json",
+            r##"{"schema":1,"kind":"style","id":"ansi_dual","name":"双色","tokens":{"fill":"#000000FF"}}"##,
+        );
+        let c = load_catalog(&dir);
+        let other = [("defaults.opacity".to_string(), ParamValue::Float(0.42))]
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        let mut s = VirtualKeyboardSettings {
+            layout: "ansi_104_dark".into(),
+            style: "ansi_dual".into(),
+            ..Default::default()
+        };
+        s.params.insert("ansi_104_dark".into(), BTreeMap::new());
+        s.params.insert("custom_layout".into(), other.clone());
+        migrate_style(&mut s, &c);
+        assert_eq!(
+            s.params.get("custom_layout"),
+            Some(&other),
+            "迁移当前布局时不得清空其他布局的参数桶"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn retired_wasd_gaming_migrates_to_ansi_104_with_params_rekeyed() {
         let dir = temp_dir("wasd_migrate");
@@ -931,9 +965,9 @@ mod tests {
             "board.layout.json",
             r##"{"schema":1,"kind":"layout","id":"board","name":"B","rows":[{"keys":[{"code":"A"},{"code":"CapsLock"}]}]}"##,
         );
-        // ★ 2026-11-28（14.txt 外审）：测试名说的是「every_layout × every_style」，
-        //   原来却只有一个 board 布局，只遍历了风格这一维，名不副实。补第二个
-        //   结构不同的布局，形成真笛卡尔积。
+        // ★ 测试名说的是「every_layout × every_style」，
+        // 原来却只有一个 board 布局，只遍历了风格这一维，名不副实。补第二个
+        // 结构不同的布局，形成真笛卡尔积。
         write(
             &dir,
             "board2.layout.json",
@@ -1112,7 +1146,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// 回归（2026-11-24 审查 BUG-1）：面板写入的九宫格切边覆盖键是
+    /// 回归（审查 BUG-1）：面板写入的九宫格切边覆盖键是
     /// `roles.<role>.idle.slice_left/top/right/bottom`，不是风格 JSON 的
     /// `image_slice`。孤儿清理必须认这四个名字，否则用户拖过的切边每次
     /// 启动都被静默删除（当时实测 `ov={}`，覆盖全清）。
@@ -1180,7 +1214,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// 回归（2026-11-24 审查 BUG-1 衍生项）：风格目录有 PNG 但 JSON 未声明 image
+    /// 回归（审查 BUG-1 衍生项）：风格目录有 PNG 但 JSON 未声明 image
     /// 时，面板仍生成皮肤图下拉（controls_of 条件 `!pngs.is_empty()`）。用户选图
     /// 写入 `roles.key.idle.image` 覆盖，孤儿清理不得因"JSON 没声明"而删除——
     /// 判定须与控件生成条件对齐（style_field_is_live）。
@@ -1236,7 +1270,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// 回归（2026-11-24 审查 BUG-9）：全新配置（style_overrides 空）只调了
+    /// 回归（审查 BUG-9）：全新配置（style_overrides 空）只调了
     /// 「按下下沉」（面板写 params["defaults.pressSink"]）时，重启的 migrate_style
     /// 因 !already_migrated 重建 params，pressSink 必须走 kept_window 保留，
     /// 不能被当旧键丢弃（原来 is_window_bind 漏了 PressSink）。
@@ -1276,7 +1310,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// 回归（2026-11-24 用户实测切边重启归零的真凶）：切边控件的 default 必须是
+    /// 回归（用户实测切边重启归零的真凶）：切边控件的 default 必须是
     /// **静态风格声明值**，不能随覆盖追平。否则面板对账只写"与 default 不同"的项，
     /// 覆盖一生效 default 就变成覆盖值 → 下一帧 cur==default → 覆盖被当"回到默认"
     /// 删除 → 重启归 0。此处钉死"插入覆盖后重建控件 default 仍是声明值 0"。
@@ -1357,7 +1391,7 @@ mod tests {
         dir
     }
 
-    /// ★ 2026-11-26 用户实测修：地图风格里角色级「皮肤图」是**死设置**——地图图接管
+    /// ★ 用户实测修：地图风格里角色级「皮肤图」是**死设置**——地图图接管
     /// 键帽底面，渲染层 map 优先于 skin。用户从「皮肤图」下拉选了张图却"无法正常显示"，
     /// 根因就在这里。存量配置里那条覆盖必须**搬进 `tokens.map_image`**（用户选图的意图
     /// 在地图风格里唯一对应地图图），这样已选的图立刻按地图图生效。
@@ -1467,8 +1501,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// ★ 2026-11-26 用户第 1 条：面板行名改「图片」（原来叫「地图图」——
-    ///   实现术语，用户要的是"换这张图"）。行名必须跟着改。
+    /// ★ 用户第 1 条：面板行名改「图片」（原来叫「地图图」——
+    /// 实现术语，用户要的是"换这张图"）。行名必须跟着改。
     #[test]
     fn map_style_picture_row_is_labelled_picture() {
         let dir = map_style_fixture("map-label");
@@ -1488,11 +1522,11 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// ★ 2026-11-26 用户第 4/5 条：地图风格下
-    ///   · 「按键」卡要有**描边色**（画在图之上，是真描边），但**不出按下色**
-    ///     （按下反馈走色相偏移）；
-    ///   · 「鼠标」卡要有**键帽色/描边色/按下色**（鼠标不吃地图图，保持矢量），
-    ///     与皮肤-ddnet 同款——不能是空卡。
+    /// ★ 用户第 4/5 条：地图风格下
+    /// · 「按键」卡要有**描边色**（画在图之上，是真描边），但**不出按下色**
+    /// （按下反馈走色相偏移）；
+    /// · 「鼠标」卡要有**键帽色/描边色/按下色**（鼠标不吃地图图，保持矢量），
+    /// 与皮肤-ddnet 同款——不能是空卡。
     #[test]
     fn map_style_panel_keeps_border_and_mouse_card() {
         let dir = map_style_fixture("map-panel");

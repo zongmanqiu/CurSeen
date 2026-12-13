@@ -3,7 +3,7 @@
 //! # 为什么必须排除
 //!
 //! `DrawCmd::Image` 画回覆盖层时会先抓一块桌面；覆盖层自己是靠 `UpdateLayeredWindow`
-//! 提交的，`BitBlt` 无论带不带 `CAPTUREBLT` 都抓得到（2026-09-20 实测，见
+//! 提交的，`BitBlt` 无论带不带 `CAPTUREBLT` 都抓得到（实测，见
 //! [`crate::platform::screenshot`] 模块头）。不排除的后果就是画中画当初那个
 //! **无限套娃**：镜片把上一帧的自己抓进源图再放大。
 //!
@@ -36,6 +36,8 @@ thread_local! {
     static OVERLAY: Cell<Option<isize>> = const { Cell::new(None) };
     /// 当前是否已排除。
     static EXCLUDED: Cell<bool> = const { Cell::new(false) };
+    /// 上次成功设置 affinity 的窗口；覆盖层重建后句柄变化，必须重设。
+    static APPLIED_HWND: Cell<isize> = const { Cell::new(0) };
     /// 设置失败是否已经警告过（避免每帧刷日志）。
     static WARNED: Cell<bool> = const { Cell::new(false) };
 }
@@ -72,20 +74,19 @@ fn overlay_hwnd() -> Option<HWND> {
 
 /// 开关覆盖层的抓屏排除。返回**目标状态是否已成立**（幂等；窗口不在时视为失败）。
 pub fn set_overlay_excluded(exclude: bool) -> bool {
-    if EXCLUDED.with(Cell::get) == exclude {
-        // 已处于目标态时仍要确认缓存句柄还活着：覆盖层可能因 DPI 变更被重建，
-        // 新窗口**没有**继承旧的捕获策略。只查 IsWindow/重找，不重复设属性。
-        if !exclude || overlay_hwnd().is_some() {
-            return true;
-        }
-    }
     let Some(hwnd) = overlay_hwnd() else {
+        EXCLUDED.with(|c| c.set(false));
+        APPLIED_HWND.with(|c| c.set(0));
         if !WARNED.with(Cell::get) {
             WARNED.with(|c| c.set(true));
             log::warn!("桌面镜片：找不到覆盖层窗口，无法排除自身（本期不做镜片）");
         }
         return false;
     };
+    let raw = hwnd.0 as isize;
+    if EXCLUDED.with(Cell::get) == exclude && APPLIED_HWND.with(Cell::get) == raw {
+        return true;
+    }
     let affinity = if exclude {
         WDA_EXCLUDEFROMCAPTURE
     } else {
@@ -95,6 +96,7 @@ pub fn set_overlay_excluded(exclude: bool) -> bool {
     match unsafe { SetWindowDisplayAffinity(hwnd, affinity) } {
         Ok(()) => {
             EXCLUDED.with(|c| c.set(exclude));
+            APPLIED_HWND.with(|c| c.set(raw));
             true
         }
         Err(e) => {

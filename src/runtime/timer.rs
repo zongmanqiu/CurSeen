@@ -1,8 +1,8 @@
-//! 计时器（`docs/DESIGN.md` §1 #15 的那一块）。
+//! 计时器。
 //!
 //! 核心只是一个状态机：快捷键按下即开始，再按一下即停。
 //!
-//! # 显示位置 / 大小（2026-09-25 起）
+//! # 显示位置 / 大小
 //!
 //! 横幅不再钉死屏幕中央：`TimerSettings` 里有**锚点 + 双向百分比偏移 + 字号**三组配置，
 //! 量纲与画中画 `MagnifierPipSettings` 严格同款（见 [`timer_center`]）。
@@ -43,8 +43,8 @@ impl Runtime {
     /// 停掉计时器并清零。关掉功能开关时也走这里（见 `Runtime::reclaim_disabled_modules`）。
     ///
     /// ★ 单列一个函数，是因为"停止"有三个入口（快捷键、倒计时到点、关开关），而它们
-    ///   必须清**同样**的三样：`timer_running` / `timer_start` / `timer_ms`。
-    ///   漏掉 `timer_start` 的话下次开启会从旧起点算，`timer_ms` 不清则读秒先跳一下。
+    /// 必须清**同样**的三样：`timer_running` / `timer_start` / `timer_ms`。
+    /// 漏掉 `timer_start` 的话下次开启会从旧起点算，`timer_ms` 不清则读秒先跳一下。
     pub(crate) fn stop_timer(&mut self) {
         if !self.timer_running && self.timer_start.is_none() {
             return;

@@ -4,16 +4,16 @@
 //!
 //! ```text
 //! 快捷键（截图 / 截图并贴图）
-//!   → Runtime::begin_snap(mode)     整张虚拟桌面 GDI 冻结帧一次抓取
-//!   → overlay 通道回调开"区域选择窗"（layer::region：冻结帧 + 暗化遮罩 + 框选）
-//!   → 确认（拖拽松手 / 回车）→ Runtime::confirm_snap(rect)
-//!       → 裁剪 → 剪贴板（+ `temp/screenshot` 临时留档）→ 白闪反馈
-//!       → ShotPin 模式追加：入贴图环 + 请求开贴图窗（**带原位**，贴在截图那一块上）
-//!   → 取消（Esc / 单击 / 关窗）→ Runtime::cancel_snap()
+//! → Runtime::begin_snap(mode) 整张虚拟桌面 GDI 冻结帧一次抓取
+//! → overlay 通道回调开"区域选择窗"（layer::region：冻结帧 + 暗化遮罩 + 框选）
+//! → 确认（拖拽松手 / 回车）→ Runtime::confirm_snap(rect)
+//! → 裁剪 → 剪贴板（+ `temp/screenshot` 临时留档）→ 白闪反馈
+//! → ShotPin 模式追加：入贴图环 + 请求开贴图窗（**带原位**，贴在截图那一块上）
+//! → 取消（Esc / 单击 / 关窗）→ Runtime::cancel_snap()
 //!
 //! 快捷键（贴图）
-//!   → Runtime::pin_next()           取剪贴板历史的下一条（新→旧，深度见 pin_ring_cap）
-//!   → overlay 通道回调开"贴图窗"（layer::pin：图片 1:1，带 2px 分层描边）
+//! → Runtime::pin_next() 取剪贴板历史的下一条（新→旧，深度见 pin_ring_cap）
+//! → overlay 通道回调开"贴图窗"（layer::pin：图片 1:1，带 2px 分层描边）
 //! ```
 //!
 //! 落位由**环条目自带的原位**决定（见 [`RingItem`]）：凡是通过本功能截下来的图（纯截图
@@ -23,7 +23,7 @@
 //! 贴图窗的关闭 / 另存为都**只针对选中的那一张**：左键点中即选中（并置顶），
 //! `Esc` 关掉它、`Ctrl+S` 把它另存为 PNG，选中态见 [`SnapMgr::selected_pin`]。
 //!
-//! # 贴图素材从哪来（2026-11-11 换源）
+//! # 贴图素材从哪来（换源）
 //!
 //! **剪贴板模块开着**（出厂默认的用法）：素材 = 剪贴板历史
 //! （`platform::clipboard_history::pin_items`）。历史按复制顺序存着全部图文，重启后
@@ -41,8 +41,8 @@
 //!
 //! - 每次贴出的内容入环（`Rc` 共享位图，不复制像素）；环容量 [`PIN_RING_CAP`]，超出淘汰最旧。
 //! - 剪贴板内容由 `clipboard::sequence_number()` 轮询补收（见 `Runtime::poll_clipboard`），
-//!   所以**两次按键之间复制的内容也会进环**。剪贴板模块开着时这条轮询整段跳过
-//!   （历史比轮询更全，也不必把同一张图解码两次）。
+//! 所以**两次按键之间复制的内容也会进环**。剪贴板模块开着时这条轮询整段跳过
+//! （历史比轮询更全，也不必把同一张图解码两次）。
 //! - 游标是**距环尾的偏移**，不是绝对下标：淘汰头部不影响语义。
 //!
 //! 图像条目判同只比对尺寸 + 像素（`Rc::ptr_eq` 先短路，同一份位图不会走逐字节比较）。
@@ -55,7 +55,7 @@ use crate::core::image::RgbaBitmap;
 
 /// 贴图回溯深度（用户要求：最多 pin 最近的 10 个内容）。
 ///
-/// ★ 2026-11-11 起它约束的是**剪贴板历史的回溯深度**（素材来源换了，见模块头）；
+/// ★ 起它约束的是**剪贴板历史的回溯深度**（素材来源换了，见模块头）；
 /// 剪贴板模块关着时才退回约束本地环的容量。两种含义在用户侧是同一句话：
 /// "最多 pin 最近的 N 个内容"。
 pub const PIN_RING_CAP: usize = 10;
@@ -72,7 +72,7 @@ pub enum SnapMode {
     /// 截图并贴图：确认后进剪贴板 + 钉到桌面。
     ShotPin,
     /// ★ GIF 选框：确认后**只取那块矩形**，不进剪贴板、不留档、不白闪 —— 它不是截图，
-    ///   是要"录哪一块"。矩形交给 `Runtime::gif_sel`，等用户在边框外的按钮上点「开始」。
+    /// 是要"录哪一块"。矩形交给 `Runtime::gif_sel`，等用户在边框外的按钮上点「开始」。
     ///
     /// 复用截图那条选区链的代价是一次整屏抓帧（实测中位 ~35ms）与一张冻结帧位图，换来的是
     /// 完全一致的框选手感（压暗 + 尺寸标识），且用户看得见自己要录的是什么。
@@ -89,23 +89,23 @@ pub enum SnapMode {
     /// 而是直接开始滚动采集。确认那一刻**不走截图出口**（不裁帧、不进剪贴板）——
     /// 那些是"截图"的语义，这一刻要的只是"要滚哪一块"。
     Scroll,
-    /// ★★ **宽截图**（2026-10-01 用户需求）：与 [`SnapMode::Scroll`] 完全同一条链
+    /// ★★ **宽截图**（用户需求）：与 [`SnapMode::Scroll`] 完全同一条链
     /// （同一把两段式交互、同一个拼接器、同一套就绪态拖拽/控件条），唯一差别是
     /// **滚动方向**：用户**向右**滚，拼接器把每帧转置后当"向下滚"喂（见
     /// `core::scroll_stitch::transpose_bgra`）。方向在框选那一刻由按下的键决定，
     /// 绑进就绪态走完全程。
     ScrollWide,
     /// ★★ 截图**编辑态**（`Ctrl` + 截图快捷键）：框好之后**不停顿确认**，而是像 GIF 那样
-    ///   把选区留下继续调（缩放 / 整体移动），并且可以在截图上标注，最后才落剪贴板。
+    /// 把选区留下继续调（缩放 / 整体移动），并且可以在截图上标注，最后才落剪贴板。
     ///
-    /// 用户口径（2026-09-23）：*"截图时，如果按住Ctrl，选区选择后应该停顿，就像gif选区
+    /// 用户口径：*"截图时，如果按住Ctrl，选区选择后应该停顿，就像gif选区
     /// 一样，允许选区缩放，也允许选区整体移动…并且，按住ctrl键停顿时，我希望可以对截图做
     /// 简单处理，就像屏幕标注一样。换言之，截图和屏幕标注在本质上是相同的函数。"*
     ///
     /// 这条模式与 [`SnapMode::Gif`] 的差别只在"暂停之后干什么"：GIF 暂停是为了等
     /// 「开始录制」，这里暂停是为了调框 + 标注，然后**继续走截图那条出口**（剪贴板 +
     /// 留档 + 白闪）。所以 `pin` 要把"最终是纯截图还是截图并贴图"带过来 —— 否则两把键
-    /// 的 Ctrl 变体（旧出厂 `Ctrl+Alt+S` 与 `Ctrl+Alt+Q`，2026-09-26 起出厂留空、由用户
+    /// 的 Ctrl 变体（旧出厂 `Ctrl+Alt+S` 与 `Ctrl+Alt+Q`，起出厂留空、由用户
     /// 自配）到了确认那一步就没法分岔了。
     ShotEdit {
         /// 确认后是否还要钉到桌面（`hotkey_pin` 那一路带 `true`）。
@@ -190,7 +190,7 @@ struct OpenPin {
 
 /// 贴图环里的一个条目：内容 + **原位**。
 ///
-/// ★ 原位必须跟着条目走，不能只挂在 `PinRequest` 上。用户口径（2026-09-17）：
+/// ★ 原位必须跟着条目走，不能只挂在 `PinRequest` 上。用户口径：
 /// *"只要是通过我们的功能截图的，就要记录信息。这样贴图的时候才方便。"*
 /// ——纯截图（`SnapMode::Shot`）**不立刻贴图**，它先进环；用户可能几秒、几十秒之后才按
 /// 贴图键，中间还会复制别的东西。原位若只活在"当次请求"里，那一刻早就没了，于是贴图
@@ -228,7 +228,7 @@ pub struct SnapMgr {
     open_pins: VecDeque<OpenPin>,
     /// ★ 当前**选中**的贴图窗序号（最后一次左键点中的那张）。
     ///
-    /// 用户口径（2026-09-17）：`Esc` 只关**我选中的那一张**，不再全关；`Ctrl+S` 也是针对
+    /// 用户口径：`Esc` 只关**我选中的那一张**，不再全关；`Ctrl+S` 也是针对
     /// 选中的那一张另存为。选中态在下列时点变化：
     /// - 左键点中某张贴图 → 选中它（贴图控件里调 [`Self::select_pin`]）；
     /// - 点中贴图以外的任何地方 → 取消选中（`Runtime::note_pointer_down` 判定）；
@@ -303,7 +303,8 @@ impl SnapMgr {
     /// 取出待框选的**整张**冻结帧（不裁剪）并结束这次框选会话。
     ///
     /// 与 [`Self::confirm`] 的差别只有"裁不裁"：编辑态要的是整张虚拟桌面当画布，
-    /// 最终裁剪推迟到用户按确认那一刻（那样他调框时整张画面都在，放大镜也才有内容可取）。
+    /// 最终裁剪推迟到编辑完成（工具栏保存/完成）那一刻（那样调框时整张画面都在，
+    /// 放大镜也才有内容可取）；Enter 在编辑态不作为确认快捷键。
     pub fn take_pending_frame(&mut self) -> Option<(Rc<RgbaBitmap>, SnapMode)> {
         self.open_requested = false;
         let f = self.pending.take()?;
@@ -317,9 +318,9 @@ impl SnapMgr {
     /// 这件事，不需要另造一个标志位（多一个可失同步的状态）。
     ///
     /// ★ 谁是它的消费者：光标放大镜的**所有权**。区域选择窗用它自己那份冻结帧驱动放大镜
-    ///   （`layer::region::SnapRegionCanvas::track`），而主覆盖层在 GIF 选区**调整**阶段用
-    ///   实时抓屏驱动**同一个** `RegionMagnifier`。两边都能出帧时（用户开着拖尾/标注，
-    ///   主覆盖层就不会 park），必须有个人说了算，否则主覆盖层会把区域窗刚出的面板打掉。
+    /// （`layer::region::SnapRegionCanvas::track`），而主覆盖层在 GIF 选区**调整**阶段用
+    /// 实时抓屏驱动**同一个** `RegionMagnifier`。两边都能出帧时（用户开着拖尾/标注，
+    /// 主覆盖层就不会 park），必须有个人说了算，否则主覆盖层会把区域窗刚出的面板打掉。
     pub fn is_pending(&self) -> bool {
         self.pending.is_some()
     }
@@ -340,17 +341,52 @@ impl SnapMgr {
     ) -> Option<(Rc<RgbaBitmap>, SnapMode)> {
         let frame = self.pending.take()?;
         let (x, y, w, h) = (rect.x as i32, rect.y as i32, rect.w as i32, rect.h as i32);
-        // ★ 与 `shot_edit::compose` 同一件事：这一刀正好贴在某个窗口的外框上时，把最外圈
-        //   1px 的半透明边框反解成不透明本色（否则边缘混 60% 桌面色）。
-        //   只对**截图**做 —— GIF 那条路取的是"要录哪一块"的矩形，不是像素产物。
-        let on_frame = matches!(frame.mode, SnapMode::Shot | SnapMode::ShotPin)
-            && crate::platform::window_probe::rect_is_window_frame(ScreenRect::new(
+        // ★ 这一刀正好贴在某个窗口的外框上 → 用 WGC 抓**窗口本体**（边框本色 + 真实
+        // 逐像素 alpha + 圆角），失败回退 GDI 裁剪（真机对拍结论，见
+        // platform/wgc_capture.rs 模块头）。只对**截图**做——GIF 那条路取的是"要录哪一
+        // 块"的矩形，不是像素产物。
+        let wgc_hwnd = if matches!(frame.mode, SnapMode::Shot | SnapMode::ShotPin) {
+            crate::platform::window_probe::window_at_rect(ScreenRect::new(
                 x + screen.x,
                 y + screen.y,
                 w,
                 h,
-            ));
-        let cropped = if on_frame {
+            ))
+        } else {
+            None
+        };
+        if let Some(hwnd) = wgc_hwnd {
+            match crate::platform::wgc_capture::capture_window(hwnd) {
+                Ok(mut bmp) if bmp.w as i32 == w && bmp.h as i32 == h => {
+                    // 圆角透明：WGC 给的是窗口矩形表面（四角是实的），需显式做 cap 羽化
+                    // mask（调研 alphashot alpha.rs:304-313）。半径按 Win11 查表 × DPI；
+                    // Win10 / 最大化 / 远程桌面返回 0 → mask 是空操作（保持方角）。
+                    let radius = crate::platform::wgc_capture::window_corner_radius(hwnd);
+                    crate::platform::wgc_capture::apply_corner_mask(&mut bmp, radius);
+                    log::info!(
+                        "WGC 窗口本体捕获成功：{}×{}（圆角半径 {radius:.1}px）",
+                        bmp.w,
+                        bmp.h
+                    );
+                    return Some((Rc::new(bmp), frame.mode));
+                }
+                Ok(bmp) => {
+                    // 尺寸与选区不符（DPI/缩放漂移）→ 回退，不让产物尺寸错乱。
+                    log::warn!(
+                        "WGC 产物 {}×{} 与选区 {}×{} 不符，回退 GDI 裁剪",
+                        bmp.w,
+                        bmp.h,
+                        w,
+                        h
+                    );
+                }
+                Err(e) => {
+                    // 回退不是失败：WGC 抓不到（最小化/远程桌面/无帧超时）照旧出图。
+                    log::warn!("WGC 窗口捕获失败（{e}），回退 GDI 裁剪");
+                }
+            }
+        }
+        let cropped = if wgc_hwnd.is_some() {
             frame.frame.crop_frame_opaque(
                 x,
                 y,
@@ -387,7 +423,7 @@ impl SnapMgr {
 
     /// 纯截图（`SnapMode::Shot`）入环：**带原位，但不请求开窗**。
     ///
-    /// ★ 这是用户口径 2 的正解（2026-09-17）：*"我们单纯截图，而后 pin 图，却出现在屏幕
+    /// ★ 这是用户口径 2 的正解：*"我们单纯截图，而后 pin 图，却出现在屏幕
     /// 中间。说明我们单纯截图的图片，位置信息没有被记录。这是错误的。只要是通过我们的功能
     /// 截图的，就要记录信息。"*
     ///
@@ -450,8 +486,8 @@ impl SnapMgr {
             content,
             seq: self.next_seq(),
             // ★ 原位**从环条目上取**，不是恒 `None`：纯截图进的环带着"我原来在哪"，
-            //   于是"先截图、过一会儿再按贴图键"也贴回原处（用户口径 2）。
-            //   只有外部剪贴板进来的条目才是 `None` → 屏幕居中。
+            // 于是"先截图、过一会儿再按贴图键"也贴回原处（用户口径 2）。
+            // 只有外部剪贴板进来的条目才是 `None` → 屏幕居中。
             origin,
         };
         // ★ 快捷键路径：请求入队（overlay 通道回调 / 250ms 对账经 take_pin_request 开窗）。
@@ -464,7 +500,7 @@ impl SnapMgr {
         self.pin_req.take()
     }
 
-    // ── 贴图素材 = 剪贴板历史（2026-11-11）────────────────────────────────
+    // ── 贴图素材 = 剪贴板历史────────────────────────────────
     //
     // 上面的 `pin_next` 只认**本次运行**里攒下的环：重启即空，连续按只会在那一两条
     // 之间来回（用户报的正是这个）。新路把素材交给剪贴板历史，调用方按"历史第 d 条"
@@ -526,7 +562,7 @@ impl SnapMgr {
     /// `content` 与窗口一起记账：选中后 `Ctrl+S` 另存为要拿的就是它（见 [`OpenPin`]）。
     ///
     /// ★ 超上限淘汰**跳过锁定项**（用户口径：锁定了就不该消失），只淘汰最旧的**未锁定**
-    ///   项。若所有贴图都锁定且已超上限，返回 `None`（不强关被锁的图——上限在这时是软上限）。
+    /// 项。若所有贴图都锁定且已超上限，返回 `None`（不强关被锁的图——上限在这时是软上限）。
     pub fn note_pin_opened(&mut self, seq: u32, content: PinContent) -> Option<u32> {
         self.open_pins.push_back(OpenPin {
             seq,
@@ -617,7 +653,7 @@ impl SnapMgr {
     /// 一张都没选时 Esc 不该顺手把所有贴图清空。
     ///
     /// ★ 锁定豁免：选中的那张被「锁定图片」锁定时，返回 `None` 且**保留选中态**
-    ///   —— 这样用户按 Esc 图不会消失，还能再右键解锁（清除选中态反而会让用户失去目标）。
+    /// —— 这样用户按 Esc 图不会消失，还能再右键解锁（清除选中态反而会让用户失去目标）。
     pub fn take_selected(&mut self) -> Option<u32> {
         let seq = self.selected?;
         if self.pin_locked(seq) {
@@ -724,7 +760,7 @@ mod tests {
         s.pin_push(c, None)
     }
 
-    /// ★★ 锁定豁免的两条事实（Esc 关贴图，用户 2026-10-03 报"没反应"就是撞在这里）。
+    /// ★★ 锁定豁免的两条事实（Esc 关贴图，用户报"没反应"就是撞在这里）。
     ///
     /// ① 锁定时 `take_selected` 返回 `None`（关不掉）—— 这是对的，锁定就该关不掉。
     /// ② 但**选中态必须保留**：清掉它用户就失去了目标，连右键解除锁定都找不到那张图。
@@ -736,8 +772,8 @@ mod tests {
     fn a_locked_pin_survives_esc_and_stays_reachable() {
         let mut s = SnapMgr::new();
         // ★ 贴图"真的开在屏幕上"要走两步：`pin_push` 只登记**请求**（环 + 待开窗），
-        //   窗口真建起来时才 `note_pin_opened` 进 `open_pins`。锁定态挂在 `open_pins`
-        //   上，所以测试必须走完这两步 —— 只 push 的话 `pin_locked` 恒为 false。
+        // 窗口真建起来时才 `note_pin_opened` 进 `open_pins`。锁定态挂在 `open_pins`
+        // 上，所以测试必须走完这两步 —— 只 push 的话 `pin_locked` 恒为 false。
         let r = push(&mut s, img_stub(2, 2, 1));
         s.note_pin_opened(r.seq, r.content.clone());
         // 注意 select_pin 返回的是「上一个选中项」，首次选中恒为 None，不是错误。
@@ -925,7 +961,7 @@ mod tests {
     }
 
     /// ★ 锁定豁免（Esc）：锁定的贴图 `take_selected` 返回 `None` 且**保留选中态**
-    ///   —— 用户按 Esc 图不消失，还能右键解锁。锁定不挡「关闭」（走 `note_pin_closed`）。
+    /// —— 用户按 Esc 图不消失，还能右键解锁。锁定不挡「关闭」（走 `note_pin_closed`）。
     #[test]
     fn locked_pin_resists_esc_and_keeps_selection() {
         let mut s = SnapMgr::new();
@@ -1228,7 +1264,7 @@ mod tests {
         assert_eq!(req.content.bitmap().rgba[0], 4);
     }
 
-    /// ★★ 贴图素材换成剪贴板历史后的核心手感（2026-11-11）：**按历史顺序，从最新往下翻，
+    /// ★★ 贴图素材换成剪贴板历史后的核心手感：**按历史顺序，从最新往下翻，
     /// 翻到深度上限绕回最新**。
     ///
     /// 用户报的缺陷正是这条不成立时的样子：素材只有本次运行攒的一两条，于是"按一次

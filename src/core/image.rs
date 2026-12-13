@@ -1,11 +1,11 @@
 //! 位图与 PNG 解码（含「取最大正方形」裁剪这个**可选**工具）。
 //!
-//! core 层只认**非预乘 RGBA8**这一种像素货币：解码方（`platform::image_loader`）产出它，
+//! core 层只认**非预乘 RGBA8**这一种像素货币：解码入口（本模块的 [`load_png`]、`core::gif` 与截图的 `core::backdrop`）产出它，
 //! 渲染层（`runtime::render`）再转成后端要的格式。统一货币是为了让算法层与渲染层都只需要
 //! 对付一种布局，不必各自记一遍预乘与否。
 //!
 //! PNG/GIF **解码**入口现供悬浮标「图片」与虚拟键盘皮肤位图（`virtual_keyboard::skin`）使用：PNG 由 [`load_png`]
-//! **原样**解码（保持宽高比，2026-09-22 起不再裁正方形），GIF 由 `core::gif` 逐帧解码；
+//! **原样**解码（保持宽高比，不裁正方形），GIF 由 `core::gif` 逐帧解码；
 //! 两者都按「缩放」倍数整体缩放后把中心对准鼠标（见 `scripting::api_draw` 的 `ctx:image`）。
 //! [`Shot`]/[`RgbaBitmap`] 本身则是截图/标注链（`core::backdrop`）的像素底座。
 
@@ -64,27 +64,49 @@ impl Shot {
     }
 
     /// 裁出子区域（区域截图的确认步）。`x/y` 为相对本帧左上角的物理像素偏移，
-    /// 允许为负（选区从冻结帧边缘拖出时钳到帧内）；宽高 < 1 时返回 `None`。
+    /// 允许为负（选区从冻结帧边缘拖出时取与帧内的可见交集）；宽高 < 1 时返回 `None`。
     pub fn crop(&self, x: i32, y: i32, w: i32, h: i32) -> Option<Shot> {
-        if w <= 0 || h <= 0 || self.w <= 0 || self.h <= 0 {
-            return None;
-        }
-        // 钳到帧内
-        let x0 = x.clamp(0, self.w);
-        let y0 = y.clamp(0, self.h);
-        let w = w.min(self.w - x0);
-        let h = h.min(self.h - y0);
-        if w <= 0 || h <= 0 {
-            return None;
-        }
+        let (x0, y0, cw, ch) = visible_crop(x, y, w, h, self.w as i64, self.h as i64)?;
         let stride = (self.w as usize) * 4;
-        let mut bgra = Vec::with_capacity((w as usize) * (h as usize) * 4);
-        for row in 0..h as usize {
-            let src = (y0 as usize + row) * stride + (x0 as usize) * 4;
-            bgra.extend_from_slice(&self.bgra[src..src + (w as usize) * 4]);
+        let row_bytes = cw * 4;
+        let mut bgra = Vec::with_capacity(row_bytes * ch);
+        for row in 0..ch {
+            let src = (y0 + row) * stride + x0 * 4;
+            bgra.extend_from_slice(&self.bgra[src..src + row_bytes]);
         }
-        Some(Shot { w, h, bgra })
+        Some(Shot {
+            w: cw as i32,
+            h: ch as i32,
+            bgra,
+        })
     }
+}
+
+/// 请求矩形与 `0..src_w` / `0..src_h` 的可见交集。
+///
+/// 返回 `(源 x, 源 y, 宽, 高)`，全部是可直接用于索引的 `usize`。用 i64 计算端点，
+/// 避免 `x + w` 在极端 i32 输入上溢出；完全不相交或请求宽高非正时返回 `None`。
+fn visible_crop(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    src_w: i64,
+    src_h: i64,
+) -> Option<(usize, usize, usize, usize)> {
+    if w <= 0 || h <= 0 || src_w <= 0 || src_h <= 0 {
+        return None;
+    }
+    let x1 = (x as i64).saturating_add(w as i64).clamp(0, src_w);
+    let y1 = (y as i64).saturating_add(h as i64).clamp(0, src_h);
+    let x0 = (x as i64).clamp(0, src_w);
+    let y0 = (y as i64).clamp(0, src_h);
+    let cw = (x1 - x0).max(0) as usize;
+    let ch = (y1 - y0).max(0) as usize;
+    if cw == 0 || ch == 0 {
+        return None;
+    }
+    Some((x0 as usize, y0 as usize, cw, ch))
 }
 
 /// 贴窗裁剪前要从每边收进多少像素（见 [`RgbaBitmap::frame_trim`]）。
@@ -144,6 +166,27 @@ enum Ring {
 /// 两个 RGB 是不是"同一片颜色"（每通道差 ≤ [`CONTINUATION_TOL`]）。
 fn near(a: [u8; 3], b: [u8; 3]) -> bool {
     (0..3).all(|c| (a[c] as i32 - b[c] as i32).abs() <= CONTINUATION_TOL)
+}
+
+/// 像素边缘吸附的搜索半径（相对 rough 线左右各这么多像素）。
+///
+/// 取自 Opal `EdgeSnapOptions::band = 24`（`capture/EdgeSnap.h:7`）：24px 足以覆盖
+/// "推荐框比真实窗框大一圈"的常见偏差，又不会远到吸到隔壁窗口的边。
+pub const EDGE_SNAP_BAND: i32 = 24;
+
+/// 候选边上相邻两像素的**颜色距离**（R+G+B 绝对差之和）超过这个值才算"突变"。
+///
+/// 取自 Opal `EdgeSnapOptions::colorThreshold = 12`（`capture/EdgeSnap.h:8`）。
+/// 与 [`CONTINUATION_TOL`]（每通道 ≤2）不同：那是"同一片"的宽松判据，这是"边界"的
+/// 硬判据，两件事不能共用一个常量。
+const EDGE_SNAP_THRESHOLD: i32 = 12;
+
+/// 一条边至少要多少比例的采样点判到突变，才认这条候选线（Opal `minScore=0.45`）。
+const EDGE_SNAP_MIN_SCORE: f32 = 0.45;
+
+/// 两个 RGB 的"颜色距离"（每通道绝对差之和，Opal `ColorDistance` 同口径）。
+fn color_distance(a: [u8; 3], b: [u8; 3]) -> i32 {
+    (0..3).map(|c| (a[c] as i32 - b[c] as i32).abs()).sum()
 }
 
 /// 非预乘 RGBA8 位图。
@@ -213,25 +256,17 @@ impl RgbaBitmap {
     /// [`crate::platform::screenshot::Shot::crop`] 同款语义——那份是给 BGRA 帧用的，
     /// 这份是给非预乘 RGBA 位图用的，两条链各自不用做一次颜色序转换。
     pub fn crop(&self, x: i32, y: i32, w: i32, h: i32) -> Option<Self> {
-        if w <= 0 || h <= 0 || self.is_empty() {
-            return None;
-        }
-        let x0 = x.clamp(0, self.w as i32);
-        let y0 = y.clamp(0, self.h as i32);
-        let w = w.min(self.w as i32 - x0);
-        let h = h.min(self.h as i32 - y0);
-        if w <= 0 || h <= 0 {
-            return None;
-        }
+        let (x0, y0, cw, ch) = visible_crop(x, y, w, h, self.w as i64, self.h as i64)?;
         let stride = (self.w as usize) * 4;
-        let mut rgba = Vec::with_capacity((w as usize) * (h as usize) * 4);
-        for row in 0..h as usize {
-            let start = (y0 as usize + row) * stride + (x0 as usize) * 4;
-            rgba.extend_from_slice(&self.rgba[start..start + (w as usize) * 4]);
+        let row_bytes = cw * 4;
+        let mut rgba = Vec::with_capacity(row_bytes * ch);
+        for row in 0..ch {
+            let start = (y0 + row) * stride + x0 * 4;
+            rgba.extend_from_slice(&self.rgba[start..start + row_bytes]);
         }
         Some(Self {
-            w: w as u32,
-            h: h as u32,
+            w: cw as u32,
+            h: ch as u32,
             rgba,
         })
     }
@@ -242,7 +277,7 @@ impl RgbaBitmap {
     /// # 两趟，顺序不能反
     ///
     /// ① [`Self::frame_trim`]：把"外圈与外圈之外连成一片"的那些边收进来 —— 那一两列
-    ///    根本不属于窗户（用户第三次反馈的"依然会截取到边框线外"）。
+    /// 根本不属于窗户（用户第三次反馈的"依然会截取到边框线外"）。
     /// ② 反解**收完之后**的最外圈：那时候它才是窗户的边框线。
     ///
     /// # 为什么要反解
@@ -267,7 +302,7 @@ impl RgbaBitmap {
     /// （整张冻结帧）上按世界坐标直接取。哪条边贴着帧边界（窗口顶到屏幕边）就拿不到
     /// `bg`，那条边**原样保留**（退化，不猜）。
     ///
-    /// ★★ 2026-09-28 定案：**反解已整体删除，像素一律原样保留。**
+    /// ★★ 定案：**反解已整体删除，像素一律原样保留。**
     ///
     /// 此前这里会按 `obs = a·边框 + (1-a)·bg` 把最外圈 1px 反解成"不透明本色"，
     /// 其中 `bg` 取自边框外侧 1px 的**可见**像素。这个模型先天站不住：边框后面的
@@ -280,6 +315,10 @@ impl RgbaBitmap {
     /// `alpha` 参数保留（调用方继续传 `FRAME_BORDER_ALPHA`），仅作签名兼容、不再使用。
     pub fn crop_frame_opaque(&self, x: i32, y: i32, w: i32, h: i32, _alpha: f32) -> Option<Self> {
         // ★ 先把"不属于窗户的那一两列"收掉，再裁（见 [`Self::frame_trim`]）。
+        // ★ 本轮一度改成 edge_snap 优先，真机对拍证明无效——边框不干净的
+        // 根因不是矩形偏大，是 GDI 抓 DWM 合成后像素把半透明边框压进桌面色（见
+        // `.plan/-wgc-window-capture.md`）。edge_snap 纯函数保留为通用能力，
+        // 但**不在热路径**上误导；贴窗产物改由 WGC 抓窗口本体（见 platform::wgc_capture）。
         let t = self.frame_trim(x, y, w, h);
         if !t.is_empty() {
             log::info!(
@@ -303,22 +342,22 @@ impl RgbaBitmap {
     /// # 判据
     ///
     /// 只有一条 —— **外圈与外圈之外是不是同一片颜色**（"连成一片"）：
-    ///   · 真边界上那 1px 是 DWM 的**半透明**边框，它与外侧的桌面必然不同（深色桌面上
-    ///     实测差 40+）；
-    ///   · 若外圈与外圈之外几乎一模一样（差 ≤ [`CONTINUATION_TOL`]），说明这条边落在
-    ///     窗户的**内部或外部** —— 这一圈根本不属于窗户，该收进来。
+    /// · 真边界上那 1px 是 DWM 的**半透明**边框，它与外侧的桌面必然不同（深色桌面上
+    /// 实测差 40+）；
+    /// · 若外圈与外圈之外几乎一模一样（差 ≤ [`CONTINUATION_TOL`]），说明这条边落在
+    /// 窗户的**内部或外部** —— 这一圈根本不属于窗户，该收进来。
     ///
     /// # 为什么要这条
     ///
-    /// 用户 2026-09-23 第三次报同一件事（*"依然会截取到边框线外…我截图并放大观察，发现
+    /// 用户第三次报同一件事（*"依然会截取到边框线外…我截图并放大观察，发现
     /// 边框线外的颜色依然被截取了。重复多次验证，依然如此。"*）。拿他真机产物的**逐像素**
-    /// 数据反查（`build/temp/screenshot/CurSeen_2026-09-23_03-25-30.png`，704×608，运行期转储已不在）：
+    /// 数据反查（`build/temp/screenshot/CurSeen__03-25-30.png`，704×608，运行期转储已不在）：
     ///
     /// ```text
-    /// 上边 第 0 行  : (118,118,118) 整行     ← 反解后的边框线，正确
-    /// 下边 第 607 行: (116,118,118) 整行     ← 正确
-    /// 左边 第 0 列  : (78,78,85)/(85,70,70)/(117,81,37)… 随 y 变   ← 不是边框
-    /// 右边 倒数两列 : (76,76,76) 恒定                            ← 不是边框
+    /// 上边第 0 行 : (118,118,118) 整行 ← 反解后的边框线，正确
+    /// 下边第 607 行: (116,118,118) 整行 ← 正确
+    /// 左边第 0 列 : (78,78,85)/(85,70,70)/(117,81,37)… 随 y 变 ← 不是边框
+    /// 右边倒数两列 : (76,76,76) 恒定 ← 不是边框
     /// ```
     ///
     /// 关键在**反解的幂等性**：`unmix(obs, bg)` 在 `obs == bg` 时返回 `obs` 本身。
@@ -409,6 +448,155 @@ impl RgbaBitmap {
         }
     }
 
+    /// 像素边缘吸附：在 rough 选区附近找**真实的内容边界**，返回每边该挪几像素。
+    ///
+    /// 移植 Opal `SnapToEdges`（`capture/EdgeSnap.cpp:57-92`），与 [`Self::frame_trim`]
+    /// 互补：后者只判"外圈与外侧连成一片"（只能向内收 1–2px），本函数用**像素突变**
+    /// 主动找边界，可向内可向外、搜索半径 [`EDGE_SNAP_BAND`]。
+    ///
+    /// # 判据（逐条对应 Opal）
+    /// - 候选线 `b` 的分数 = 中段采样里"相邻两像素颜色距离 > [`EDGE_SNAP_THRESHOLD`]"
+    /// 的比例；中段取边的中间一半（`max(2, n/4)` 两端各切掉），避开圆角。
+    /// - 高分候选中（≥ 最佳分 ×0.85）取**离 rough 最近**的那条——不是取最高分，
+    /// 避免跳到远处的强边缘。
+    /// - 找到后沿**外侧方向**最多再走 3 步（分数仍 ≥ 最佳 ×0.5 才继续），把边框
+    /// 那一圈包含进来（Opal 的设计意图：a border is included）。
+    /// - 最佳分 < [`EDGE_SNAP_MIN_SCORE`] / 中段不足 3px / 搜索区间被尺寸挤没 → 该边不动。
+    ///
+    /// # 保守边界
+    /// 两轮迭代（先竖后横，第二轮用第一轮的结果重算中段），但**每边的 rough 始终用
+    /// 最初传入的选区**——避免第二轮被第一轮带跑偏。返回的是相对原始选区的总位移。
+    pub fn edge_snap(&self, x: i32, y: i32, w: i32, h: i32) -> FrameTrim {
+        let mut t = FrameTrim::default();
+        if w < 6 || h < 6 {
+            return t;
+        }
+        // 方向：向内为正、向外为负。对齐 Opal 的 outwardSign（左/上=-1，右/下=+1）。
+        // 这里统一返回"选区该往哪挪"：左边界右移 = left 增加，右边界左移 = right 增加。
+        for _round in 0..2 {
+            let cur_l = x + t.left as i32;
+            let cur_r = x + w - t.right as i32;
+            let cur_t = y + t.top as i32;
+            let cur_b = y + h - t.bottom as i32;
+
+            let mh = (cur_b - cur_t) / 4;
+            let (ys0, ys1) = (cur_t + mh.max(2), cur_b - mh.max(2));
+            if let Some(line) = self.snap_line(Side::Left, cur_l, ys0, ys1) {
+                t.left = (line - x).max(0) as u32;
+            }
+            if let Some(line) = self.snap_line(Side::Right, cur_r, ys0, ys1) {
+                t.right = (x + w - line).max(0) as u32;
+            }
+            let mw = (cur_r - cur_l) / 4;
+            let (xs0, xs1) = (cur_l + mw.max(2), cur_r - mw.max(2));
+            if let Some(line) = self.snap_line_from_point(Side::Top, cur_t, xs0, xs1) {
+                t.top = (line - y).max(0) as u32;
+            }
+            if let Some(line) = self.snap_line_from_point(Side::Bottom, cur_b, xs0, xs1) {
+                t.bottom = (y + h - line).max(0) as u32;
+            }
+        }
+        // 收完必须还剩得下东西，与 frame_trim 同一条纪律。
+        if (w as u32) < t.left + t.right + 4 || (h as u32) < t.top + t.bottom + 4 {
+            return FrameTrim::default();
+        }
+        t
+    }
+
+    /// 竖直边（Left/Right）的吸附：沿 x 方向找候选线。
+    fn snap_line(&self, side: Side, rough: i32, s0: i32, s1: i32) -> Option<i32> {
+        self.snap_line_impl(side, rough, s0, s1)
+    }
+
+    /// 水平边（Top/Bottom）的吸附：沿 y 方向找候选线。
+    fn snap_line_from_point(&self, side: Side, rough: i32, s0: i32, s1: i32) -> Option<i32> {
+        self.snap_line_impl(side, rough, s0, s1)
+    }
+
+    /// [`Self::snap_line`] / [`Self::snap_line_from_point`] 的共用实现。
+    fn snap_line_impl(&self, side: Side, rough: i32, s0: i32, s1: i32) -> Option<i32> {
+        if s1 - s0 < 3 {
+            return None;
+        }
+        let limit = match side {
+            Side::Left | Side::Right => self.w as i32,
+            Side::Top | Side::Bottom => self.h as i32,
+        };
+        // 外侧方向：左/上往外 = -1，右/下往外 = +1。
+        let outward = match side {
+            Side::Left | Side::Top => -1,
+            Side::Right | Side::Bottom => 1,
+        };
+        let lo = (rough - EDGE_SNAP_BAND).max(1);
+        let hi = (rough + EDGE_SNAP_BAND).min(limit - 1);
+        if lo > hi {
+            return None;
+        }
+        // 逐候选算分数，取最高。
+        let mut scores = Vec::with_capacity((hi - lo + 1) as usize);
+        let mut best = 0.0_f32;
+        for b in lo..=hi {
+            let s = self.edge_score(side, b, s0, s1);
+            best = best.max(s);
+            scores.push(s);
+        }
+        if best < EDGE_SNAP_MIN_SCORE {
+            return None;
+        }
+        // 高分里取离 rough 最近的（不是最高分那条）。
+        let mut pick = lo;
+        let mut best_dist = i32::MAX;
+        for (i, &s) in scores.iter().enumerate() {
+            let b = lo + i as i32;
+            if s >= best * 0.85 {
+                let d = (b - rough).abs();
+                if d < best_dist {
+                    best_dist = d;
+                    pick = b;
+                }
+            }
+        }
+        // 沿外侧方向最多再走 3 步，把边框包含进来。
+        for _ in 0..3 {
+            let next = pick + outward;
+            if next < lo || next > hi || scores[(next - lo) as usize] < best * 0.5 {
+                break;
+            }
+            pick = next;
+        }
+        Some(pick)
+    }
+
+    /// 候选线 `b` 的突变比例（Opal `EdgeScore`）。
+    fn edge_score(&self, side: Side, b: i32, s0: i32, s1: i32) -> f32 {
+        let mut hits = 0_i32;
+        let total = s1 - s0;
+        for i in s0..s1 {
+            // 取候选线内侧/外侧相邻两点。竖直边沿 x 变，水平边沿 y 变。
+            // ★ 与 Opal `EdgeScore` 严格同口径：无论哪条边，突变线 `b` 一律定义为
+            // "外侧 = b-1，内侧 = b" 的那条线。四边都取 (b-1, b)——第一版把
+            // Right/Bottom 写成 (b, b+1)，突变线定义偏了 1px，配合同样的 outward
+            // 就多收 1px（单测 `edge_snap_finds_the_real_window_border` 逮到）。
+            let (a, c) = match side {
+                Side::Left => ((b - 1, i), (b, i)),
+                Side::Right => ((b - 1, i), (b, i)),
+                Side::Top => ((i, b - 1), (i, b)),
+                Side::Bottom => ((i, b - 1), (i, b)),
+            };
+            let (Some(pa), Some(pc)) = (self.rgb_at(a.0, a.1), self.rgb_at(c.0, c.1)) else {
+                continue;
+            };
+            if color_distance(pa, pc) > EDGE_SNAP_THRESHOLD {
+                hits += 1;
+            }
+        }
+        if total > 0 {
+            hits as f32 / total as f32
+        } else {
+            0.0
+        }
+    }
+
     /// `(x, y)` 处的 RGB（越界返回 `None`）。给 [`Self::frame_trim`] 的环比对取样用。
     fn rgb_at(&self, x: i32, y: i32) -> Option<[u8; 3]> {
         if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
@@ -427,26 +615,21 @@ impl RgbaBitmap {
     /// 钳法与"宽高 < 1 返回 `None`"与 [`Self::crop`] 逐字一致——两处不同步的表现是
     /// "放大镜在屏幕边缘缺一块"。
     pub fn crop_to_shot(&self, x: i32, y: i32, w: i32, h: i32) -> Option<Shot> {
-        if w <= 0 || h <= 0 || self.is_empty() {
-            return None;
-        }
-        let x0 = x.clamp(0, self.w as i32);
-        let y0 = y.clamp(0, self.h as i32);
-        let w = w.min(self.w as i32 - x0);
-        let h = h.min(self.h as i32 - y0);
-        if w <= 0 || h <= 0 {
-            return None;
-        }
+        let (x0, y0, cw, ch) = visible_crop(x, y, w, h, self.w as i64, self.h as i64)?;
         let stride = (self.w as usize) * 4;
-        let row_bytes = (w as usize) * 4;
-        let mut bgra = Vec::with_capacity(row_bytes * h as usize);
-        for row in 0..h as usize {
-            let start = (y0 as usize + row) * stride + (x0 as usize) * 4;
+        let row_bytes = cw * 4;
+        let mut bgra = Vec::with_capacity(row_bytes * ch);
+        for row in 0..ch {
+            let start = (y0 + row) * stride + x0 * 4;
             for px in self.rgba[start..start + row_bytes].chunks_exact(4) {
                 bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
             }
         }
-        Some(Shot { w, h, bgra })
+        Some(Shot {
+            w: cw as i32,
+            h: ch as i32,
+            bgra,
+        })
     }
 
     /// 把这块位图铺进目标矩形时的**源区域**（当前即整块；裁剪已在 [`Self::crop_square_top_left`]
@@ -524,11 +707,69 @@ impl RgbaBitmap {
         }
     }
 
+    /// 给位图四周加 **1px 实色边框**：单层产物 `(w+2, h+2)`；`outer` 给了双层色时再套
+    /// 一圈，产物 `(w+4, h+4)`——第一层 `inner` 紧贴图片，第二层 `outer` 在它外围。
+    ///
+    /// 为什么在宿主做而不是截图后的 Lua 脚本（用户口径）：选了边框后**每次
+    /// 截图完成**都要自动带上，剪贴板 / 留档 / 贴图环三条输出路共用裁剪出口这一份产物，
+    /// 在这里加一次就是全部；脚本路只覆盖"钉了的图"，还得先给宿主补图片构造函数。
+    ///
+    /// 背景是可读性而不是美化（评估）：白底截图贴进白底文档，图片边界
+    /// 消失——1px 边框把"图到哪为止"这条信息补回来。**双层是同一原理的加强版**
+    /// （用户口径，与贴图窗两层描边同一条设计结论）：一深一浅两圈，任何
+    /// 背景色下至少有一层能和背景拉开。
+    ///
+    /// 颜色带 alpha（非预乘口径，与 crop / rotate 同族）：alpha < 255 时四字节原样写
+    /// 进边框像素，不做预乘换算——配置里存什么就用什么。
+    pub fn bordered(
+        &self,
+        inner: super::color::Rgba,
+        outer: Option<super::color::Rgba>,
+    ) -> RgbaBitmap {
+        let (w, h) = (self.w as usize, self.h as usize);
+        let ring = if outer.is_some() { 2 } else { 1 };
+        let (ow, oh) = (w + ring * 2, h + ring * 2);
+        let mut out = vec![0_u8; ow * oh * 4];
+        let fill = |buf: &mut [u8], c: super::color::Rgba| {
+            for px in buf.chunks_exact_mut(4) {
+                px[0] = c.r;
+                px[1] = c.g;
+                px[2] = c.b;
+                px[3] = c.a;
+            }
+        };
+        // 从最外圈往里铺：整张先填最外层色，双层时再逐行填第一层色的内圈矩形
+        // （行 x∈[1, ow-2)），最后原图逐行居中拷入。全程行级 memcpy，不逐像素判
+        // "是不是边"。注意内圈**不能**用一条跨行切片填——中间行的行首/行尾像素属
+        // 于最外圈，连续切片会把它们盖掉（单测逮过一次）。原图空（字段公开可手工
+        // 造出 w=0）时退化成纯边框块，语义仍是"加了边"——调用方（截图裁剪出口）
+        // 不可能给出空图。
+        fill(&mut out, outer.unwrap_or(inner));
+        if outer.is_some() {
+            for y in 1..(oh - 1) {
+                let s = (y * ow + 1) * 4;
+                fill(&mut out[s..s + (ow - 2) * 4], inner);
+            }
+        }
+        let src_stride = w * 4;
+        let dst_stride = ow * 4;
+        for y in 0..h {
+            let s = y * src_stride;
+            let d = (y + ring) * dst_stride + ring * 4; // 下移 ring px + 右移 ring px = 居中
+            out[d..d + src_stride].copy_from_slice(&self.rgba[s..s + src_stride]);
+        }
+        RgbaBitmap {
+            w: ow as u32,
+            h: oh as u32,
+            rgba: out,
+        }
+    }
+
     /// 从整图里取一小块，按整数倍放大（最近邻）。
     ///
     /// 返回的位图边长 = `src 边长 × zoom`，超界处补黑（贴屏幕边时不留空洞）。
     ///
-    /// ★ 2026-09-17 起**没有调用方**：它原本只服务截图区域窗的放大镜，而放大镜已按用户
+    /// ★ 起**没有调用方**：它原本只服务截图区域窗的放大镜，而放大镜已按用户
     /// 要求整块删除（"有一个带红色边框的小矩形…要删除"）。保留为纯图像工具——无平台调用、
     /// 无副作用，将来若要再做"放大取色"之类的功能可直接复用（与
     /// [`crate::platform::file_dialog::open_folder`] 同一种处置）。
@@ -572,7 +813,7 @@ pub enum LensMode {
 /// 采样用双线性（放大时比最近邻少一层锯齿），源坐标钳到边缘（贴屏边不会出现黑环）。
 ///
 /// ★ 为什么放在 core：这是纯像素运算（输入 [`Shot`]、输出 [`RgbaBitmap`]，无平台调用），
-///   与 [`RgbaBitmap::magnify`] 同一层；`scripting` 只负责"抓哪块"和"画到哪"。
+/// 与 [`RgbaBitmap::magnify`] 同一层；`scripting` 只负责"抓哪块"和"画到哪"。
 pub fn lens_circle(shot: &Shot, radius: u32, mode: LensMode) -> Option<RgbaBitmap> {
     if shot.is_empty() || radius == 0 {
         return None;
@@ -668,6 +909,135 @@ fn sample_bilinear(shot: &Shot, x: f32, y: f32) -> (u8, u8, u8) {
     )
 }
 
+/// Lanczos 核瓣数（3 = Lanczos3）。
+const LANCZOS_LOBES: f32 = 3.0;
+
+/// Lanczos3 权重（`x` 单位是"源图纹素"）。
+fn lanczos_weight(x: f32) -> f32 {
+    let x = x.abs();
+    if x < 1e-6 {
+        return 1.0;
+    }
+    if x >= LANCZOS_LOBES {
+        return 0.0;
+    }
+    let px = std::f32::consts::PI * x;
+    let qx = px / LANCZOS_LOBES;
+    (px.sin() * qx.sin()) / (px * qx)
+}
+
+/// 一根轴上的采样表：`first` 是首个源纹素下标，`weights[i]` 对应 `first + i`。
+struct AxisTaps {
+    first: i32,
+    weights: Vec<f32>,
+}
+
+/// 为目标轴上每个像素算一组归一化权重。
+///
+/// **缩小**（`src > dst`）时核按倍率展宽，等价于面积平均 —— 这正是 mipmap 的作用：
+/// 否则 1080px 的 UHD 身体压到 176px 时，Lanczos 只看得到 7 个纹素，其余 5/6 的像素
+/// （1px 描边、抗锯齿过渡）被整片丢掉。
+fn axis_taps(src: u32, dst: u32) -> Vec<AxisTaps> {
+    let ratio = src as f32 / dst as f32;
+    let broaden = ratio.max(1.0);
+    let support = LANCZOS_LOBES * broaden;
+    (0..dst)
+        .map(|i| {
+            let center = (i as f32 + 0.5) * ratio - 0.5;
+            let first = (center - support).floor() as i32;
+            let last = (center + support).ceil() as i32;
+            let mut weights = Vec::with_capacity((last - first + 1) as usize);
+            let mut sum = 0.0f32;
+            for j in first..=last {
+                let w = lanczos_weight((j as f32 - center) / broaden);
+                weights.push(w);
+                sum += w;
+            }
+            if sum.abs() > 1e-6 {
+                for w in &mut weights {
+                    *w /= sum;
+                }
+            }
+            AxisTaps { first, weights }
+        })
+        .collect()
+}
+
+/// 高质量重采样：把 `src` 缩放成 `dw × dh`（Lanczos3，两趟可分离，预乘 alpha）。
+///
+/// # 为什么需要它
+///
+/// 渲染层贴位图只有"最近邻 / 双线性"两档：非整数倍的最近邻把曲线做成 1px/2px 交替的
+/// 阶梯，双线性又把 1px 描边摊成 2–3px 灰渐变，而双线性**缩小**只采 2×2 纹素，
+/// 360px/格 的 UHD 皮肤压到显示尺寸时会丢掉大部分像素（描边被打散成噪点，观感就是"糊"）。
+/// DDNet 由 GPU 的 `GL_LINEAR` + mipmap 完成这一步；CPU 侧的等价物就是先按目标**设备**
+/// 像素做一次带抗锯齿的重采样，再 1:1 贴出去（调用点见 `runtime::render` 的 `nearest` 分支）。
+///
+/// RGB 按 alpha 加权（透明邻域不产生黑边，与 [`RgbaBitmap::magnify`] 同口径）；
+/// 尺寸不变时直接复制，逐字节相同。
+pub fn resample(src: &RgbaBitmap, dw: u32, dh: u32) -> Option<RgbaBitmap> {
+    if src.is_empty() || dw == 0 || dh == 0 {
+        return None;
+    }
+    if src.w == dw && src.h == dh {
+        return Some(src.clone());
+    }
+    let sx = axis_taps(src.w, dw);
+    let sy = axis_taps(src.h, dh);
+    // 第一趟（水平）：src(w,h) → mid(dw,h)，中间量是预乘 alpha 的 f32。
+    let mut mid = vec![0f32; (dw as usize) * (src.h as usize) * 4];
+    for y in 0..src.h as usize {
+        let row = y * src.w as usize * 4;
+        for (x, taps) in sx.iter().enumerate() {
+            let (mut r, mut g, mut b, mut a) = (0f32, 0f32, 0f32, 0f32);
+            for (k, w) in taps.weights.iter().enumerate() {
+                if *w == 0.0 {
+                    continue;
+                }
+                let px = (taps.first + k as i32).clamp(0, src.w as i32 - 1) as usize;
+                let i = row + px * 4;
+                let wa = src.rgba[i + 3] as f32 / 255.0 * *w;
+                r += src.rgba[i] as f32 * wa;
+                g += src.rgba[i + 1] as f32 * wa;
+                b += src.rgba[i + 2] as f32 * wa;
+                a += wa;
+            }
+            let o = (y * dw as usize + x) * 4;
+            mid[o] = r;
+            mid[o + 1] = g;
+            mid[o + 2] = b;
+            mid[o + 3] = a;
+        }
+    }
+    // 第二趟（垂直）：mid(dw,h) → out(dw,dh)。
+    let mut out = vec![0u8; (dw as usize) * (dh as usize) * 4];
+    for (y, taps) in sy.iter().enumerate() {
+        for x in 0..dw as usize {
+            let (mut r, mut g, mut b, mut a) = (0f32, 0f32, 0f32, 0f32);
+            for (k, w) in taps.weights.iter().enumerate() {
+                if *w == 0.0 {
+                    continue;
+                }
+                let py = (taps.first + k as i32).clamp(0, src.h as i32 - 1) as usize;
+                let i = (py * dw as usize + x) * 4;
+                r += mid[i] * *w;
+                g += mid[i + 1] * *w;
+                b += mid[i + 2] * *w;
+                a += mid[i + 3] * *w;
+            }
+            let o = (y * dw as usize + x) * 4;
+            if a <= 1e-6 {
+                continue;
+            }
+            out[o] = (r / a).round().clamp(0.0, 255.0) as u8;
+            out[o + 1] = (g / a).round().clamp(0.0, 255.0) as u8;
+            out[o + 2] = (b / a).round().clamp(0.0, 255.0) as u8;
+            out[o + 3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    RgbaBitmap::new(dw, dh, out)
+}
+
 /// 从本地 PNG 文件解码，得到悬浮标「图片」样式要用的位图（**保持原始宽高**）。
 ///
 /// 走 `png` crate（core 层不碰 windui）。★ 色型鲁棒性：用户随手存的 PNG 什么色型都有——
@@ -675,9 +1045,22 @@ fn sample_bilinear(shot: &Shot, x: f32, y: f32) -> (u8, u8, u8) {
 /// "选了图但完全看不见"。现在用 `normalize_to_color8` 把调色板/低位深灰度/16-bit 全部
 /// 展开/降位成 8-bit，再统一映射到 RGBA。任何失败都写警告日志（不再静默）。
 ///
-/// ★ 不裁正方形（2026-09-22 改）：早期版本裁"左上角最大正方形"，非方图会被切掉一条边。
+/// ★ 不裁正方形（改）：早期版本裁"左上角最大正方形"，非方图会被切掉一条边。
 /// 现在原样返回 `w×h`，宽高比由绘制端保证——脚本只给一个「缩放」倍数，宿主按
 /// `w*scale × h*scale` 铺开、中心对准鼠标。
+/// 用户素材 PNG 的解码上限：单边 ≤8192、总像素 ≤64M（约 256MB RGBA）。
+/// 与悬浮标 GIF 的总像素预算一致，远高于桌宠/皮肤/截图素材的实际尺寸。
+const PNG_MAX_DIM: u32 = 8192;
+const PNG_MAX_PIXELS: u64 = 64 * 1024 * 1024;
+
+fn png_dimensions_allowed(w: u32, h: u32) -> bool {
+    w > 0
+        && h > 0
+        && w <= PNG_MAX_DIM
+        && h <= PNG_MAX_DIM
+        && (w as u64) * (h as u64) <= PNG_MAX_PIXELS
+}
+
 pub fn load_png(path: &Path) -> Option<RgbaBitmap> {
     let file = std::fs::File::open(path).ok()?;
     let mut decoder = png::Decoder::new(BufReader::new(file));
@@ -695,6 +1078,15 @@ pub fn load_png(path: &Path) -> Option<RgbaBitmap> {
         let info = reader.info();
         (info.width, info.height)
     };
+    if !png_dimensions_allowed(w, h) {
+        log::warn!(
+            "悬浮标图片 {} 尺寸 {}×{} 超过解码上限（单边 {PNG_MAX_DIM}、总像素 {PNG_MAX_PIXELS}）",
+            path.display(),
+            w,
+            h
+        );
+        return None;
+    }
     // `output_buffer_size()` 返回 `Option<usize>`（尺寸未知时 None），取不到就放弃这张图。
     let Some(buf_size) = reader.output_buffer_size() else {
         log::warn!("悬浮标图片 {} 尺寸无法确定", path.display());
@@ -761,10 +1153,10 @@ pub fn load_png(path: &Path) -> Option<RgbaBitmap> {
 /// 按 `block` 见方的块做**平均色**填充，返回打码后的补丁位图与**钳进画面后的世界矩形**。
 ///
 /// - `rect` 与位图坐标通过 `screen` 换算（世界 = 虚拟桌面物理像素，位图左上角 =
-///   `screen` 左上角）；`rect` 超出画面的部分被钳掉 —— 补丁只覆盖真实存在的像素，
-///   不给"画面外"编造内容。
+/// `screen` 左上角）；`rect` 超出画面的部分被钳掉 —— 补丁只覆盖真实存在的像素，
+/// 不给"画面外"编造内容。
 /// - 块平均（而非抽点采样）：抽点会让细线/文字整块消失或残留半截，平均色才是用户
-///   预期里"看不清但知道那里有东西"的马赛克。
+/// 预期里"看不清但知道那里有东西"的马赛克。
 /// - `block < 1` 视为 1（等于原样拷贝）。
 pub fn mosaic_patch(
     bmp: &RgbaBitmap,
@@ -796,10 +1188,10 @@ pub fn mosaic_patch(
     }
 
     let block = block.round().max(1.0) as i32;
-    // ★★ 块网格**锚在源图原点**（2026-09-28 三返工）：马赛克画笔是"一码接一码"落
-    //    下去的，两码的矩形各自独立。若每码都从自己的左上角起排块，同一块背景在
-    //    两码里会被拆成不同的两半 —— 接缝处颜色对不上，肉眼就是"碎格没对齐"。
-    //    锚到源图原点后，无论从哪儿落码，块边界在世界坐标里始终落在同一条线上。
+    // ★★ 块网格**锚在源图原点**（三返工）：马赛克画笔是"一码接一码"落
+    // 下去的，两码的矩形各自独立。若每码都从自己的左上角起排块，同一块背景在
+    // 两码里会被拆成不同的两半 —— 接缝处颜色对不上，肉眼就是"碎格没对齐"。
+    // 锚到源图原点后，无论从哪儿落码，块边界在世界坐标里始终落在同一条线上。
     let px0 = ox as i32;
     let py0 = oy as i32;
     let px1 = px0 + bw as i32;
@@ -840,7 +1232,7 @@ pub fn mosaic_patch(
                 let sx1 = (cx + block).min(bmp.w as i32);
                 if sx1 > cx {
                     let c = avg_block(cx, cy, sx1, sy1);
-                    // 块 ∩ 补丁 的那一片写进补丁
+                    // 块 ∩ 补丁的那一片写进补丁
                     let wx0 = cx.max(px0);
                     let wx1 = sx1.min(px1);
                     let wy0 = cy.max(py0);
@@ -873,6 +1265,125 @@ pub fn mosaic_patch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 加边框：尺寸 +2、四边与角是边框色、原图像素居中保留（截图边框线）。
+    #[test]
+    fn bordered_adds_one_pixel_ring_and_keeps_center() {
+        // 2×1 源图：左像素红、右像素蓝，都全不透明。
+        let src = RgbaBitmap::new(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]).expect("源图");
+        let out = src.bordered(
+            super::super::color::Rgba {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+            None,
+        );
+        assert_eq!((out.w, out.h), (4, 3), "四周各加 1px");
+        let px = |x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * out.w + x) * 4) as usize;
+            out.rgba[i..i + 4].try_into().expect("4 字节")
+        };
+        // 四个角与四条边的中点都应是边框色（纯黑）。
+        for (x, y) in [(0, 0), (3, 0), (0, 2), (3, 2), (1, 0), (2, 2)] {
+            assert_eq!(px(x, y), [0, 0, 0, 255], "边框像素 ({x},{y}) 应为纯黑");
+        }
+        // 原图两个像素在 (1,1)、(2,1)，逐字节保留。
+        assert_eq!(px(1, 1), [255, 0, 0, 255]);
+        assert_eq!(px(2, 1), [0, 0, 255, 255]);
+    }
+
+    /// 加边框：半透明边框色按非预乘口径原样落像素（不做预乘换算），中心不动。
+    #[test]
+    fn bordered_alpha_is_taken_verbatim() {
+        let src = RgbaBitmap::new(1, 1, vec![10, 20, 30, 40]).expect("源图");
+        let out = src.bordered(
+            super::super::color::Rgba {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 128,
+            },
+            None,
+        );
+        assert_eq!((out.w, out.h), (3, 3));
+        let i = 0_usize; // 左上角 = 边框
+        assert_eq!(&out.rgba[i..i + 4], &[255, 255, 255, 128]);
+        let c = 16; // 中心 (1,1) = 原图：索引 (1*3 + 1) * 4
+        assert_eq!(&out.rgba[c..c + 4], &[10, 20, 30, 40]);
+    }
+
+    /// 加边框：1×1 源图 → 3×3，8 个边框像素 + 1 个原图像素。
+    #[test]
+    fn bordered_one_by_one_input() {
+        let src = RgbaBitmap::new(1, 1, vec![1, 2, 3, 4]).expect("源图");
+        let out = src.bordered(super::super::color::Rgba::TRANSPARENT, None);
+        assert_eq!((out.w, out.h), (3, 3));
+        let border = out
+            .rgba
+            .chunks_exact(4)
+            .enumerate()
+            .filter(|(idx, _)| *idx != 4) // 中心 (1,1)
+            .all(|(_, px)| px == [0, 0, 0, 0]);
+        assert!(border, "除中心外全部应是边框色（含 alpha=0）");
+        assert_eq!(&out.rgba[16..20], &[1, 2, 3, 4], "中心保留原图");
+    }
+
+    /// 双层边框：产物 +4px；外圈第二层色、次圈第一层色、原图居中。
+    /// 同时对拍：同一张图走单层，结果必须与双层"剥掉外圈"逐字节一致——
+    /// 单层路径不能因为双层语法重构而悄悄变样。
+    #[test]
+    fn bordered_double_ring_layers_two_colors() {
+        let src = RgbaBitmap::new(2, 1, vec![9, 9, 9, 255, 8, 8, 8, 255]).expect("源图");
+        let black = super::super::color::Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let white = super::super::color::Rgba {
+            r: 255,
+            g: 255,
+            b: 255,
+            a: 255,
+        };
+        let out = src.bordered(black, Some(white));
+        assert_eq!((out.w, out.h), (6, 5), "双层四周各加 2px");
+        let px = |x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * out.w + x) * 4) as usize;
+            out.rgba[i..i + 4].try_into().expect("4 字节")
+        };
+        // 最外圈 = 第二层（白）：四角与边中点。
+        for (x, y) in [(0, 0), (5, 0), (0, 4), (5, 4), (2, 0), (3, 4)] {
+            assert_eq!(px(x, y), [255, 255, 255, 255], "外圈 ({x},{y}) 应为白");
+        }
+        // 次圈 = 第一层（黑）：紧贴原图那圈（含原图上下两行与左右两侧）。
+        for (x, y) in [
+            (1, 1),
+            (4, 1),
+            (2, 1),
+            (3, 1),
+            (1, 2),
+            (4, 2),
+            (1, 3),
+            (4, 3),
+        ] {
+            assert_eq!(px(x, y), [0, 0, 0, 255], "次圈 ({x},{y}) 应为黑");
+        }
+        // 原图像素在 (2,2)、(3,2)。
+        assert_eq!(px(2, 2), [9, 9, 9, 255]);
+        assert_eq!(px(3, 2), [8, 8, 8, 255]);
+
+        // 对拍：双层去掉外圈两圈 == 单层。用 2×2 源图（外圈才成环）。
+        let sq = RgbaBitmap::new(2, 2, vec![7u8; 2 * 2 * 4]).expect("源图");
+        let single = sq.bordered(black, None);
+        let dbl = sq.bordered(black, Some(white));
+        let inner_of_dbl = dbl
+            .crop(1, 1, single.w as i32, single.h as i32)
+            .expect("双层内嵌单层");
+        assert_eq!(inner_of_dbl, single, "双层内嵌 == 单层产物");
+    }
 
     /// 消费版换序必须与借用版逐字节相同，且**不碰 α**（α 由 `shot_to_bitmap_owned` 补）。
     #[test]
@@ -944,12 +1455,12 @@ mod tests {
         );
     }
 
-    /// ★★ 贴框裁剪：反解已删，**最外圈 1px 原样保留**（2026-09-28 定案）。
+    /// ★★ 贴框裁剪：反解已删，**最外圈 1px 原样保留**（定案）。
     ///
     /// 判据两边都钉：
-    ///   ① `crop_frame_opaque` 裁出的最外圈 == 屏幕上的观测值 `(47,200,47)`——
-    ///      半透明边框在屏上什么样，截出来就什么样；
-    ///   ② 尺寸不变、内部客户区一像素不动。
+    /// ① `crop_frame_opaque` 裁出的最外圈 == 屏幕上的观测值 `(47,200,47)`——
+    /// 半透明边框在屏上什么样，截出来就什么样；
+    /// ② 尺寸不变、内部客户区一像素不动。
     /// 数值来自真机实测（`platform::window_probe::FRAME_BORDER_ALPHA`）：
     /// `obs = 0.6*bg + 0.4*118`，绿底 `(0,255,0)` 上得 `(47,200,47)`。
     #[test]
@@ -1032,16 +1543,16 @@ mod tests {
         }
     }
 
-    /// ★★ 贴窗裁剪的"外圈收进"（2026-09-23 用户第三次报"依然会截取到边框线外"）。
+    /// ★★ 贴窗裁剪的"外圈收进"（用户第三次报"依然会截取到边框线外"）。
     ///
     /// 造一张 12×10 的桌面 + 一个 5×4 的窗户（`x 3..7`、`y 3..6`，最外圈是混色边框）。
     /// 把**故意宽出来的那一刀**喂进去：左边多 1px、右边多 2px —— 正是用户真机产物里
     /// 量出来的形状（见 [`RgbaBitmap::frame_trim`] 文档里的逐像素表）。
     ///
     /// 判据三条一起看：
-    ///   ① 左 1 右 2，上下不动；
-    ///   ② **对照组**：正正好好的那一刀必须**一像素都不收**（否则就是"每次都乱削"的假绿）；
-    ///   ③ 裁剪结果的尺寸回到窗户本身，且最外圈是边框本色。
+    /// ① 左 1 右 2，上下不动；
+    /// ② **对照组**：正正好好的那一刀必须**一像素都不收**（否则就是"每次都乱削"的假绿）；
+    /// ③ 裁剪结果的尺寸回到窗户本身，且最外圈是边框本色。
     #[test]
     fn frame_trim_removes_the_ring_that_continues_outside() {
         let src = desktop_with_window();
@@ -1065,7 +1576,7 @@ mod tests {
         );
 
         // ③ 端到端：收完之后尺寸 = 窗户尺寸，最外圈 = 边框**观测值**（反解已删，
-        //    屏上什么样就什么样；反解不改像素，所以就是夹具画的那圈混色）。
+        // 屏上什么样就什么样；反解不改像素，所以就是夹具画的那圈混色）。
         let out = src
             .crop_frame_opaque(2, 3, 8, 4, 0.4)
             .expect("贴框裁剪应成功");
@@ -1134,6 +1645,100 @@ mod tests {
         [b.rgba[i], b.rgba[i + 1], b.rgba[i + 2]]
     }
 
+    /// 造一张 40×30 的帧：桌面 `(10,20,30)`，窗户占 `x 10..30`、`y 8..24`，
+    /// 边框 `(53,59,65)`（混色）、内部纯白。三处颜色距离分别是
+    /// 桌面↔边框 = 117、边框↔白 = 588，都远大于 [`EDGE_SNAP_THRESHOLD`]，
+    /// 所以窗框四条边都是明确的突变线。
+    fn desktop_with_clear_window() -> RgbaBitmap {
+        let (fw, fh) = (40usize, 30usize);
+        let bg: [u8; 3] = [10, 20, 30];
+        let border: [u8; 3] = [53, 59, 65];
+        let white: [u8; 3] = [255, 255, 255];
+        let mut rgba = vec![0_u8; fw * fh * 4];
+        for y in 0..fh {
+            for x in 0..fw {
+                let i = (y * fw + x) * 4;
+                let in_win = (10..30).contains(&x) && (8..24).contains(&y);
+                let on_edge = in_win && (x == 10 || x == 29 || y == 8 || y == 23);
+                let c = if !in_win {
+                    bg
+                } else if on_edge {
+                    border
+                } else {
+                    white
+                };
+                rgba[i..i + 3].copy_from_slice(&c);
+                rgba[i + 3] = 255;
+            }
+        }
+        RgbaBitmap::new(fw as u32, fh as u32, rgba).expect("位图")
+    }
+
+    /// ★ 核心能力：rough 框比真实窗框**四周各大 2px**（桌面色被多截进来），
+    /// `edge_snap` 必须吸附回 `x 10..30 / y 8..24`（四边各收 2）。
+    #[test]
+    fn edge_snap_finds_the_real_window_border() {
+        let src = desktop_with_clear_window();
+        // rough = 窗框外扩 2：x 8..32（w=24）、y 6..26（h=20）。
+        let t = src.edge_snap(8, 6, 24, 20);
+        assert_eq!(
+            t,
+            FrameTrim {
+                left: 2,
+                right: 2,
+                top: 2,
+                bottom: 2
+            },
+            "四边各偏大 2px 应各收 2px"
+        );
+    }
+
+    /// 对照组：rough 框**正好贴合**真实窗框时，一像素都不许动。
+    /// 少了这条，"每次都乱削"的假绿会被吸附算法带进来。
+    #[test]
+    fn edge_snap_leaves_a_verbatim_selection_alone() {
+        let src = desktop_with_clear_window();
+        let t = src.edge_snap(10, 8, 20, 16);
+        assert_eq!(t, FrameTrim::default(), "贴边的那一刀不许动");
+    }
+
+    /// 纯色帧没有突变线（分数恒 0 < minScore）→ 不动。
+    /// 与 `frame_trim_leaves_uniform_frames_alone` 同款纪律：无从判断就少做。
+    #[test]
+    fn edge_snap_leaves_uniform_frames_alone() {
+        let src = RgbaBitmap::new(40, 30, vec![77_u8; 40 * 30 * 4]).expect("位图");
+        assert_eq!(src.edge_snap(8, 6, 24, 20), FrameTrim::default());
+    }
+
+    /// 太小（< 6px）的选区不做吸附：中段不足、两轮迭代会把小块吃光。
+    #[test]
+    fn edge_snap_ignores_tiny_selections() {
+        let src = desktop_with_clear_window();
+        assert_eq!(src.edge_snap(10, 8, 5, 5), FrameTrim::default());
+    }
+
+    /// ★ `crop_frame_opaque` 仍走旧 `frame_trim`（WGC 接管贴窗产物后的 GDI 回退路径）——
+    /// `edge_snap` 不在热路径上。这条钉住"回退路径没被上一轮实验改动"。
+    #[test]
+    fn crop_frame_opaque_still_uses_frame_trim_as_gdi_fallback() {
+        let small = desktop_with_window();
+        // 小窗里 edge_snap 判不出突变，旧 frame_trim 仍该拿到 L1 R2。
+        assert_eq!(small.edge_snap(2, 3, 8, 4), FrameTrim::default());
+        assert_eq!(
+            small.frame_trim(2, 3, 8, 4),
+            FrameTrim {
+                left: 1,
+                right: 2,
+                top: 0,
+                bottom: 0
+            }
+        );
+        let out = small
+            .crop_frame_opaque(2, 3, 8, 4, 0.4)
+            .expect("贴框裁剪应成功");
+        assert_eq!((out.w, out.h), (5, 4));
+    }
+
     /// ★ `crop_to_shot` 必须与 `crop` + 换序**逐像素一致**——放大镜取样的正确性全靠它。
     ///
     /// 判据取非平凡样本（偏移不为 0、宽高不等），且比对全部四个通道：`grid` 把 x 写进 R、
@@ -1164,6 +1769,39 @@ mod tests {
         assert_eq!(&shot.bgra[0..4], &[0, 2, 3, 255]);
     }
 
+    #[test]
+    fn negative_origin_crop_uses_only_the_visible_intersection() {
+        let src = grid(8, 8);
+        // 请求 [-5,3)×[0,3)，与原图 [0,8)×[0,8) 的交集是 3×3；
+        // grid 的 R/G 分别是 x/y，因此第一像素必须来自源 (0,0)。
+        let bmp = src.crop(-5, 0, 8, 3).expect("部分相交应裁出可见部分");
+        assert_eq!((bmp.w, bmp.h), (3, 3));
+        assert_eq!(px(&bmp, 0, 0), [0, 0, 0, 255]);
+        assert_eq!(px(&bmp, 2, 2), [2, 2, 0, 255]);
+        assert!(src.crop(-5, 0, 3, 3).is_none(), "右端点 0 不与原图相交");
+        assert!(src.crop(6, 0, 10, 2).is_some());
+
+        let shot = Shot {
+            w: 8,
+            h: 8,
+            bgra: src
+                .rgba
+                .chunks_exact(4)
+                .flat_map(|p| [p[2], p[1], p[0], p[3]])
+                .collect(),
+        };
+        let shot_crop = shot.crop(-5, 0, 8, 3).expect("Shot 部分相交也应裁出 3×3");
+        assert_eq!((shot_crop.w, shot_crop.h), (3, 3));
+        assert_eq!(&shot_crop.bgra[..4], &[0, 0, 0, 255]);
+        assert!(shot.crop(-5, 0, 3, 3).is_none());
+
+        let direct = src
+            .crop_to_shot(-5, 0, 8, 3)
+            .expect("crop_to_shot 同源钳法");
+        assert_eq!((direct.w, direct.h), (3, 3));
+        assert_eq!(&direct.bgra[..4], &[0, 0, 0, 255]);
+    }
+
     /// 越界与退化输入与 `crop` 同款处置（钳到图内 / 返回 `None`），不许 panic。
     #[test]
     fn crop_to_shot_clamps_like_crop() {
@@ -1171,8 +1809,8 @@ mod tests {
         let s = src.crop_to_shot(6, 6, 10, 10).expect("越界应被钳到图内");
         assert_eq!((s.w, s.h), (2, 2));
         assert!(
-            src.crop_to_shot(-5, -5, 3, 3).is_some(),
-            "负偏移钳到原点仍可裁"
+            src.crop_to_shot(-5, -5, 3, 3).is_none(),
+            "请求矩形完全在图外：可见交集为空，不能返回一张从原点读取的图"
         );
         assert!(src.crop_to_shot(0, 0, 0, 4).is_none(), "宽 0 应拒绝");
         assert!(
@@ -1201,6 +1839,15 @@ mod tests {
     fn red_channel(b: &RgbaBitmap, x: u32, y: u32) -> u8 {
         let i = ((y * b.w + x) * 4) as usize;
         b.rgba[i]
+    }
+
+    #[test]
+    fn png_dimension_guard_rejects_allocator_bombs_before_decode() {
+        assert!(png_dimensions_allowed(4096, 2160), "正常 4K 素材必须允许");
+        assert!(png_dimensions_allowed(8192, 8192), "64M 像素边界应允许");
+        assert!(!png_dimensions_allowed(8193, 8192), "单边超过 8192 应拒绝");
+        assert!(!png_dimensions_allowed(u32::MAX, u32::MAX));
+        assert!(!png_dimensions_allowed(0, 10));
     }
 
     #[test]
@@ -1622,5 +2269,92 @@ mod tests {
         let bmp = super::lens_circle(&shot, 2, LensMode::Magnify { zoom: f32::NAN })
             .expect("NaN zoom 应退回 1.0 而不是崩");
         assert_eq!((bmp.w, bmp.h), (4, 4));
+    }
+
+    fn solid_rgba(w: u32, h: u32, rgba: [u8; 4]) -> RgbaBitmap {
+        let mut v = Vec::with_capacity((w * h) as usize * 4);
+        for _ in 0..w * h {
+            v.extend_from_slice(&rgba);
+        }
+        RgbaBitmap::new(w, h, v).expect("位图")
+    }
+
+    /// 1:1 必须逐字节相同（渲染层缓存大量命中都走这条，任何重算都会引入漂移）。
+    #[test]
+    fn resample_identity_is_byte_exact() {
+        let src = RgbaBitmap::new(
+            2,
+            2,
+            vec![
+                10, 20, 30, 255, 40, 50, 60, 128, 70, 80, 90, 0, 1, 2, 3, 200,
+            ],
+        )
+        .expect("2×2");
+        let out = super::resample(&src, 2, 2).expect("1:1");
+        assert_eq!(out.rgba, src.rgba);
+    }
+
+    /// 纯色块缩放后仍是同一个颜色、alpha 不变（核归一化正确，没有整体变暗/变亮）。
+    #[test]
+    fn resample_keeps_flat_color_and_alpha() {
+        let src = solid_rgba(8, 8, [200, 100, 50, 255]);
+        for (w, h) in [(3u32, 3u32), (16, 16), (5, 11)] {
+            let out = super::resample(&src, w, h).expect("缩放");
+            assert_eq!((out.w, out.h), (w, h));
+            for px in out.rgba.chunks_exact(4) {
+                assert_eq!(px, [200, 100, 50, 255], "{w}×{h} 的纯色块必须保持原色");
+            }
+        }
+    }
+
+    /// 透明邻域不得把不透明像素染黑（否则贴在桌面上会出现黑边）。
+    #[test]
+    fn resample_does_not_darken_against_transparent_neighbours() {
+        let mut v = Vec::new();
+        v.extend_from_slice(&[255, 255, 255, 255]);
+        v.extend_from_slice(&[0, 0, 0, 0]);
+        let src = RgbaBitmap::new(2, 1, v).expect("2×1");
+        let out = super::resample(&src, 4, 1).expect("放大");
+        assert_eq!(
+            &out.rgba[0..4],
+            [255, 255, 255, 255],
+            "白像素不能被透明黑拉灰"
+        );
+    }
+
+    /// 缩小时必须做面积平均：4 个纹素（黑黑白白）压成 1 个 → 中灰，
+    /// 而不是"最近邻挑一个"（0 或 255）。
+    #[test]
+    fn resample_downscale_averages_instead_of_picking() {
+        let mut v = Vec::new();
+        for px in [
+            [0u8, 0, 0, 255],
+            [0, 0, 0, 255],
+            [255, 255, 255, 255],
+            [255, 255, 255, 255],
+        ] {
+            v.extend_from_slice(&px);
+        }
+        let src = RgbaBitmap::new(4, 1, v).expect("4×1");
+        let out = super::resample(&src, 1, 1).expect("缩到 1px");
+        let g = out.rgba[0];
+        assert!(
+            (100..=155).contains(&g),
+            "4→1 应是面积平均（约 127），实际 {g}"
+        );
+    }
+
+    /// 退化输入直接拒绝，不让上层的尺寸计算把 0 传下来。
+    #[test]
+    fn resample_rejects_degenerate_sizes() {
+        let src = solid_rgba(4, 4, [1, 2, 3, 255]);
+        assert!(super::resample(&src, 0, 4).is_none());
+        assert!(super::resample(&src, 4, 0).is_none());
+        let empty = RgbaBitmap {
+            w: 0,
+            h: 0,
+            rgba: Vec::new(),
+        };
+        assert!(super::resample(&empty, 4, 4).is_none());
     }
 }

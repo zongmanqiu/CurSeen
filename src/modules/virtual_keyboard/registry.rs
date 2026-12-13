@@ -239,7 +239,7 @@ pub fn load_catalog(root: &Path) -> VkCatalog {
 
     add_builtins(&disk_ids, &mut catalog, &mut base_layouts);
     catalog.layouts.sort_by(|a, b| a.id.cmp(&b.id));
-    // 风格按**显示名**排（2026-11-23 命名法 `色系-立体性-主题` 下，同类自动聚在一起）；
+    // 风格按**显示名**排（命名法 `色系-立体性-主题` 下，同类自动聚在一起）；
     // 同名列内按 id 稳定。面板下拉（`vk_config::style_list`）原样透传这里的顺序。
     catalog
         .styles
@@ -285,7 +285,7 @@ pub fn load_catalog_cached(root: &Path) -> VkCatalog {
 static CATALOG_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// 丢弃全部线程的 catalog 缓存。`invalidate_asset_cache` 必须**先调这里**再重建
-/// VkConfig，否则同帧重建装入的还是旧目录（2026-11-24 审查 H1）。
+/// VkConfig，否则同帧重建装入的还是旧目录（审查 H1）。
 pub fn clear_catalog_cache() {
     CATALOG_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
@@ -295,7 +295,7 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
-/// 递归扫根目录下的 `*.json`（2026-11-24 起 `layouts/` 与 `styles/` 子文件夹是官方资产的
+/// 递归扫根目录下的 `*.json`（`layouts/` 与 `styles/` 子文件夹是官方资产的
 /// 正式位置，老平铺位置继续兼容）；坏文件只产生诊断，永不 panic。深度用 `depth` 防环。
 fn read_json_files(root: &Path, diagnostics: &mut Vec<AssetDiagnostic>) -> Vec<(PathBuf, String)> {
     fn walk(
@@ -380,7 +380,7 @@ fn add_new_asset(
     }
 }
 
-/// 2.2.0 的官方单文件方案。升级是覆盖式解压，磁盘上会与新拆分资产并存；
+/// 旧的官方单文件方案。升级是覆盖式解压，磁盘上会与新拆分资产并存；
 /// 同名的旧几何文件会与新布局撞 id，旧样式文件会多出一排自带风格的固定方案。
 /// 它们是随包资产（文档写明只读），按文件名退休即可——用户的配置由
 /// `vk_config::migrate_style` 迁到新的布局 + 风格。
@@ -414,6 +414,9 @@ fn add_legacy(
         return;
     }
     let origin = path.display().to_string();
+    // 新格式探测允许 UTF-8 BOM；旧格式转换也必须先剥掉，否则记事本保存的
+    // 无 kind 旧方案会在 serde_json 起点处报 expected value。
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     match legacy::convert_legacy(text, &id, &origin, base_layouts) {
         Ok(doc) => {
             let asset = AssetDoc::Keyboard(Box::new(doc.clone()));
@@ -587,7 +590,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// ★ 2026-11-24：官方资产分家到 `layouts/` / `styles/` 子文件夹，扫描必须递归。
+    /// ★ 官方资产分家到 `layouts/` / `styles/` 子文件夹，扫描必须递归。
     #[test]
     fn subfolder_assets_are_scanned() {
         let dir = temp_dir("subdirs");
@@ -636,7 +639,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// ★ 2026-11-23：风格下拉按**显示名**排序（不是 id/文件名），同名按 id 稳定。
+    /// ★ 风格下拉按**显示名**排序（不是 id/文件名），同名按 id 稳定。
     #[test]
     fn styles_are_sorted_by_display_name() {
         let dir = temp_dir("style-order");

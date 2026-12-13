@@ -5,10 +5,10 @@
 //! 在 UI 线程上干等 HTTP 最多 60 秒——就是"在线 OCR 卡死整个软件"那个老坑。这里改为
 //! **彻底脱手**：spawn 一条专属线程跑脚本，结果也由**那条线程自己**要窗。
 //!
-//! ★ 的窗语义：`ext:result` / `ext:input` 不再是"工作线程弹原生框 + 框自带的消息泵"，
-//!   而是"工作线程经 [`crate::core::ui_bus`] 请 **UI 线程**开一扇 windui 模态窗，自己阻塞在
-//!   回复通道上等用户"。对脚本是**同一条语义**（阻塞到关窗才返回、UI 线程零等待），
-//!   对界面则是与主窗口同一套控件与配色。总线没装上（无 UI 线程的环境）时退回原生框。
+//! ★ 要窗语义：`ext:result` / `ext:input` 不再是"工作线程弹原生框 + 框自带的消息泵"，
+//! 而是"工作线程经 [`crate::core::ui_bus`] 请 **UI 线程**开一扇 windui 模态窗，自己阻塞在
+//! 回复通道上等用户"。对脚本是**同一条语义**（阻塞到关窗才返回、UI 线程零等待），
+//! 对界面则是与主窗口同一套控件与配色。总线没装上（无 UI 线程的环境）时退回原生框。
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -24,7 +24,7 @@ use super::engine::ScriptingEngine;
 /// 为什么必须有它：`chat_window` / `text_result_box` / `text_input_box` 都是"工作线程
 /// 弹原生框、阻塞到关窗才返回"，而"同一时刻只能有一个"这件事以前只挂在**线程局部**
 /// 状态上（AI 对话窗的 `CHAT`）——本函数每次新 spawn 线程，那份状态恒为空，
-/// 于是**每次按压都多一个窗**（2026-09-30 用户报告）。
+/// 于是**每次按压都多一个窗**（用户报告）。
 ///
 /// 进程级而非线程级，才能让"任何线程正在跑这个脚本"被下一个触发者看见。
 fn in_flight() -> &'static Mutex<HashSet<String>> {
@@ -35,7 +35,7 @@ fn in_flight() -> &'static Mutex<HashSet<String>> {
 /// 浮字里那个"名字"：id 的最后一段（`scripts/2.ocr_text` → `2.ocr_text`）。
 ///
 /// ★ 刻意**不**为了这一句话去装载脚本读 `name`：那正是最慢的一步，而这句话的全部价值
-///   就是**在慢的那一步之前**出现。用 id 的尾段至少与脚本页/日志里看到的名字是同一个串。
+/// 就是**在慢的那一步之前**出现。用 id 的尾段至少与脚本页/日志里看到的名字是同一个串。
 fn notice_name(id: &str) -> &str {
     id.rsplit(['/', std::path::MAIN_SEPARATOR])
         .next()
@@ -82,7 +82,7 @@ pub struct ExtInput {
 
 /// 脱手派发执行：立即返回，跑脚本 + 弹结果都在后台线程完成。
 ///
-/// ★★ 同一脚本同时只允许跑**一个**（2026-09-30）：已经在跑就直接放弃本次触发。
+/// ★★ 同一脚本同时只允许跑**一个**：已经在跑就直接放弃本次触发。
 /// 三个入口（脚本热键 / 贴图右键「脚本」/ 未来的调用者）共用这张表，脚本里那些
 /// "弹原生框阻塞到关窗"的 API（`ext:chat_window` / `ext:result` / `ext:input`）
 /// 也就不必各自再做一遍去重（它们做不了——跨线程看不见彼此）。
@@ -95,7 +95,7 @@ pub fn run_ext_detached(
     let name = notice_name(id);
     let Some(guard) = try_claim(id) else {
         // ★ 光写日志不够：`ext:proc` 之后一次触发可能是"冷启动 + 20 s"，
-        //   连按热键却一点反应都没有，用户的判断只有一个——"这软件死了"。
+        // 连按热键却一点反应都没有，用户的判断只有一个——"这软件死了"。
         log::info!("脚本 {id} 正在运行，本次触发已忽略（同一脚本同时只跑一个）");
         crate::core::ui_bus::notice(format!("{name} 还在跑，这次忽略"));
         return;
@@ -113,8 +113,8 @@ pub fn run_ext_detached(
     });
     // ★ 命名：崩溃报告按线程名标注出错线程（platform::crash），无名线程对不上号。
     // ★★ `spawn` 的 `Result` **不许吞**（审查）：上面已经说了"正在运行"，线程却起不来时
-    //   脚本根本没跑——那会变成一次**我们自己制造的假成功**。起不来就如实说，并把登记归还
-    //   （`guard` 随闭包被丢弃，`Drop` 即归还）。
+    // 脚本根本没跑——那会变成一次**我们自己制造的假成功**。起不来就如实说，并把登记归还
+    // （`guard` 随闭包被丢弃，`Drop` 即归还）。
     let spawned = std::thread::Builder::new()
         .name("fx-script".into())
         .spawn(move || {
@@ -138,7 +138,7 @@ pub fn run_ext_detached(
 /// 面向用户的中文错误。
 ///
 /// ★ `pub`：真机预览（`examples/script_dialog_preview.rs`）要走**生产同一条路**拿到脚本文本，
-///   而不是在 example 里复刻一份统计逻辑——复刻出来的样本永远不会红，不算验证。
+/// 而不是在 example 里复刻一份统计逻辑——复刻出来的样本永远不会红，不算验证。
 pub fn run_ext_sync(
     dir: &Path,
     id: &str,
@@ -152,9 +152,9 @@ pub fn run_ext_sync(
         });
     }
     // ★ 套 `catch_unwind`：脚本在后台线程跑，任何 Rust panic（原生框 / ureq / 用户
-    //   data 方法）都转成 `Err` 走 `show_result` 弹错误框，绝不让 `panic=abort` 把整个
-    //   进程带走（2026-09-29「脚本热键秒退」根因兜底）。`clear_ext_context` 放在外层，
-    //   即便 panic 也清掉线程局部上下文。
+    // data 方法）都转成 `Err` 走 `show_result` 弹错误框，绝不让 `panic=abort` 把整个
+    // 进程带走（「脚本热键秒退」根因兜底）。`clear_ext_context` 放在外层，
+    // 即便 panic 也清掉线程局部上下文。
     let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let eng = ScriptingEngine::new(dir).map_err(|e| format!("初始化脚本引擎失败：{e}"))?;
         eng.load_script(id)
@@ -185,14 +185,14 @@ pub fn run_ext_sync(
 /// 把脚本 `schema()` 声明的默认值补进**交给脚本的那一份参数**。
 ///
 /// ★ 为什么合并在这一刻、而不是在 `Runtime::lua_ext_params` 里：那张配置表还有别的读者
-///   （`Runtime::script_hotkeys_with_state` 直接从 `config.lua_ext.params` 算热键名单，
-///   与休眠唤醒登记**共用一份**）。在配置出口补默认值会造出两个来源——界面显示的初值 vs
-///   实际登记的热键，而且后来任何读者都会白拿一份"被宿主改过"的表而不自知。
-///   参数的边界是"交棒给脚本"，就在这里合。
+/// （`Runtime::script_hotkeys_with_state` 直接从 `config.lua_ext.params` 算热键名单，
+/// 与休眠唤醒登记**共用一份**）。在配置出口补默认值会造出两个来源——界面显示的初值 vs
+/// 实际登记的热键，而且后来任何读者都会白拿一份"被宿主改过"的表而不自知。
+/// 参数的边界是"交棒给脚本"，就在这里合。
 ///
 /// ★ 为什么**不必**再读一遍盘：调用点刚 `load_script(id)` 完，同一个 VM 里调一次
-///   `schema()` 就是那份声明（µs 级）。另开一条"按 id 单文件装载 Manifest"的路会多一次
-///   VM 起停，还会把 role/menu/`requires` 的推演复制成两份。
+/// `schema()` 就是那份声明（µs 级）。另开一条"按 id 单文件装载 Manifest"的路会多一次
+/// VM 起停，还会把 role/menu/`requires` 的推演复制成两份。
 ///
 /// `schema()` 不存在 / 抛错 ⇒ 原样交出：**取不到默认值不许连带把参数弄坏**。
 /// 键的类型与声明不符 ⇒ 回退默认值并留一行日志（症状会是"改了没反应"，日志必须说真话）。
@@ -269,7 +269,7 @@ mod tests {
         dir
     }
 
-    /// ★★ 回归（2026-09-30 用户报告"重复按快捷键冒出多个窗口"）：同一脚本第二次
+    /// ★★ 回归（用户报告"重复按快捷键冒出多个窗口"）：同一脚本第二次
     /// `claim` 必须失败（进程级去重，跨线程可见）；`release` 之后又能再 claim。
     #[test]
     fn same_script_cannot_claim_twice() {
@@ -328,7 +328,7 @@ mod tests {
             "缺键必须交 schema 的 default"
         );
         // ② 用户显式写了 `false` / `0` ⇒ **原样交**。★ 这一格是本轮的红证靶：把"缺键"写成
-        //   "值为假"在这儿会翻回默认值 —— 用户刚关掉的东西又被打开了。
+        // "值为假"在这儿会翻回默认值 —— 用户刚关掉的东西又被打开了。
         let mut explicit = HashMap::new();
         explicit.insert("copy".to_string(), Json::Bool(false));
         explicit.insert("wide".to_string(), Json::from(0_i64));
@@ -350,7 +350,7 @@ mod tests {
 
     /// 类型与声明不符 ⇒ 回退默认值（症状会是"改了没反应"，所以另有一行日志说存的到底是什么）。
     /// ★ 故意让默认值与"字符串看着的意思"**反号**：`copy` 存了 `"false"`、默认是 `true`
-    ///   ⇒ 读出 `true` 才证明走的是回退，而不是"把字符串按布尔凑"。
+    /// ⇒ 读出 `true` 才证明走的是回退，而不是"把字符串按布尔凑"。
     #[test]
     fn wrong_typed_config_value_falls_back_to_default() {
         let dir = write_script(
@@ -528,8 +528,8 @@ mod tests {
             hwnd: 0,
         };
         // ★ 常驻测试段**必须**显式关掉复制：这脚本默认把结果写进剪贴板，而剪贴板是本机共享
-        //   资源（还有别的程序与代理在用）。测试不该顺手改掉用户的内容——真要验那条，
-        //   跑 `api_ext::tests::clip_roundtrip_restores_user_content`（`#[ignore]`，会先备份还原）。
+        // 资源（还有别的程序与代理在用）。测试不该顺手改掉用户的内容——真要验那条，
+        // 跑 `api_ext::tests::clip_roundtrip_restores_user_content`（`#[ignore]`，会先备份还原）。
         let mut params: HashMap<String, Json> = HashMap::new();
         params.insert("copy".to_string(), Json::Bool(false));
         let out = run_ext_sync(&dir, "2.ocr_text", &params, Some(ctx))
@@ -554,7 +554,7 @@ mod tests {
             "copy=false 却还是复制了：参数没穿到 present 那一层，实际：{out}"
         );
         // 无上下文：回落到剪贴板里的截图。于是这一格同样取决于剪贴板：
-        //   有图 ⇒ 真的去跑外置引擎（本机没装 ⇒ 点名缺的文件）；没图 ⇒ 一句"怎么用"。
+        // 有图 ⇒ 真的去跑外置引擎（本机没装 ⇒ 点名缺的文件）；没图 ⇒ 一句"怎么用"。
         // 两条都对；判据是"有输出、不 panic、不静默"。
         let out = run_ext_sync(&dir, "2.ocr_text", &params, None).unwrap();
         assert!(

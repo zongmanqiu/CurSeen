@@ -3,26 +3,26 @@
 //! # 设计要点
 //!
 //! 1. **两路独立采集**：麦克风（`eCapture`）和系统声音（`eRender` + `AUDCLNT_STREAMFLAGS_LOOPBACK`）
-//!    各走一条 WASAPI 采集线程，互不干扰。
+//! 各走一条 WASAPI 采集线程，互不干扰。
 //! 2. **格式统一**：两路都初始化为 48kHz / 16-bit / 立体声（PCM），这是 Windows 默认混合格式，
-//!    也是 Media Foundation AAC 编码器的输入要求（32-bit float 的 mix 也在此转成 16-bit）。
+//! 也是 Media Foundation AAC 编码器的输入要求（32-bit float 的 mix 也在此转成 16-bit）。
 //! 3. **设备可选**：`mic_device` / `speaker_device` 是设备友好名（空串=系统默认）。
-//!    `list_mic_devices` / `list_speaker_devices` 给出候选，UI 下拉用。
+//! `list_mic_devices` / `list_speaker_devices` 给出候选，UI 下拉用。
 //! 4. **混音**：两路各自进独立 buffer，[`AudioCapture::take_samples`] 把两路**逐样本求和**
-//!    （限幅）成一路立体声，再交给录制线程写 AAC。早期实现是「拼接」两路 buffer，
-//!    会得到时序错乱的音频——求和是正确做法。
+//! （软膝限幅）成一路立体声，再交给录制线程写 AAC。不能把两路 buffer 首尾相接：
+//! 那会得到时序错乱的音频。
 //! 5. **降噪**：仅作用于麦克风，单一下拉（`off` / `weak` / `medium` / `strong`）。
-//!    底层是 **`nnnoiseless`**（Xiph RNNoise 神经网络降噪算法的纯 Rust 移植，BSD-3-Clause，
-//!    即 Cargo 依赖 `nnnoiseless`）——**不再自写谱减**。自写谱减在「强」档会冒出电子音
-//!    （musical noise，谱减法的经典缺陷），神经网络降噪没有这个问题。三档靠「干湿混合比」
-//!    模拟（见 [`DenoiseStrength::wet_ratio`]）：弱=50% 湿、中=80%、强=100%（全 RNNoise）。
-//!    实测对比见 `tests/probes/denoise_probe.rs`。
+//! 底层是 **`nnnoiseless`**（Xiph RNNoise 神经网络降噪算法的纯 Rust 移植，BSD-3-Clause，
+//! 即 Cargo 依赖 `nnnoiseless`）——**不再自写谱减**。自写谱减在「强」档会冒出电子音
+//! （musical noise，谱减法的经典缺陷），神经网络降噪没有这个问题。三档靠「干湿混合比」
+//! 模拟（见 [`DenoiseStrength::wet_ratio`]）：弱=50% 湿、中=80%、强=100%（全 RNNoise）。
+//! 实测对比见 `tests/probes/denoise_probe.rs`。
 //!
-//!    - `Off`：原样透传。
-//!    - `Rnnoise`：`nnnoiseless` 神经网络降噪，每 480 样本（10ms @ 48kHz）一帧、无需重叠相加；
-//!      声道按「前两路各自一路状态、其余声道透传」处理。无外部 C 依赖，二进制只多一个纯
-//!      Rust crate，契合「小而美」。配置字段 `mic_denoise` 仍认 `"rnnoise"` / `"spectral"` /
-//!      `"gate"` 作为 RNNoise 的别名（遗留兼容）。
+//! - `Off`：原样透传。
+//! - `Rnnoise`：`nnnoiseless` 神经网络降噪，每 480 样本（10ms @ 48kHz）一帧、无需重叠相加；
+//! 声道按「前两路各自一路状态、其余声道透传」处理。无外部 C 依赖，二进制只多一个纯
+//! Rust crate，契合「小而美」。配置字段 `mic_denoise` 仍认 `"rnnoise"` / `"spectral"` /
+//! `"gate"` 作为 RNNoise 的别名（遗留兼容）。
 
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -43,7 +43,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Threading::{CreateEventA, WaitForSingleObject};
 
-/// WASAPI 事件句柄的 RAII 包装（2026-11-24 审查 BUG-5）。
+/// WASAPI 事件句柄的 RAII 包装（审查 BUG-5）。
 ///
 /// windows-rs 的 `HANDLE` 是 POD、无 Drop，`IAudioClient::SetEventHandle` 也不接管
 /// 所有权（MSDN 要求应用自行 CloseHandle）。两处采集循环各有若干 `?` 早退路径，
@@ -72,7 +72,7 @@ impl Drop for EventHandle {
 
 /// 麦克风降噪引擎档位。
 ///
-/// 现在只有「关」与「RNNoise」两态——噪声门（`Gate`）这一档已在 2026-09-19 删除：
+/// 现在只有「关」与「RNNoise」两态——噪声门（`Gate`）这一档已在删除：
 /// 它只在整帧都安静时才清零、**说话时的底噪原样保留**，而 RNNoise 说话时也在压，
 /// 且对电流声 / 小声音同样有效，单独保留噪声门没有意义。强度（弱 / 中 / 强）
 /// 由 [`DenoiseStrength`] 携带（表现为干湿混合比），见 [`parse_mic_denoise`]。
@@ -159,7 +159,7 @@ pub struct AudioCapture {
     /// 两路**都**启用（且两条线程都真起来了）→ 混音必须走时间对齐分支。
     ///
     /// ★ 单路时 `take_samples` 保持原来的"有多少取多少"语义（一路不存在对齐问题），
-    ///   只有两路同开才需要下面 `aligned` 那套对齐，见该函数的说明。
+    /// 只有两路同开才需要下面 `aligned` 那套对齐，见该函数的说明。
     both: bool,
     /// 两路的起点是否已经对齐过（**只需做一次**，见 `take_samples`）。
     aligned: std::sync::atomic::AtomicBool,
@@ -171,8 +171,14 @@ pub struct AudioCapture {
     idle_since: Mutex<Option<Instant>>,
     /// 采集线程句柄：Drop 时 join，保证"停止请求 → 线程确认退出"闭环
     /// （不 join 也能自终，但尾部线程与缓冲会多活一个采集周期，且与
-    /// Recorder / MicMonitor 的口径不一致。泄露审计 2026-09-30）。
+    /// Recorder / MicMonitor 的口径不一致。泄露审计 ）。
     threads: Vec<thread::JoinHandle<()>>,
+    /// 两路各自累计被溢出截断丢掉的样本数（**i16 计数不是帧数**）。
+    ///
+    /// 必须分路记账：同一次 stalled 期间两路丢的是同一段墙钟时间，直接相加会把
+    /// 补偿时长翻倍。消费时取两路较大值（见 [`Self::take_dropped_samples`]）。
+    dropped_mic: Arc<std::sync::atomic::AtomicUsize>,
+    dropped_spk: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl AudioCapture {
@@ -195,17 +201,29 @@ impl AudioCapture {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mic_buffer = Arc::new(Mutex::new(Vec::new()));
         let spk_buffer = Arc::new(Mutex::new(Vec::new()));
+        // 边沿告警旗标：两路共享同一枚，整个采集会话只打一条 warn，谁先溢出谁打
+        // （日志里带路名）。★ 它只活在这次 `start()` 里、随两路线程一起销毁——新一轮
+        // 录制会拿到全新的旗标，所以"每次录制最多报一条"，不是"进程一辈子只报一条"。
+        // 也正因只在线程间传递、不进结构体，才不会留下一个只写不读的字段。
+        let overflow_logged = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // 截断丢弃量分路记账，由持有音频时间线的消费者取两路较大值。
+        let dropped_mic = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let dropped_spk = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut threads: Vec<thread::JoinHandle<()>> = Vec::new();
 
         if capture_mic {
             let stop = stop.clone();
             let buffer = mic_buffer.clone();
+            let logged = overflow_logged.clone();
+            let dropped = dropped_mic.clone();
             let dev = mic_device.to_string();
             let setting = mic_denoise.to_string();
             if let Ok(h) = thread::Builder::new()
                 .name("curseen-audio-mic".into())
                 .spawn(move || {
-                    run_capture_loop(eCapture, false, &dev, buffer, stop, true, &setting)
+                    run_capture_loop(
+                        eCapture, false, &dev, buffer, stop, true, &setting, logged, dropped,
+                    )
                 })
             {
                 threads.push(h);
@@ -215,11 +233,17 @@ impl AudioCapture {
         if capture_speaker {
             let stop = stop.clone();
             let buffer = spk_buffer.clone();
+            let logged = overflow_logged.clone();
+            let dropped = dropped_spk.clone();
             let dev = speaker_device.to_string();
             let setting = mic_denoise.to_string();
             if let Ok(h) = thread::Builder::new()
                 .name("curseen-audio-spk".into())
-                .spawn(move || run_capture_loop(eRender, true, &dev, buffer, stop, false, &setting))
+                .spawn(move || {
+                    run_capture_loop(
+                        eRender, true, &dev, buffer, stop, false, &setting, logged, dropped,
+                    )
+                })
             {
                 threads.push(h);
             }
@@ -236,12 +260,35 @@ impl AudioCapture {
             aligned: std::sync::atomic::AtomicBool::new(false),
             idle_since: Mutex::new(None),
             threads,
+            dropped_mic,
+            dropped_spk,
         })
+    }
+
+    /// 取走累计被截断丢弃的样本数（**i16 计数**，两路取较大值），并清零。
+    ///
+    /// ★★ 只应由**持有音频时间线的那一个消费者**调用，并且必须把返回值折算成时间
+    /// 跳过（`样本数 × 10^7 / 96000` 个 100ns）。否则内容驱动的时间线会永久落后
+    /// 挂钟，错位量 = 丢掉的总时长，全片音画同步一起废掉。调用点在
+    /// `recorder/mp4.rs::take_audio_batch`（主循环与收尾各一次）。
+    /// 纯音频录制（`platform/audio_record.rs`）**不调用**：那里没有视频轨，
+    /// 时间线就是样本数本身，少一段只是文件短一点，不存在对齐问题。
+    ///
+    /// 用 `swap(0)` 而不是 `load`：主循环与收尾两处都会调，必须保证同一批丢弃量
+    /// 只被补偿一次。`Relaxed` 足够——它只与"写入缓冲"配对，不保护其它内存。
+    pub fn take_dropped_samples(&self) -> usize {
+        let mic = self
+            .dropped_mic
+            .swap(0, std::sync::atomic::Ordering::Relaxed);
+        let spk = self
+            .dropped_spk
+            .swap(0, std::sync::atomic::Ordering::Relaxed);
+        mic.max(spk)
     }
 
     /// 取出混音后的 PCM 样本（消费式）：麦克风 + 系统声音逐样本求和、限幅。
     ///
-    /// # ★★ 两路同开时必须按时间对齐（2026-10-09 查"系统声音有回音"时实测出来的）
+    /// # ★★ 两路同开时必须按时间对齐（查"系统声音有回音"时实测出来的）
     ///
     /// 旧实现是 `n = mic.len().max(spk.len())`，然后 `mic[i] + spk[i]`。问题在于
     /// **两路是两条独立线程**：各自 100ms 缓冲、各自被 WASAPI 事件唤醒，谁先到谁
@@ -249,20 +296,20 @@ impl AudioCapture {
     /// **根本不是同一时刻的声音**。后果两条，都能被听见：
     ///
     /// 1. **音频被拉长**（`tests/probes/audio_echo.rs::rate_check` 实测）：
-    ///    两路交替到达时 `Σ max(mic_i, spk_i)` 逼近**两倍**单路 —— 本该 1 秒的音频
-    ///    被写成近 2 秒。本机实测：单路 0.970 倍、**两路同开 1.593 倍**。
-    ///    写进 MP4 后音轨比视频长得多，音画不同步、听起来"慢半拍"。
+    /// 两路交替到达时 `Σ max(mic_i, spk_i)` 逼近**两倍**单路 —— 本该 1 秒的音频
+    /// 被写成近 2 秒。本机实测：单路 0.970 倍、**两路同开 1.593 倍**。
+    /// 写进 MP4 后音轨比视频长得多，音画不同步、听起来"慢半拍"。
     /// 2. **回音**：系统声音走 spk 路直达，又被麦克风拾到走 mic 路，两路错开
-    ///    Δ 毫秒相加。实测每个脉冲后面跟着一个 **+20~30ms** 的重复脉冲。
+    /// Δ 毫秒相加。实测每个脉冲后面跟着一个 **+20~30ms** 的重复脉冲。
     ///
     /// 修法两条：
     /// - **起点对齐（只做一次）**：首次两路都到齐时，两路 buffer 的长度差正好是
-    ///   "启动时间差 × 采样率"，丢掉先启动那路多出的前置样本，之后两路同起点；
+    /// "启动时间差 × 采样率"，丢掉先启动那路多出的前置样本，之后两路同起点；
     /// - **逐轮取 min**：只输出两路**都到齐**的那部分，慢的那路的余量留到下一轮
-    ///   （不丢）。于是输出量恒等于较慢那路的产出量 ≈ 实时，不再被串接放大。
+    /// （不丢）。于是输出量恒等于较慢那路的产出量 ≈ 实时，不再被串接放大。
     ///
     /// ★ 剩下的那 20~30ms（麦克风拾到扬声器外放）是**声学现象**，对齐消不掉：
-    ///   要消它得靠戴耳机或 AEC（回声消除），不是本函数该管的事。
+    /// 要消它得靠戴耳机或 AEC（回声消除），不是本函数该管的事。
     pub fn take_samples(&self) -> Vec<i16> {
         let mut mic = match self.mic_buffer.lock() {
             Ok(g) => g,
@@ -297,12 +344,12 @@ impl AudioCapture {
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             } else if m.max(s) > 0 {
                 // ★ 另一路还没到齐：**直接按有的那一路输出，绝不等待**。
-                //   两路设备的初始化有先后（实测差到 170ms）。若这里等待，时间线
-                //   就会停滞那么久，而且**追不回来**（停滞量小于录制层补静音的
-                //   200ms 阈值，永远触发不了补齐）⇒ 音轨永久落后 = 声音比画面慢。
-                //   另一路起来（或系统从静默恢复）时，它的第一个样本正好对应
-                //   "那一刻"，而另一路的消费位置也走到了那一刻 —— 静默期间我们
-                //   没消费过它，所以两边天然对齐，不会积压。
+                // 两路设备的初始化有先后（实测差到 170ms）。若这里等待，时间线
+                // 就会停滞那么久，而且**追不回来**（停滞量小于录制层补静音的
+                // 200ms 阈值，永远触发不了补齐）⇒ 音轨永久落后 = 声音比画面慢。
+                // 另一路起来（或系统从静默恢复）时，它的第一个样本正好对应
+                // "那一刻"，而另一路的消费位置也走到了那一刻 —— 静默期间我们
+                // 没消费过它，所以两边天然对齐，不会积压。
                 return mix_and_drain(&mut mic, &mut spk, m.max(s));
             } else {
                 return Vec::new();
@@ -348,7 +395,7 @@ impl AudioCapture {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// 停止并**真正等到采集线程退出**（2026-11-24 审查 BUG-8）。
+    /// 停止并**真正等到采集线程退出**（审查 BUG-8）。
     ///
     /// `stop()` 只置标志，线程最慢还要等一个 `WaitForSingleObject(event, 100)` 周期
     /// 才观察到并退出；录制尾部若固定 sleep 50ms 就取最后一批，可能撞上线程仍在
@@ -378,7 +425,7 @@ impl Drop for AudioCapture {
 
 /// 判定"另一路真的没声音"的**等待时长**。
 ///
-/// ★★ 为什么判据必须是时间、不能是堆积量（2026-10-09 修"声音比画面慢"时定稿）：
+/// ★★ 为什么判据必须是时间、不能是堆积量（修"声音比画面慢"时定稿）：
 /// 旧实现用堆积量（0.5 秒的样本数）。系统静默时 loopback **一个包都不产**
 /// （没有播放会话 —— 实测如此），于是麦克风路一路堆到阈值才吐一次；而这期间
 /// `take_samples` 一直返回空 ⇒ 录制层按视频时间线**补了静音**、时间线照常推进，
@@ -391,16 +438,38 @@ impl Drop for AudioCapture {
 /// （`recorder::SILENCE_FILL_MIN_HNS`），双重计量的窗口根本打不开。
 const LANE_IDLE_WAIT: std::time::Duration = std::time::Duration::from_millis(60);
 
-/// 取两路的前 `n` 个样本逐样本求和、限幅，并把它们从各自 buffer 里消费掉。
+/// 混音软膝限幅。
+///
+/// ★★ 硬限幅（`clamp(±32767)`）在麦克风与系统声音同时大声时把叠加样本削成方波，
+/// 听感是"怪怪的"咔啦声。这里只对**超过满幅**的部分做渐近软饱和，单调、无硬折角：
+/// `v = MAX − HEADROOM·over/(over+SOFTNESS)`，`over = |a+b| − MAX`。
+///
+/// ★ `|s| ≤ 32767` **逐样本原样输出**（单路信号零改变，音量不衰减）；溢出才进缓冲带。
+/// 性质：over=1 时几乎不动（连续）；两路满幅（over=32767）→ 31743，比硬削平柔和。
+const LIMIT_HEADROOM: i32 = 2048; // 溢出渐近线离满幅的距离
+const LIMIT_SOFTNESS: i32 = 32767; // 过渡尺度（≈满幅）
+
+fn mix_sample(a: i32, b: i32) -> i16 {
+    let s = a + b;
+    let m = s.abs();
+    if m <= i16::MAX as i32 {
+        return s as i16;
+    }
+    let over = m - i16::MAX as i32;
+    let v = (i16::MAX as i32) - LIMIT_HEADROOM * over / (over + LIMIT_SOFTNESS);
+    (if s < 0 { -v } else { v }) as i16
+}
+
+/// 取两路的前 `n` 个样本逐样本求和、软膝限幅，并把它们从各自 buffer 里消费掉。
 ///
 /// ★ 用 `get(i).unwrap_or(0)`：某路不足 `n` 个时补 0（那一刻它没声音）——
-///   这是"另一路停了"时的兜底，不是常态。
+/// 这是"另一路停了"时的兜底，不是常态。
 fn mix_and_drain(mic: &mut Vec<i16>, spk: &mut Vec<i16>, n: usize) -> Vec<i16> {
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        let a = mic.get(i).copied().unwrap_or(0);
-        let b = spk.get(i).copied().unwrap_or(0);
-        out.push(clamp_i16(a as i32 + b as i32));
+        let a = mic.get(i).copied().unwrap_or(0) as i32;
+        let b = spk.get(i).copied().unwrap_or(0) as i32;
+        out.push(mix_sample(a, b));
     }
     let m = mic.len().min(n);
     mic.drain(..m);
@@ -496,6 +565,10 @@ fn run_capture_loop(
     stop: Arc<std::sync::atomic::AtomicBool>,
     is_mic: bool,
     mic_denoise: &str,
+    overflow_logged: Arc<std::sync::atomic::AtomicBool>,
+    // 截断丢弃量的累加器（两路共享同一枚）。★ 与告警旗标同源但用途不同：
+    // 旗标只决定"日志打几条"，这个决定**时间线要跳过多久**，缺了就是音画错位。
+    dropped: Arc<std::sync::atomic::AtomicUsize>,
 ) {
     // 麦克风线程才需要降噪处理器；系统声音原样进 buffer。
     let mut processor = if is_mic {
@@ -514,6 +587,9 @@ fn run_capture_loop(
             &buffer,
             &stop,
             processor.as_mut(),
+            // `&Arc<AtomicBool>` 经 deref coercion 落到 `&AtomicBool`（签名要求的形态）。
+            &overflow_logged,
+            &dropped,
         );
         if let Err(e) = result {
             log::error!(
@@ -537,6 +613,14 @@ unsafe fn init_and_capture(
     buffer: &Mutex<Vec<i16>>,
     stop: &std::sync::atomic::AtomicBool,
     mut processor: Option<&mut MicProcessor>,
+    // 缓冲溢出边沿告警旗标。★ 必须由外部传进来：写入点（下面的 `buffer.lock()`）
+    // 就在本函数里，而旗标要在两路之间共享、并跨越整条线程的生存期。
+    // 首版把这两处写成 `overflow_logged` / `is_mic` 却漏了把它列进参数，
+    // `rustfmt --check` 依旧 0 diff —— 它只解析语法、不做名字解析，抓不到 E0425。
+    overflow_logged: &std::sync::atomic::AtomicBool,
+    // 截断丢弃量的累加器。★ 它比告警旗标更要紧：旗标只影响日志，它影响**时间线**——
+    // 丢了样本却不记账，录制层的内容驱动时间线就会永久落后挂钟（全片音画错位）。
+    dropped: &std::sync::atomic::AtomicUsize,
 ) -> std::result::Result<(), String> {
     let enumerator: IMMDeviceEnumerator =
         CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
@@ -555,13 +639,13 @@ unsafe fn init_and_capture(
         .Activate(CLSCTX_ALL, None)
         .map_err(|e| format!("激活 IAudioClient 失败: {e}"))?;
 
-    // ★★ 采集格式强制 48k/2ch/16bit + AUTOCONVERTPCM（2026-10-09，对齐开源做法）。
-    //    旧实现按 `GetMixFormat` 原样采集，但下游全部硬编码假设 48k×2ch：
-    //    混音求和（两路逐样本相加）、`write_audio_samples` 的时长折算（48000×2）、
-    //    RNNoise 的 FRAME_SIZE(=480@48k)。设备混音格式一旦不是 48k 立体声
-    //    （44.1k / 单声道很常见），产物就会变速/变调/声道错乱——"接近原声但怪怪的"。
-    //    现在让 WASAPI 引擎自己转换（Rivulet `AUTOCONVERTPCM|SRC_DEFAULT_QUALITY`、
-    //    wcap 强制目标格式同款做法），采集端恒定 48k/2ch/16bit，假设永远成立。
+    // ★★ 采集格式强制 48k/2ch/16bit + AUTOCONVERTPCM（对齐开源做法）。
+    // 旧实现按 `GetMixFormat` 原样采集，但下游全部硬编码假设 48k×2ch：
+    // 混音求和（两路逐样本相加）、`write_audio_samples` 的时长折算（48000×2）、
+    // RNNoise 的 FRAME_SIZE(=480@48k)。设备混音格式一旦不是 48k 立体声
+    // （44.1k / 单声道很常见），产物就会变速/变调/声道错乱——"接近原声但怪怪的"。
+    // 现在让 WASAPI 引擎自己转换（Rivulet `AUTOCONVERTPCM|SRC_DEFAULT_QUALITY`、
+    // wcap 强制目标格式同款做法），采集端恒定 48k/2ch/16bit，假设永远成立。
     let target = WAVEFORMATEX {
         wFormatTag: 1, // WAVE_FORMAT_PCM（无扩展头的裸 PCM）
         nChannels: 2,
@@ -580,7 +664,7 @@ unsafe fn init_and_capture(
     }
 
     // 缓冲区时长：100ms。★ 参数单位是 hns，换算见 [`hns_from_ms`]——
-    //    这里原来写的 `1_000_000 * 100` 实际是 10 秒（差 100 倍）。
+    // 这里原来写的 `1_000_000 * 100` 实际是 10 秒（差 100 倍）。
     let buffer_duration: i64 = hns_from_ms(CAPTURE_BUFFER_MS);
 
     client
@@ -681,6 +765,49 @@ unsafe fn init_and_capture(
 
         if let Ok(mut buf) = buffer.lock() {
             buf.extend_from_slice(&processed);
+            // 缓冲上界见 [`MAX_BUFFERED_SAMPLES`]：消费端停摆时丢最旧的，不让内存无界涨。
+            //
+            // ★★ 砍到 **3/4**（留 1.5s、丢 0.5s），不是刚过线就砍、也不是砍到一半。
+            // 两个量要一起看：
+            // - 每包都 drain 一个包 → 384KB 尾部 memmove 每 5ms 一遍（77MB/s 白拷）；
+            // - 砍到 1/2 → memmove 降到每 ~1s 一次，但**一次丢 1 秒音频**。对录屏工具
+            // 这个代价太大：卡 1 秒在这台机器上并不罕见，而丢掉的 1 秒用户听得出来，
+            // 内存涨到 5.8MB 却根本没到危险量级。
+            // 砍到 3/4 → memmove 每 ~0.5s 一次（仍远低于每包一次），一次只丢 0.5s。
+            // 语义不变：丢最旧、留最新。
+            if buf.len() > MAX_BUFFERED_SAMPLES {
+                let keep = MAX_BUFFERED_SAMPLES * 3 / 4;
+                // 先算下标再 drain：`buf` 是 `MutexGuard<Vec<_>>`，`buf.drain(..buf.len())`
+                // 里的两次 `Deref`/`DerefMut` 都是函数调用，不走 two-phase borrow，
+                // 会直接 E0502。
+                let drop_from = buf.len() - keep;
+                buf.drain(..drop_from);
+                // ★ 记账：丢掉多少样本，时间线就要跳过多长。这一行不清账，录制层
+                // 的内容驱动时间线会永久落后挂钟，错位量 = 丢掉的总时长。
+                dropped.fetch_add(drop_from, std::sync::atomic::Ordering::Relaxed);
+                // 边沿告警：两路共享旗标，整个实例只报第一条（谁先溢出报谁），
+                // 否则消费端停摆几十秒会打出上千条 warn，把真正的故障信号淹掉。
+                // 样本数是交错 i16（L,R,L,R…），换算成秒要除以 48k×2ch。
+                if !overflow_logged.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    let per_sec = TARGET_SAMPLE_RATE as f32 * 2.0;
+                    // 路名由 `is_loopback` 推：本文件只有两个调用点，
+                    // mic = (is_loopback=false, is_mic=true)、spk = (is_loopback=true, is_mic=false)，
+                    // 二者严格互补。★ 别再为了一个日志字符串给本函数加第 8 个参数——
+                    // 超过 7 个就撞 clippy::too_many_arguments，要额外挂 allow。
+                    let lane = if is_loopback {
+                        "系统声音"
+                    } else {
+                        "麦克风"
+                    };
+                    log::warn!(
+                        "音频采集缓冲溢出（{}）：丢弃 {} 个最旧样本（约 {:.2}s），保留最新 {:.2}s；录制线程可能被拖住",
+                        lane,
+                        drop_from,
+                        drop_from as f32 / per_sec,
+                        buf.len() as f32 / per_sec,
+                    );
+                }
+            }
         }
     }
 
@@ -763,7 +890,7 @@ unsafe fn device_display_name(device: &IMMDevice) -> Option<String> {
 /// 3. 完整名本身（文案长一点，总比「默认 ()」空括号强）。
 ///
 /// ★ **不能用 `PKEY_Device_DeviceDesc`**：音频端点上它存的是**通用类型名**
-///   （中文系统实测就是光秃秃的 `扬声器` / `麦克风`），拿它当"具体是哪台"等于没给信息。
+/// （中文系统实测就是光秃秃的 `扬声器` / `麦克风`），拿它当"具体是哪台"等于没给信息。
 unsafe fn device_short_name(device: &IMMDevice, full: &str) -> String {
     use windows::Win32::Devices::FunctionDiscovery::PKEY_DeviceInterface_FriendlyName;
     if let Some(s) = device_prop_string(device, &PKEY_DeviceInterface_FriendlyName) {
@@ -803,14 +930,14 @@ impl Drop for ComGuard {
 
 /// `hnsBufferDuration` 的换算：**单位是 100 纳秒**（hns = hundred-nanoseconds）。
 ///
-/// ★★★ 2026-09-19 实测踩坑：`IAudioClient::Initialize` 的缓冲时长参数是 hns
-///   （`1 ms = 10_000`、`1 s = 10_000_000`）。旧代码写 `1_000_000 * 60` 并在注释里
-///   当成 "60ms"，实际是 **60,000,000 hns = 6 秒**；`1_000_000 * 100` 当成 "100ms"，
-///   实际是 **10 秒**。差 100 倍，而且**不报任何错** —— 它只是安静地把缓冲放大 100 倍。
+/// ★★★ 实测踩坑：`IAudioClient::Initialize` 的缓冲时长参数是 hns
+/// （`1 ms = 10_000`、`1 s = 10_000_000`）。旧代码写 `1_000_000 * 60` 并在注释里
+/// 当成 "60ms"，实际是 **60,000,000 hns = 6 秒**；`1_000_000 * 100` 当成 "100ms"，
+/// 实际是 **10 秒**。差 100 倍，而且**不报任何错** —— 它只是安静地把缓冲放大 100 倍。
 ///
-///   在**渲染**流上后果是致命的：起播前"铺满静音"会一举占掉整段缓冲，于是
-///   麦克风试听的前 6 秒全是静音、之后就永远晚 6 秒（`tests/probes/monitor_probe.rs`
-///   的时间线实测：直到 `[6.0s)` 那一箱才出现 440Hz）。
+/// 在**渲染**流上后果是致命的：起播前"铺满静音"会一举占掉整段缓冲，于是
+/// 麦克风试听的前 6 秒全是静音、之后就永远晚 6 秒（`tests/probes/monitor_probe.rs`
+/// 的时间线实测：直到 `[6.0s)` 那一箱才出现 440Hz）。
 fn hns_from_ms(ms: u64) -> i64 {
     (ms * 10_000) as i64
 }
@@ -822,6 +949,17 @@ const CAPTURE_BUFFER_MS: u64 = 100;
 /// 采集端强制目标采样率（Hz）。下游（混音 / RNNoise / MP4 写入）全部按此假设。
 const TARGET_SAMPLE_RATE: u32 = 48_000;
 
+/// 每路采集缓冲的**上界**（样本数，2 秒 @ 48kHz × 2ch）。
+///
+/// ★ 采集线程只 `extend_from_slice`，消费端（录制线程）按自己的节奏 `take_samples`。
+/// 录制线程一旦被编码器 / GIL 级停顿拖住几十秒，两路缓冲就同步无界增长
+/// （48kHz × 2ch × 16bit = 192 KB/s，停 30 秒 ≈ 5.8 MB，停 5 分钟 ≈ 58 MB）——
+/// 而这段时间的数据本来就来不及编进产物。越过 2 秒即砍到 **3/4**（留 1.5s、丢 0.5s），
+/// 丢最旧、留最新；与同文件 `monitor_loop` 的 `max_bytes`（200ms 上限、丢最旧）同一口径：
+/// 宁可丢一点已经来不及编的旧音频，也不让内存无上界涨。
+/// ★ 3/4（原为砍到一半）与首次溢出的边沿告警都是修订，理由见写入点注释。
+const MAX_BUFFERED_SAMPLES: usize = 2 * TARGET_SAMPLE_RATE as usize * 2;
+
 /// 试听**渲染**流的缓冲时长。★ 这个值**直接等于试听延迟**（缓冲满则新写的数据排在
 /// 后面播），所以必须小 —— 60ms 足够抗抖动，又小到"说话即闻"。
 const MONITOR_RENDER_BUFFER_MS: u64 = 60;
@@ -829,13 +967,13 @@ const MONITOR_RENDER_BUFFER_MS: u64 = 60;
 /// [`IAudioClient::GetMixFormat`] 返回缓冲区的守卫。
 ///
 /// ★★ 它指向的**不是** 18 字节的 `WAVEFORMATEX`，而是一整块 `WAVEFORMATEXTENSIBLE`
-///    （`wFormatTag = 0xFFFE`、`cbSize = 22`，共 40 字节）—— Windows 共享模式下恒为
-///    此格式。传给 `Initialize` 的必须是**这一整块**：只把 `*ptr` 拷成 `WAVEFORMATEX`
-///    会丢掉后 22 字节，而 `cbSize` 仍声明 22，WASAPI 照着 `cbSize` 读越界，直接返回
-///    `E_INVALIDARG`（0x80070057）—— 表现为"勾了麦克风/系统声音却录不到任何声音"。
+/// （`wFormatTag = 0xFFFE`、`cbSize = 22`，共 40 字节）—— Windows 共享模式下恒为
+/// 此格式。传给 `Initialize` 的必须是**这一整块**：只把 `*ptr` 拷成 `WAVEFORMATEX`
+/// 会丢掉后 22 字节，而 `cbSize` 仍声明 22，WASAPI 照着 `cbSize` 读越界，直接返回
+/// `E_INVALIDARG`（0x80070057）—— 表现为"勾了麦克风/系统声音却录不到任何声音"。
 ///
-///    现场取证（`probe_mix_format_truncation`，本机实测）：扬声器与麦克风两条路径，
-///    截断成 18 字节传参 → `Err(0x80070057)`；原指针传整块 → `Ok(())`。
+/// 现场取证（`probe_mix_format_truncation`，本机实测）：扬声器与麦克风两条路径，
+/// 截断成 18 字节传参 → `Err(0x80070057)`；原指针传整块 → `Ok(())`。
 ///
 /// 顺带用 RAII 管住 `CoTaskMemFree`：下面 `Initialize` 的每个 `?` 早退都会走 Drop。
 struct MixFormat(*mut WAVEFORMATEX);
@@ -872,7 +1010,7 @@ struct MicProcessor {
     /// 每条要处理的声道一个 RNNoise 状态（**最多 2 条**）。
     ///
     /// ★ 按采集格式的声道数在第一次 `process` 时定下来，之后复用 —— RNNoise 是带状态的
-    ///   （RNN 隐藏层），每帧重建等于永远在"重新初始化"，降噪会退化。
+    /// （RNN 隐藏层），每帧重建等于永远在"重新初始化"，降噪会退化。
     states: Vec<Box<nnnoiseless::DenoiseState<'static>>>,
     /// 上一轮没凑满一帧（FRAME_SIZE 样本/路）而留下的交织样本（所有声道），下轮续上。
     inbuf: Vec<i16>,
@@ -891,8 +1029,8 @@ impl MicProcessor {
     /// `channels` = 采集格式的声道数（`nChannels`）。
     ///
     /// ★★ 这里必须是**实际声道数**，不能写死 2：麦克风的混音格式大多是**单声道**，
-    ///   早期版本把样本按 `chunks_exact(2)` 当立体声拆，于是每两个相邻的单声道采样被
-    ///   当成"左右声道"分别去噪，降噪效果整体失准（且单声道下输出长度只有输入的一半）。
+    /// 早期版本把样本按 `chunks_exact(2)` 当立体声拆，于是每两个相邻的单声道采样被
+    /// 当成"左右声道"分别去噪，降噪效果整体失准（且单声道下输出长度只有输入的一半）。
     fn process(&mut self, samples: &[i16], channels: usize) -> Vec<i16> {
         let ch = channels.max(1);
         match self.denoise {
@@ -984,8 +1122,8 @@ fn clamp_i16(v: i32) -> i16 {
 /// 16 位整数与 32 位 IEEE float。其它宽度返回 `None`（调用方原样透传）。
 ///
 /// ★ 用 `chunks_exact`：尾部不足一个样本的字节会被**丢弃**而不是 panic，且丢弃量
-///   小于一个样本、不会破坏"长度是帧长整数倍"这条前提（`nBlockAlign` 是样本宽度
-///   的整数倍）。
+/// 小于一个样本、不会破坏"长度是帧长整数倍"这条前提（`nBlockAlign` 是样本宽度
+/// 的整数倍）。
 fn bytes_to_i16(src: &[u8], bits: u16) -> Option<Vec<i16>> {
     match bits {
         16 => Some(
@@ -1039,13 +1177,13 @@ fn i16_to_bytes(samples: &[i16], bits: u16) -> Vec<u8> {
 /// # 关键实现选择
 ///
 /// - **不做任何格式转换**：播放端用 `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
-///   AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY` 初始化，并把**麦克风的混音格式**原样
-///   报给它，让 WASAPI 自己重采样、自己改声道数。于是"麦克风是 44.1k 单声道、
-///   扬声器是 48k 立体声"这种常见组合不需要我们写一行重采样代码。
+/// AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY` 初始化，并把**麦克风的混音格式**原样
+/// 报给它，让 WASAPI 自己重采样、自己改声道数。于是"麦克风是 44.1k 单声道、
+/// 扬声器是 48k 立体声"这种常见组合不需要我们写一行重采样代码。
 /// - **走与录制同一条降噪链**：试听的用途是"先把参数调好再录"，所以听到的必须就是
-///   录出来会有的效果 —— 换档（不降噪 / RNNoise 弱·中·强）或换强度，试听里要能当场听出
-///   差别。早期版本为了"听原始声音"跳过降噪，结果是调完参数还得录一段回放才知道对不对，
-///   把试听的意义削掉了一半。要听干声就把降噪档切到「不降噪」。
+/// 录出来会有的效果 —— 换档（不降噪 / RNNoise 弱·中·强）或换强度，试听里要能当场听出
+/// 差别。早期版本为了"听原始声音"跳过降噪，结果是调完参数还得录一段回放才知道对不对，
+/// 把试听的意义削掉了一半。要听干声就把降噪档切到「不降噪」。
 /// - **与录制并行安全**：WASAPI 共享模式允许多个客户端，录制时试听不会互相踢掉。
 /// - **不阻塞 UI**：整条链路在自己的线程里，失败只写日志并把错误串返回给调用方。
 pub struct MicMonitor {
@@ -1098,7 +1236,7 @@ impl MicMonitor {
             }),
             Ok(Err(e)) => {
                 // 链路建好前就报错：线程已自行收摊；有界等一下，绝不无限等——
-                // 设备驱动卡在关闭路径时裸 join 能把 UI 永久挂住（2026-11-28 外审）。
+                // 设备驱动卡在关闭路径时裸 join 能把 UI 永久挂住。
                 let _ = join_and_forget_within(join, 3);
                 Err(e)
             }
@@ -1197,8 +1335,8 @@ fn monitor_loop(
                 AUDCLNT_SHAREMODE_SHARED,
                 AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
                 // ★★ 这条必须小：它的值就是"听到自己声音"的延迟。
-                //    原来写成 `1_000_000 * 60`（注释当 60ms，实际 6 秒）时，
-                //    `GetBufferSize()` 实测 288000 帧 @48kHz，起播先铺满 6 秒静音。
+                // 原来写成 `1_000_000 * 60`（注释当 60ms，实际 6 秒）时，
+                // `GetBufferSize()` 实测 288000 帧 @48kHz，播先铺满 6 秒静音。
                 hns_from_ms(MONITOR_RENDER_BUFFER_MS),
                 0,
                 fmt.as_ptr(),
@@ -1342,7 +1480,7 @@ mod tests {
 
     #[test]
     fn nn_denoise_keeps_a_steady_flow_on_mono() {
-        // 单声道喂长流：输出是连续的（不短于 输入 - 一帧余量），且不被误当立体声
+        // 单声道喂长流：输出是连续的（不短于输入 - 一帧余量），且不被误当立体声
         // 长度对折/翻倍——后者会让录进 mp4 的音频持续变调。
         let mut p = MicProcessor::new(DenoiseMode::Rnnoise, DenoiseStrength::Medium);
         let input: Vec<i16> = (0..8192).map(|i| (((i % 100) - 50) * 200) as i16).collect();
@@ -1382,8 +1520,8 @@ mod tests {
     #[test]
     fn nn_processor_sizes_its_states_from_the_format_not_hardcoded() {
         // ★ 这是"单声道被当立体声"那条 bug 的直接回归锁：RNNoise 状态的条数必须跟着
-        //   **采集格式的声道数**走，而不是永远建两条。老版本写死 `den_l` + `den_r`，
-        //   单声道麦克风的样本就被左右两路各分走一半，等于把波形拆成了两块。
+        // **采集格式的声道数**走，而不是永远建两条。老版本写死 `den_l` + `den_r`，
+        // 单声道麦克风的样本就被左右两路各分走一半，等于把波形拆成了两块。
         let mut p = MicProcessor::new(DenoiseMode::Rnnoise, DenoiseStrength::Medium);
         let _ = p.process(&vec![0i16; 2048], 1);
         assert_eq!(p.states.len(), 1, "单声道只该建一条 RNNoise 状态");
@@ -1406,7 +1544,23 @@ mod tests {
             aligned: std::sync::atomic::AtomicBool::new(aligned),
             idle_since: Mutex::new(None),
             threads: Vec::new(),
+            dropped_mic: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            dropped_spk: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
+    }
+
+    /// ★ 截断丢弃量必须是**消费式**（`swap(0)`）：主循环与收尾两处都会取，
+    /// 同一批丢弃量只能补偿一次 —— 否则音频时间线会**超前**挂钟（反向错位）。
+    #[test]
+    fn take_dropped_samples_is_consumed_once() {
+        let ac = stub_capture(Vec::new(), Vec::new(), false, false);
+        assert_eq!(ac.take_dropped_samples(), 0, "初始应为 0");
+        ac.dropped_mic
+            .fetch_add(9600, std::sync::atomic::Ordering::Relaxed);
+        ac.dropped_spk
+            .fetch_add(4800, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(ac.take_dropped_samples(), 9600, "两路取较大值而非相加");
+        assert_eq!(ac.take_dropped_samples(), 0, "取过必须清零");
     }
 
     #[test]
@@ -1419,13 +1573,18 @@ mod tests {
         ac.mic_buffer = Arc::new(Mutex::new(vec![1, 1, 1, 1]));
         ac.spk_buffer = Arc::new(Mutex::new(vec![2, 2]));
         assert_eq!(ac.take_samples(), vec![3, 3, 1, 1]);
-        // 限幅：两路都满幅 → 不溢出。
+        // 软膝限幅（N2）：两路都满幅 → 溢出部分渐近软饱和到 31743（整数运算实值），
+        // 不溢出、也不硬削平（硬限幅把 65534 削成 32767 的方波折角就是"怪怪的"失真源）。
         ac.mic_buffer = Arc::new(Mutex::new(vec![i16::MAX]));
         ac.spk_buffer = Arc::new(Mutex::new(vec![i16::MAX]));
-        assert_eq!(ac.take_samples(), vec![i16::MAX]);
+        assert_eq!(ac.take_samples(), vec![31743]);
+        // ★ 回归锁：单路满幅（另一路静音）必须逐样本原样过，不许被限幅器压低。
+        ac.mic_buffer = Arc::new(Mutex::new(vec![i16::MAX, -i16::MAX]));
+        ac.spk_buffer = Arc::new(Mutex::new(vec![0, 0]));
+        assert_eq!(ac.take_samples(), vec![i16::MAX, -i16::MAX]);
     }
 
-    /// ★ 两路同开时**只输出两路都到齐的那部分**（2026-10-09 修"回音"的核心）。
+    /// ★ 两路同开时**只输出两路都到齐的那部分**（修"回音"的核心）。
     ///
     /// 旧实现取 `max`，两路交替到达时会把两路**串接**而不是叠加 —— 实测把 3 秒的
     /// 真实音频写成 4.78 秒（1.593 倍）。这条锁住"取 min + 余量留到下一轮"。
@@ -1466,8 +1625,8 @@ mod tests {
     /// 不能一直等 —— 但判据是**等了多久**，不是"堆了多少"（`LANE_IDLE_WAIT`）。
     ///
     /// ★ 这条同时锁住了"持续静默期间每轮都直接输出"：旧实现按堆积量判定，
-    ///   静默期一直返回空，麦克风路堆到 0.5 秒才吐一次，与录制层的静音填充
-    ///   **双重推进时间线** ⇒ 音轨被拉长 ⇒ 播放出来"声音比画面慢"。
+    /// 静默期一直返回空，麦克风路堆到 0.5 秒才吐一次，与录制层的静音填充
+    /// **双重推进时间线** ⇒ 音轨被拉长 ⇒ 播放出来"声音比画面慢"。
     #[test]
     fn mix_falls_back_to_single_lane_after_the_other_goes_idle() {
         // 麦克风有声、系统声音静默。
@@ -1487,7 +1646,7 @@ mod tests {
         assert_eq!(out.len(), 32, "另一路静默 → 按长的那路输出");
         assert_eq!(out[0], 7);
         // ★ 持续静默：之后每轮都直接输出，不能再"等一轮"——否则快的那路会堆积，
-        //   与录制层的静音填充双重推进时间线（音轨被拉长 = 声音比画面慢）。
+        // 与录制层的静音填充双重推进时间线（音轨被拉长 = 声音比画面慢）。
         *ac.mic_buffer.lock().expect("锁") = vec![9; 8];
         assert_eq!(ac.take_samples(), vec![9; 8], "持续静默 → 每轮直接输出");
         // 另一路恢复：两路到齐，空缺状态复位。
@@ -1559,12 +1718,12 @@ mod tests {
     #[test]
     fn denoise_strength_changes_the_output() {
         // ★ 这条门禁钉的是"强度真的作用到了算法上" —— 只改注释/只改界面标签的
-        //   "假实现"会让三档产出完全相同的数值。RNNoise 本身是固定强度的神经网络降噪，
-        //   这里用「干湿混合比」区分档位（弱=50% 湿 / 中=80% / 强=100%），所以三档
-        //   的输出必须两两不同、且都明显低于"关闭"（证明降噪真的发生了，不是原样透传）。
-        //   注：残留 RMS 在干湿混合下并非严格单调（混合会把与原始噪声**去相关**的
-        //   RNNoise 输出按比例混回噪声），所以这里只锁"两两不同 + 都低于关闭档"，
-        //   不锁单调——那会锁错物理。
+        // "假实现"会让三档产出完全相同的数值。RNNoise 本身是固定强度的神经网络降噪，
+        // 这里用「干湿混合比」区分档位（弱=50% 湿 / 中=80% / 强=100%），所以三档
+        // 的输出必须两两不同、且都明显低于"关闭"（证明降噪真的发生了，不是原样透传）。
+        // 注：残留 RMS 在干湿混合下并非严格单调（混合会把与原始噪声**去相关**的
+        // RNNoise 输出按比例混回噪声），所以这里只锁"两两不同 + 都低于关闭档"，
+        // 不锁单调——那会锁错物理。
         let input = make_broadband_noise(nnnoiseless::FRAME_SIZE * 64, 0x1234_5678);
         let off_rms = rms_i16(
             &MicProcessor::new(DenoiseMode::Off, DenoiseStrength::Medium).process(&input, 1),
@@ -1771,8 +1930,8 @@ mod tests {
     /// 纯算术的换算锁：`hnsBufferDuration` 的单位是**100 纳秒**。
     ///
     /// ★ 这条用例存在的唯一理由是"这个错误不报错"。旧代码把 `1_000_000 * 60` 当 60ms
-    ///   （实际 6 秒），编译、运行、日志全部正常，只有用户听得到"前 6 秒没声"。
-    ///   把换算钉死在数字上，任何人再改回错的值都会当场红。
+    /// （实际 6 秒），编译、运行、日志全部正常，只有用户听得到"前 6 秒没声"。
+    /// 把换算钉死在数字上，任何人再改回错的值都会当场红。
     #[test]
     fn hns_unit_is_one_hundred_nanoseconds() {
         assert_eq!(hns_from_ms(1), 10_000, "1ms = 10^4 hns");

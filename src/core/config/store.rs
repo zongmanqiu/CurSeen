@@ -1,4 +1,4 @@
-// 本文件由 从 config.rs 纯移动拆出（零行为改动）。
+//! 脚本商店与更新源的地址常量，以及 `StoreSettings`（用户自定义的镜像地址）。
 
 use serde::{Deserialize, Serialize};
 
@@ -23,7 +23,7 @@ pub const DEFAULT_UPDATE_GITHUB_URL: &str =
 /// 在线脚本库（设置页「官方资源下载」）。
 ///
 /// ★ 两条清单地址**进配置**（用户口径）：换镜像/自建镜像都只改 `config.json`，
-///   不必重新编译；面板上的来源下拉选中的是哪一条也一并持久化（下次开面板还在）。
+/// 不必重新编译；面板上的来源下拉选中的是哪一条也一并持久化（下次开面板还在）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct StoreSettings {
@@ -71,8 +71,8 @@ impl StoreSettings {
 /// 本体更新清单（About 页「版本更新」）。
 ///
 /// 选中源**跟随** [`StoreSettings::source`]：同一台机器只需要在设置页「高级」卡里
-/// 选一次 Gitee/GitHub，脚本包与本体更新走同一个镜像。两条清单地址仍可分别配置，
-/// 换自建镜像不用重新编译。
+/// 选一次 Gitee/GitHub，脚本包与本体更新走同一个镜像。两条清单地址仍可分别配置；
+/// 但更新清单有官方域名白名单，自定义的非官方地址会在请求前被拒绝。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct UpdateSettings {

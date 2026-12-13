@@ -1,6 +1,6 @@
 [package]
 name = "curseen-ui"
-version = "2.3.4"
+version = "2.4.0"
 edition = "2021"
 rust-version = "1.94"
 # ★ description 与 README 主标题 / 托盘 tooltip / 关于页副标题同一套口径（2026-10-08 定稿）。
@@ -112,6 +112,23 @@ path = "examples/lua_scan_cost.rs"
 [[example]]
 name = "mem_probe"
 path = "examples/mem_probe.rs"
+# 控制面板常驻成本归因探针：同一进程内三轮「开面板 → 关面板」，每轮记私有工作集 /
+# 私有提交 / 图像缓存 / 桌宠位图，并数同标题窗口有几扇——把"面板那 7MB"拆成
+# 缓冲 / 内容 / 其它三块。只读内存计数器 + 发 Win32 消息，不改生产代码。
+[[example]]
+name = "panel_cost_probe"
+path = "examples/panel_cost_probe.rs"
+# 面板**每页控件树**的内存归因探针：一页一个进程（避开分配器的块状提交噪声），
+# 记该页的元素树 / 长住树增量与节点数，与 `size_of::<Node>()` 对账。
+# 用法：`cargo run --release --example panel_page_cost_probe -- 键盘`
+[[example]]
+name = "panel_page_cost_probe"
+path = "examples/panel_page_cost_probe.rs"
+# 「七页同挂」vs「只挂当前页」的对照探针：按页惰性能省多少，量了才算。
+# 用法：`cargo run --release --example panel_lazy_page_probe -- all 0` / `-- one 0`（各起一个进程）
+[[example]]
+name = "panel_lazy_page_probe"
+path = "examples/panel_lazy_page_probe.rs"
 # 面板宽度预览：同一棵生产内容树在三档客户区宽度下拍 PNG，量化"多出来的宽度
 # 有没有被用起来"（判据取最右有墨的列号）——回答"要不要给最大化按钮"不能靠口头判断。
 [[example]]

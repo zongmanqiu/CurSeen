@@ -101,10 +101,10 @@ impl Notify {
         let alpha = self.remain / Self::DURATION;
         let alpha_u8 = (alpha * 255.0) as u8;
         let fg = crate::core::color::Argb::new(alpha_u8, 0xFF, 0xFF, 0xFF);
-        // ★ 深色底框 + 白字改走**共享横幅函数**（2026-09-22）：底框与文字由同一
-        //   center 推导、垂直居中由 text_centered 保证——旧实现手算 baseline
-        //   （+text_h/3 魔法数），底框和文字没对齐（用户实测"做得太差"）。
-        //   GIF/MP4 倒计时、计时器同函数，观感与对齐全库一致。
+        // ★ 深色底框 + 白字改走**共享横幅函数**：底框与文字由同一
+        // center 推导、垂直居中由 text_centered 保证——旧实现手算 baseline
+        // （+text_h/3 魔法数），底框和文字没对齐（用户实测"做得太差"）。
+        // GIF/MP4 倒计时、计时器同函数，观感与对齐全库一致。
         let bg = crate::core::color::Argb::new((alpha_u8 as f32 * 0.72) as u8, 0x20, 0x22, 0x26);
         let box_ =
             list.draw_centered_banner(screen, &self.text, Self::FONT_PT, 18.0, 10.0, bg, fg, 8.0);

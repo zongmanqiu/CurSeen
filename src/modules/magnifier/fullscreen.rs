@@ -11,7 +11,7 @@
 //!
 //! ```text
 //! 画中画：面板 = 屏幕 × 0.4 × 0.25（一小块），取样区 = 面板 ÷ 倍率、以鼠标为中心
-//! 全屏：  面板 = 整个虚拟屏，          取样区 = 屏幕 ÷ 倍率、**锚住光标**
+//! 全屏：面板 = 整个虚拟屏，取样区 = 屏幕 ÷ 倍率、**锚住光标**
 //! ```
 //!
 //! 面板一旦等于整屏，它"该放哪"就没有自由度了——恒等于屏幕左上角，"跟随鼠标"只能落到
@@ -26,7 +26,7 @@
 //!
 //! 这个窗是**置顶全屏不透明**的，会把 CurSeen 自己的控制面板一起盖住。没有快捷键
 //! （或 Esc）就是"打开就关不掉"。脱身靠 **Esc**（不依赖配置）；启停快捷键出厂留空
-//! （2026-09-26 用户口径，见 `default_hk_fullscreen_zoom`），用户自配。
+//! （用户口径，见 `default_hk_fullscreen_zoom`），用户自配。
 
 use std::time::{Duration, Instant};
 
@@ -39,7 +39,7 @@ use crate::platform::screenshot;
 /// 重新抓帧的最小间隔（约 30 FPS 上限）。
 ///
 /// ★ 与画中画同值不是巧合：两者共用同一条"抓屏 → 拉伸 → 提交"链路，节流口径一致时
-///   体感才一致。全屏的绝对成本更高（面板大），但提交是 GDI 的合成、不进 tiny-skia。
+/// 体感才一致。全屏的绝对成本更高（面板大），但提交是 GDI 的合成、不进 tiny-skia。
 const MIN_INTERVAL: Duration = Duration::from_millis(30);
 
 /// 全屏放大运行时。
@@ -55,7 +55,7 @@ pub struct FullscreenMagnifier {
     cap_key: Option<u32>,
     /// 上次抓帧时刻。
     last_capture: Option<Instant>,
-    /// 上次抓帧对应的鼠标位置。☆ 2026-09-21 起抓帧门改为纯时间驱动，
+    /// 上次抓帧对应的鼠标位置。☆ 起抓帧门改为纯时间驱动，
     /// 字段暂时只写不读（保留理由同 `pip` ）。
     last_mouse: (f32, f32),
     /// 失败是否已报过（同 `pip`，这是每帧都跑的热路径）。
@@ -120,9 +120,9 @@ impl FullscreenMagnifier {
     /// 本帧推进。`mouse` 为虚拟桌面**物理像素**的鼠标坐标。
     pub fn draw(&mut self, cfg: &Config, mouse: (f32, f32)) {
         let p = &cfg.magnifier_fullscreen;
-        // ★ 判据必须是 `fullscreen_running()`（勾选 × 快捷键激活，2026-09-26 两段语义）：
-        //   只判 `enabled` 的话，用户勾选卡片的下一帧窗就整个糊上屏幕——"勾选只是载入
-        //   许可、上屏只归快捷键"就被这条旁路绕穿了（用户实测踩中）。
+        // ★ 判据必须是 `fullscreen_running()`（勾选 × 快捷键激活，两段语义）：
+        // 只判 `enabled` 的话，用户勾选卡片的下一帧窗就整个糊上屏幕——"勾选只是载入
+        // 许可、上屏只归快捷键"就被这条旁路绕穿了（用户实测踩中）。
         if !cfg.fullscreen_running() {
             // 关掉即清态：下次开启立刻重新抓，不残留旧帧。窗要藏走——
             // 它是置顶全屏的真窗，不清就会一直糊在屏幕上挡住一切。
@@ -149,7 +149,7 @@ impl FullscreenMagnifier {
             .min(screen.h as u64) as u32;
 
         let cfg_dirty = self.cap_key != Some(zoom);
-        // 与画中画同一条时间驱动门（2026-09-21）：到节流间隔就重抓。
+        // 与画中画同一条时间驱动门：到节流间隔就重抓。
         // 全屏是"锚住光标"的位移映射，鼠标静止时取样区不动，但屏幕内容自己会变
         // （弹出菜单 / 进度条 / 视频），必须继续按节拍重抓才不会定格。首帧由
         // `last_capture` 为 None 时 `is_none_or` 恒真覆盖，无需单独判鼠标。
@@ -161,7 +161,7 @@ impl FullscreenMagnifier {
         }
 
         // ★ 面板矩形 = 整个虚拟屏（这就是"全屏"）；取样区**锚住光标**而不是居中——居中会
-        //   把光标下的内容显示到屏幕中心，用户按看到的画面点就点错（见 `anchored_sample_rect`）。
+        // 把光标下的内容显示到屏幕中心，用户按看到的画面点就点错（见 `anchored_sample_rect`）。
         let panel = ScreenRect::new(screen.x, screen.y, pw as i32, ph as i32);
         let shot = screenshot::grab(anchored_sample_rect(mouse, cw, ch, screen));
         let shown = shot.and_then(|s| self.window.present(&s, panel, &fullscreen_look()));
@@ -204,9 +204,9 @@ impl Default for FullscreenMagnifier {
 ///
 /// - 边框压在屏幕最外沿，画了只挡任务栏/边缘内容；
 /// - 十字恒在**面板中心 = 屏幕中心**，而全屏是"锚住光标"的位移映射（见
-///   [`super::anchored_sample_rect`]），光标只在屏幕正中与中心重合、别处都不在 ⇒
-///   画一条指不准的十字纯属误导。用户 2026-09-21 直接要求去掉这个选项，故这里用"不画
-///   准星"的出厂外观（`PipLook::default()` 的 `crosshair_at` 就是 `None`）。
+/// [`super::anchored_sample_rect`]），光标只在屏幕正中与中心重合、别处都不在 ⇒
+/// 画一条指不准的十字纯属误导。用户直接要求去掉这个选项，故这里用"不画
+/// 准星"的出厂外观（`PipLook::default()` 的 `crosshair_at` 就是 `None`）。
 fn fullscreen_look() -> PipLook {
     PipLook {
         border_width: 0,
@@ -347,7 +347,7 @@ mod tests {
         assert!(!m.is_shown(), "禁用时不该留着一个全屏窗");
     }
 
-    /// ★★ 回归（2026-09-26 用户实测踩中）：**只勾选、未按快捷键**时，无论渲染多少帧
+    /// ★★ 回归（用户实测踩中）：**只勾选、未按快捷键**时，无论渲染多少帧
     /// 都不得上屏/抓屏。勾选只是载入许可，上屏唯一入口是启停快捷键（`active`）。
     /// 旧版 draw 只判 `enabled`，勾选的下一帧整个屏幕就被放大画面糊住。
     #[test]

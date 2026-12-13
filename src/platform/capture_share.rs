@@ -1,6 +1,6 @@
 //! 放大镜面板 → 录制管线的画面共享（「录制合成」通道）。
 //!
-//! # 为什么需要（2026-09-28 用户报告）
+//! # 为什么需要（用户报告）
 //!
 //! 画中画 / 全屏放大窗自带 `WDA_EXCLUDEFROMCAPTURE`（防「无限套娃」，见
 //! `pip_window` 模块头）。这个标志是**系统级**的：DXGI 桌面复制同样遵守，
@@ -16,16 +16,15 @@
 //!
 //! ```text
 //! PipWindow::present ──publish 面板位图──▶ 共享内存 ──▶ Session::pump 每帧贴进采集纹理
-//!    （屏幕上照常显示）                                    （光标画在面板之上，与屏幕层序一致）
+//! （屏幕上照常显示） （光标画在面板之上，与屏幕层序一致）
 //! ```
 //!
 //! 面板像素本来就是「干净源图拉伸后的结果」（源图走排除通道，永不套娃），
 //! 把它贴进录制帧 = 视频里得到与屏幕一致的放大画面。GIF 与 MP4 两条通路
 //! 共用 `Session::pump`，一处合成两边生效。
 //!
-//! # ★ 为什么走命名共享内存（2026-10-07）
-//!
-//! 本通道最早是进程内静态槽，2026-10-07 录制链在子进程载体上时合成静默失效过
+//! # ★ 为什么走命名共享内存
+//! 本通道最早是进程内静态槽，录制链在子进程载体上时合成静默失效过
 //! （发布端在主进程、消费端在子进程，静态槽跨不了进程），于是改为**命名文件映射**
 //! （`Local\CurSeenPipShare\*`，按会话隔离），发布/消费两端映射同一块内存交换
 //! 位图；同步用 seqlock（写两段递增计数，读端前后一致才收）。录制链收回进程内
@@ -68,7 +67,7 @@ pub struct PipFrame {
 const KNOWN_TITLES: [&str; 2] = [PIP_WINDOW_TITLE, FULLSCREEN_WINDOW_TITLE];
 
 /// 共享内存命名（★ 无 `Local\` 前缀、无反斜杠子路径——映射名前缀后**不允许**
-/// 再出现反斜杠，`OpenFileMappingW` 直接 `ERROR_PATH_NOT_FOUND`，2026-10-07
+/// 再出现反斜杠，`OpenFileMappingW` 直接 `ERROR_PATH_NOT_FOUND`，
 /// 实测；无前缀 = 默认会话私有）。
 const NS: &str = "curseen-pipshare-";
 const CTL_NAME: &str = "curseen-pipshare-ctl";
@@ -151,8 +150,16 @@ pub fn is_enabled() -> bool {
 /// 共享内存不可用时退进程内注册表（进程内线程载体照常工作）。
 pub fn publish(title: &'static str, f: PipFrame) {
     let ok = try_publish_shared(title, &f);
-    if !ok {
-        // 锁中毒时安静跳过这一帧的退路缓存（2026-11-24 审查 BUG-6）：退路本就是
+    if ok {
+        // 通道可能在若干帧失败后恢复；不清掉旧退路，snapshot 会把同一标题的
+        // shared 新帧与 fallback 旧帧同时贴进录制画面。
+        if let Ok(mut g) = fallback_slots().lock() {
+            if let Some(slot) = g.get_mut(title) {
+                *slot = None;
+            }
+        }
+    } else {
+        // 锁中毒时安静跳过这一帧的退路缓存（审查 BUG-6）：退路本就是
         // 共享内存不可用时的权宜，不值得为一次毒锁让录制线程 panic 中断整场录制。
         if let Ok(mut g) = fallback_slots().lock() {
             g.insert(title, Some(Arc::new(f)));
@@ -171,12 +178,12 @@ fn try_publish_shared(title: &str, f: &PipFrame) -> bool {
         Some(s) if s.data_bytes() >= f.bgra.len() => s,
         other => {
             drop(other); // 放开发布端对旧映射的引用
-                         // ★ 面板变大时同名映射仍被消费端 reader 持有（2026-11-24 审查 BUG-3）：
-                         //   CreateFileMappingW 遇到仍存在的同名对象只会返回旧句柄、忽略新尺寸，
-                         //   新帧就永远写不进"长大的"面板。录制链已在进程内，reader_slots 是同进程
-                         //   静态表，这里一并清掉该槽缓存 → 旧映射再无引用、被内核销毁 → 下面才能
-                         //   真正建出新尺寸映射。持 shared_slots 时取 reader_slots 不成环：读端
-                         //   `read_shared` 只拿 reader_slots，从不反取 shared_slots。
+                         // ★ 面板变大时同名映射仍被消费端 reader 持有（审查 BUG-3）：
+                         // CreateFileMappingW 遇到仍存在的同名对象只会返回旧句柄、忽略新尺寸，
+                         // 新帧就永远写不进"长大的"面板。录制链已在进程内，reader_slots 是同进程
+                         // 静态表，这里一并清掉该槽缓存 → 旧映射再无引用、被内核销毁 → 下面才能
+                         // 真正建出新尺寸映射。持 shared_slots 时取 reader_slots 不成环：读端
+                         // `read_shared` 只拿 reader_slots，从不反取 shared_slots。
             if let Ok(mut readers) = reader_slots().lock() {
                 readers.remove(&slot_name(title));
             }
@@ -226,9 +233,11 @@ pub fn snapshot() -> Vec<Arc<PipFrame>> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    for title in KNOWN_TITLES {
+    let mut shared_live = [false; KNOWN_TITLES.len()];
+    for (i, title) in KNOWN_TITLES.into_iter().enumerate() {
         match read_shared(title) {
             SlotRead::Ready(f) => {
+                shared_live[i] = true;
                 let f = Arc::new(f);
                 if let Ok(mut c) = reader_cache().lock() {
                     c.insert(title.to_string(), Arc::clone(&f));
@@ -237,9 +246,11 @@ pub fn snapshot() -> Vec<Arc<PipFrame>> {
             }
             SlotRead::Torn => {
                 // 写端正在写整屏位图（全屏放大 8MB/帧）：复用上一帧好帧，
-                // 而不是让这一帧录制出没有面板的裸桌面。
+                // 而不是让这一帧录制出没有面板的裸桌面。缓存也空（首帧就撞上撕裂）
+                // 时不算“已拿到”，留给下面的退路通道。
                 if let Ok(c) = reader_cache().lock() {
                     if let Some(f) = c.get(title) {
+                        shared_live[i] = true;
                         out.push(Arc::clone(f));
                     }
                 }
@@ -253,13 +264,17 @@ pub fn snapshot() -> Vec<Arc<PipFrame>> {
     }
     // 退路：共享内存不可用时的进程内注册表。
     // ★ 必须与上面共享内存分支共用 [`KNOWN_TITLES`] 白名单：所有 `PipWindow`
-    //   （含截图放大镜 `REGION_MAG_TITLE`）都会调 `present` → `publish`，但只有
-    //   画中画 / 全屏放大属于"该进录制帧"的图层。旧代码遍历整个 fallback 注册表，
-    //   一旦共享内存不可用，截图放大镜的面板就会被误贴进录屏（2026-11-23 同类审计）。
+    // （含截图放大镜 `REGION_MAG_TITLE`）都会调 `present` → `publish`，但只有
+    // 画中画 / 全屏放大属于"该进录制帧"的图层。旧代码遍历整个 fallback 注册表，
+    // 一旦共享内存不可用，截图放大镜的面板就会被误贴进录屏（同类审计）。
+    // ★ 同一标题本轮已从 shared 拿到画面（含 Torn 复用缓存）时不再追加 fallback：
+    // 两条通道是同一面板的新旧两份帧，并存会让后合成的旧帧覆盖新帧。
     if let Ok(map) = fallback_slots().lock() {
-        for title in KNOWN_TITLES {
-            if let Some(Some(f)) = map.get(title) {
-                out.push(Arc::clone(f));
+        for (i, title) in KNOWN_TITLES.into_iter().enumerate() {
+            if !shared_live[i] {
+                if let Some(Some(f)) = map.get(title) {
+                    out.push(Arc::clone(f));
+                }
             }
         }
     }
@@ -283,7 +298,7 @@ pub enum SlotRead {
 ///
 /// 句柄无论成败都留在缓存里（下帧重试；视图按创建方整块大小映射，越界由
 /// 写端的 `byte_len` 校验兜住）。打开失败**必须留痕**：跨进程通道静默失效过
-/// 一次（2026-10-07 子进程读到空槽），没有日志现场无从查起。
+/// 一次（子进程读到空槽），没有日志现场无从查起。
 fn read_shared(title: &str) -> SlotRead {
     let readers: &Mutex<HashMap<String, SharedPage>> = reader_slots();
     let mut map = match readers.lock() {
@@ -402,13 +417,13 @@ impl SharedPage {
                 return Err(format!("MapViewOfFile({name}) 失败"));
             }
             let view: *mut u8 = addr.Value.cast();
-            // ★★ 容量必须问页表，不能用请求的 `requested`（2026-11-24 审查 BUG-3）。
-            //   同名映射被消费端 reader 持有时，`CreateFileMappingW` 返回**旧对象**、
-            //   静默忽略本次的 dwMaximumSize——视图实际还是旧的小尺寸。若照抄请求值进
-            //   `self.bytes`，`write_frame` 的 `data_bytes() >= need` 守卫会误判通过，
-            //   把新尺寸整屏 BGRA 拷进旧容量视图 → 0xC0000005 崩溃。
-            //   VirtualQuery 给的是"从视图起点起连续提交的字节数"，即真实可写上限；
-            //   查询异常才退回 requested（不会比真实值大，守卫仍按它夹紧，最坏跳帧）。
+            // ★★ 容量必须问页表，不能用请求的 `requested`（审查 BUG-3）。
+            // 同名映射被消费端 reader 持有时，`CreateFileMappingW` 返回**旧对象**、
+            // 静默忽略本次的 dwMaximumSize——视图实际还是旧的小尺寸。若照抄请求值进
+            // `self.bytes`，`write_frame` 的 `data_bytes() >= need` 守卫会误判通过，
+            // 把新尺寸整屏 BGRA 拷进旧容量视图 → 0xC0000005 崩溃。
+            // VirtualQuery 给的是"从视图起点起连续提交的字节数"，即真实可写上限；
+            // 查询异常才退回 requested（不会比真实值大，守卫仍按它夹紧，最坏跳帧）。
             let capacity = mapped_view_bytes(view).unwrap_or(requested);
             Ok(Self {
                 map,
@@ -502,16 +517,14 @@ impl SharedPage {
             // 既不会读越出 bgra，也不会读越出映射视图。两端不重叠。
             // ★ 读到的是不是"完整一帧"不归这份拷贝管——由紧随其后的 seq 复检判 Torn。
             std::ptr::copy_nonoverlapping(self.view.add(HDR), bgra.as_mut_ptr(), len);
+            // x/y 也属于这一帧的元数据，必须在最终 seq 复检前读完；否则写端可能
+            // 在复检后立刻发布下一帧，导致“旧像素 + 新位置”。
+            let x = get(OFF_X) as i32;
+            let y = get(OFF_Y) as i32;
             if seq.load(Ordering::Acquire) != s1 {
                 return SlotRead::Torn; // 读期间被改写
             }
-            SlotRead::Ready(PipFrame {
-                x: get(OFF_X) as i32,
-                y: get(OFF_Y) as i32,
-                w,
-                h,
-                bgra,
-            })
+            SlotRead::Ready(PipFrame { x, y, w, h, bgra })
         }
     }
 
@@ -694,7 +707,7 @@ mod tests {
         assert!(snapshot().is_empty());
     }
 
-    /// ★ 回归（2026-11-23 同类风险审计）：消费端只认 [`KNOWN_TITLES`] 白名单。
+    /// ★ 回归（同类风险审计）：消费端只认 [`KNOWN_TITLES`] 白名单。
     /// 任何别的 PipWindow（如截图放大镜 `REGION_MAG_TITLE`）即使因共享内存不可用
     /// 落进了 fallback 注册表，也绝不能被贴进录制帧——否则"截图时顺手录屏"会把
     /// 放大镜面板误录进去。fallback 分支必须与共享内存分支共用同一份白名单。

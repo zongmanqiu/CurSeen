@@ -16,15 +16,17 @@ use serde_json::Value;
 use crate::core::draw::DrawList;
 use crate::core::events::MouseButton;
 use crate::core::geometry::Rect;
-use crate::core::math::Rng;
 
 use super::settings::EffectDefaults;
 
 pub mod lua_effect;
 
 /// 特效可用的、由控制器提供的只读/受限环境。
-pub struct EffectCtx<'a> {
-    pub rng: &'a mut Rng,
+/// （复核：原 `rng: &mut Rng` 字段被构造与传递，但全仓**没有任何一处读取**
+/// ——脚本侧的随机另有 `rng()` / `rng_int()` 全局（`scripting::api_effect`，走真随机
+/// 且带非法区间兜底）。留一根没人接的水管只会让人以为"脚本随机是确定性的"，删。
+/// 若将来要"同种子同画面"的可复现随机，按（特效 id, 实例序号）派生种子另立条目做。）
+pub struct EffectCtx {
     /// 覆盖层逻辑尺寸。
     pub screen: Rect,
     /// 框架统一维护的累计秒数。
@@ -32,7 +34,7 @@ pub struct EffectCtx<'a> {
     /// 本次 spawn 应该生成几个粒子（由 spawn 累加器算好，特效不自己判断间隔）。
     pub spawn_batch: u32,
     /// ★ 真实墙钟毫秒（脚本全局 `wall_ms`）。四类宿主一致注入——静止检测 / 超时淡出
-    ///   必须用它：`elapsed` 在不出帧期间不推进，测不出"静止了多久"。
+    /// 必须用它：`elapsed` 在不出帧期间不推进，测不出"静止了多久"。
     pub wall_ms: f64,
 }
 
@@ -50,7 +52,7 @@ pub trait TrailEffect {
     /// 指针按下。默认什么都不做——不关心按下的特效（绝大多数）无需实现。
     ///
     /// ★ 四类宿主同契约：拖尾也转发按下事件，脚本因此可以写"按下时在光标处爆一次"，
-    ///   而不再只有点击效果宿主能收到按下。
+    /// 而不再只有点击效果宿主能收到按下。
     fn on_press(&mut self, _x: f32, _y: f32, _t: f32) {}
     /// 指针抬起。用于按住态视觉（枪口后坐、加速、连发）。默认忽略。
     fn on_mouse_up(&mut self, _button: MouseButton, _x: f32, _y: f32, _t: f32) {}

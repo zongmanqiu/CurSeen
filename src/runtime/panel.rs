@@ -28,11 +28,11 @@ pub(crate) fn panel_size_fit_work_area(
 ) -> (i32, i32) {
     let logical = panel_size_logical(client_phys, dpi);
     let scale = dpi.max(24) as f32 / 96.0;
-    let max_w = (((work_phys.0.saturating_sub(frame_phys.0)) as f32 / scale) as i32)
-        .max(crate::ui::panel::WIDTH);
-    let max_h = (((work_phys.1.saturating_sub(frame_phys.1)) as f32 / scale) as i32)
-        .max(crate::ui::panel::HEIGHT);
-    (logical.0.min(max_w), logical.1.min(max_h))
+    // 工作区小于出厂下限时允许缩小；再守住 1px，不能用 max(WIDTH/HEIGHT)
+    // 把“max”重新抬到工作区之外。
+    let max_w = (((work_phys.0.saturating_sub(frame_phys.0)) as f32 / scale) as i32).max(1);
+    let max_h = (((work_phys.1.saturating_sub(frame_phys.1)) as f32 / scale) as i32).max(1);
+    (logical.0.clamp(1, max_w), logical.1.clamp(1, max_h))
 }
 
 /// 开窗前的安全网：把配置里的尺寸夹进工作区（不扣外框——建窗时平台自己反算）。
@@ -44,15 +44,32 @@ pub(crate) fn clamp_panel_size_to_work_area(
     dpi: u32,
 ) -> (i32, i32) {
     let scale = dpi.max(24) as f32 / 96.0;
-    let max_w = ((work_phys.0 as f32 / scale) as i32).max(crate::ui::panel::WIDTH);
-    let max_h = ((work_phys.1 as f32 / scale) as i32).max(crate::ui::panel::HEIGHT);
-    (
-        size.0.clamp(crate::ui::panel::WIDTH, max_w),
-        size.1.clamp(crate::ui::panel::HEIGHT, max_h),
-    )
+    let max_w = ((work_phys.0 as f32 / scale) as i32).max(1);
+    let max_h = ((work_phys.1 as f32 / scale) as i32).max(1);
+    // 常规工作区仍保留出厂下限；只有下限本身超过可用空间时才继续下压。
+    let min_w = crate::ui::panel::WIDTH.min(max_w);
+    let min_h = crate::ui::panel::HEIGHT.min(max_h);
+    (size.0.clamp(min_w, max_w), size.1.clamp(min_h, max_h))
 }
 
 impl Runtime {
+    /// 进程退出前的统一收尾：停录制（等收尾）、抬起虚拟键盘按键、恢复系统指针。
+    ///
+    /// ★ 为什么必须是**一个**方法：过去有两条退出路径——正常退出在
+    /// `overlay/eventloop.rs`（消息循环返回后调 `stop_recording_if_any` +
+    /// `vk_release_all`），而更新安装 `launch_installer` 直接 `process::exit(0)`
+    /// 什么都没做。后果：录制中点更新 → 无 moov 的坏文件；虚拟键盘按着键时更新 →
+    /// 系统里留下卡住的 Ctrl/Shift（U3）。两条路径共用这一处，就不会再漏。
+    /// 调用方仍需在之后自行 `log::logger().flush()` 与 `process::exit()`。
+    pub fn prepare_for_exit(&mut self) {
+        // 停视频与录音：音频臂后台收尾不等待；视频臂最多等 35s（限时挂死保护）。
+        self.stop_recording_if_any();
+        // 抬起虚拟键盘上仍按着的键（没有键按着时 `SendInput` 都不发）。
+        self.vk_release_all();
+        // 显式恢复系统指针，不依赖 `Runtime::drop`（`Rc` 会被回调闭环留住）。
+        crate::platform::hide_cursor::ensure_shown();
+    }
+
     /// 面板是否打开着。
     pub fn panel_open(&self) -> bool {
         self.panel.is_some()
@@ -71,11 +88,11 @@ impl Runtime {
     /// 取一次「进入标注模式，请收起控制面板」的请求（边沿触发，取过即无）。
     ///
     /// ★ 修复：面板开着时用快捷键进入标注，此前会落进死态——输入整体挂起
-    ///   （`input_suspended`）+ 覆盖层保持穿透（`sync_click_through` 对面板开着
-    ///   的例外），标注“进得去、动不了、退不出”。用户按 Alt+G 的预期是
-    ///   「现在开始写字」，面板挡在中间只会卡死交互，故进入边沿请求把它收起。
-    ///   标注中随时可再按面板快捷键（`Ctrl+Shift+D`）把面板叫回来，那时的挂起
-    ///   是刻意语义（调设置不落笔）。
+    /// （`input_suspended`）+ 覆盖层保持穿透（`sync_click_through` 对面板开着
+    /// 的例外），标注“进得去、动不了、退不出”。用户按 Alt+G 的预期是
+    /// 「现在开始写字」，面板挡在中间只会卡死交互，故进入边沿请求把它收起。
+    /// 标注中随时可再按面板快捷键（`Ctrl+Shift+D`）把面板叫回来，那时的挂起
+    /// 是刻意语义（调设置不落笔）。
     ///
     /// 由覆盖层在 UI 线程消费（通道回调 + 250ms 兜底）：面板是独立顶层窗口，
     /// 只有它能投递 `WM_CLOSE`。
@@ -98,9 +115,9 @@ impl Runtime {
     pub fn close_panel(&mut self) {
         if let Some(model) = self.panel.take() {
             // ★ 最大化时**不采集**位置与尺寸：最大化客户区≈工作区、位置是 (-8,-8) 这类
-            //   最大化坐标，记下来下次打开会变成"非最大化但≈满屏、外框越界"的普通窗，
-            //   而且每做一次"最大化→关→开"就复现一次（的副作用）。
-            //   跳过采集 = 保住上一次正常关窗记下的那组几何。
+            // 最大化坐标，记下来下次打开会变成"非最大化但≈满屏、外框越界"的普通窗，
+            // 而且每做一次"最大化→关→开"就复现一次（的副作用）。
+            // 跳过采集 = 保住上一次正常关窗记下的那组几何。
             let maximized =
                 crate::platform::win_util::window_is_maximized_by_title(crate::ui::panel::TITLE)
                     .unwrap_or(false);
@@ -117,7 +134,7 @@ impl Runtime {
                     // 尺寸（面板可缩放之后才有的自由变量）：存**客户区逻辑 dp**，
                     // 因为回灌点 `Window::new(title, w, h)` 收的就是这个单位。
                     // ★ 换算用**窗口 DPI**（随窗口返回），不是系统 DPI——混合 DPI 多屏下
-                    //   后者会让面板每开一次按比例漂移。
+                    // 后者会让面板每开一次按比例漂移。
                     // ★ 再夹进"工作区 − 外框"：既防最大化残值，也防跨屏/手改配置开出够不着的窗。
                     if let Some((cw, ch, dpi)) =
                         crate::platform::win_util::window_client_metrics_by_title(
@@ -195,38 +212,42 @@ impl Runtime {
     /// 要管三件事，少一件都会留下"看着在听、其实没听"或"关不掉"的残局：
     ///
     /// 1. **面板关了要停。** 关掉面板就再没有"停止试听"这个按钮了 —— 不停就是个
-    ///    用户无法关掉的声音。
+    /// 用户无法关掉的声音。
     /// 2. **参数变了要重建。** 设备 / 降噪档 / 强度 / 门限都是 `Initialize` 时定死的，
-    ///    改不了；不重建的话，"换了麦克风"听到的还是上一个设备。
+    /// 改不了；不重建的话，"换了麦克风"听到的还是上一个设备。
     /// 3. **起不来要把按钮弹回去。** 否则按钮停在「停止试听」上，用户以为在听。
-    ///    （设备被独占、麦克风被拔掉都会走到这条。）
+    /// （设备被独占、麦克风被拔掉都会走到这条。）
     ///
     /// ★ 已知代价：`MicMonitor::start` 会阻塞等链路建好的确认（最长 3 秒）。它只在
-    ///   **用户点下按钮后的那一帧**跑一次（之后 `same` 短路），所以正常路径只等几十毫秒；
-    ///   最坏情况（设备不可用）会让覆盖层卡 3 秒。这个取舍是刻意的 —— 换来的好处是
-    ///   "链路没建起来"能当场报给用户并复位按钮，而不是让按钮亮着却不出声。
+    /// **用户点下按钮后的那一帧**跑一次（之后 `same` 短路），所以正常路径只等几十毫秒；
+    /// 最坏情况（设备不可用）会让覆盖层卡 3 秒。这个取舍是刻意的 —— 换来的好处是
+    /// "链路没建起来"能当场报给用户并复位按钮，而不是让按钮亮着却不出声。
     pub(crate) fn sync_mic_monitor(&mut self) {
         use crate::platform::audio_capture::MicMonitor;
 
         // 先把要用的信息取出来，结束对 `self.panel` 的借用（下面要改信号、动 monitor）。
-        let (want, key) = match self.panel.as_ref() {
+        //
+        // ★ 判"参数变没变"只用**借用**比较，不建 String：本函数挂在
+        // 每帧的 `sync_ui` 上，而面板开着的大部分时间参数都没变——旧写法每帧白付
+        // 两个 `String`（`mic_source().to_string()` + `mic_denoise.clone()`）。
+        // 真正要开听时才在下面建 key。
+        let (want, same) = match self.panel.as_ref() {
             Some(m) => {
                 let c = &self.config.record;
-                (
-                    // ★ 必须**同时**满足「按钮要求听」和「麦克风来源不是关闭」。
-                    //   2026-09-22 起面板那一行不再随来源显隐（关闭时点按钮会先把来源切成
-                    //   「默认」），所以这里的守卫不再是"给消失的按钮兜底"，而是防御
-                    //   **运行期把来源改成关闭**（面板上直接改下拉）却忘了停听的状态：
-                    //   来源一旦是关闭，试听立刻停，"停止试听"按钮也就跟着有意义了。
-                    m.mic_monitor_on() && c.mic_source().is_some(),
-                    (
-                        // 三态收成一个值：`Some("")` = 跟随系统默认（`resolve_device` 认空名）。
-                        c.mic_source().unwrap_or_default().to_string(),
-                        c.mic_denoise.clone(),
-                    ),
-                )
+                // ★ 必须**同时**满足「按钮要求听」和「麦克风来源不是关闭」。
+                // 起面板那一行不再随来源显隐（关闭时点按钮会先把来源切成
+                // 「默认」），所以这里的守卫不再是"给消失的按钮兜底"，而是防御
+                // **运行期把来源改成关闭**（面板上直接改下拉）却忘了停听的状态：
+                // 来源一旦是关闭，试听立刻停，"停止试听"按钮也就跟着有意义了。
+                let want = m.mic_monitor_on() && c.mic_source().is_some();
+                // 三态收成一个值：`Some("")` = 跟随系统默认（`resolve_device` 认空名）。
+                let same = self.mic_monitor.is_some()
+                    && self.mic_monitor_key.as_ref().is_some_and(|k| {
+                        k.0 == c.mic_source().unwrap_or_default() && k.1 == c.mic_denoise
+                    });
+                (want, same)
             }
-            None => (false, (String::new(), String::new())),
+            None => (false, false),
         };
 
         if !want {
@@ -237,11 +258,20 @@ impl Runtime {
             self.mic_monitor_key = None;
             return;
         }
-        if self.mic_monitor.is_some() && self.mic_monitor_key.as_ref() == Some(&key) {
+        if same {
             return;
         }
 
         // 参数变了或首次开启：先停旧的（`Drop` 会 join 线程，不会留下两条同时在放）。
+        // key 到这里才建：它要存进 `mic_monitor_key` 供下一帧比较。
+        let key = (
+            self.config
+                .record
+                .mic_source()
+                .unwrap_or_default()
+                .to_string(),
+            self.config.record.mic_denoise.clone(),
+        );
         self.mic_monitor = None;
         let (device, denoise) = key.clone();
         match MicMonitor::start(&device, &denoise) {
@@ -285,14 +315,25 @@ impl Runtime {
         let Some(model) = self.panel.take() else {
             return;
         };
-        let applied = model.apply_to(&mut self.config);
+        // ★ 50ms 节流：apply_to 每帧读 148 次 Signal、每次深克隆，面板
+        // 开着时恒定消耗，与用户有没有在动无关。人手调设置远低于 60Hz，20Hz 足够；
+        // 这里**不挑信号**——整函数仍逐次读全部信号，避免版本清单漏一项变成
+        // "改了没反应"。sync_ui 同时挂在帧与 250ms 定时器上，
+        // park 期间仍由定时器驱动；关面板 close_panel 无条件补一次 apply，改动不丢。
+        let now = tick_ms();
+        let applied = if now.saturating_sub(self.panel_apply_last_ms) >= PANEL_APPLY_INTERVAL_MS {
+            self.panel_apply_last_ms = now;
+            model.apply_to(&mut self.config)
+        } else {
+            false
+        };
         // 在线脚本库的"更新源"下拉也落盘：用户切了来源，下次开面板/重启还在那一条。
         let source_changed = self.sync_store_source();
         if applied || source_changed {
             self.config_version = self.config_version.wrapping_add(1);
             self.panel_dirty = true;
             // ★ 请覆盖层补一帧：改完参数光标多半停在面板上不动，帧门判"光标没移动"返回
-            //   Idle，屏上会一直留着改动前那一帧（"改了没反应"）。见字段注释。
+            // Idle，屏上会一直留着改动前那一帧（"改了没反应"）。见字段注释。
             self.overlay_repaint_hint = true;
         }
         self.panel = Some(model);
@@ -300,7 +341,6 @@ impl Runtime {
         if !self.panel_dirty {
             return;
         }
-        let now = tick_ms();
         if now.saturating_sub(self.panel_last_save_ms) <= PANEL_SAVE_DEBOUNCE_MS {
             return;
         }
@@ -424,13 +464,13 @@ impl Runtime {
 
     /// 起替换脚本并退出本进程。失败时把状态行改成错误信息、放开按钮让用户重试。
     pub(crate) fn launch_installer(&mut self, zip: &std::path::Path) {
+        // 必须先完成录制/按键/指针收尾，再启动 updater。否则 bat 的 taskkill 会在
+        // 等待 moov 的同时强杀本进程，音频与视频仍可能留下缺索引文件。
+        self.close_panel();
+        self.prepare_for_exit();
         match crate::update::installer::install(zip) {
             Ok(bat) => {
                 log::info!("更新脚本已启动，本进程退出让位：{}", bat.display());
-                // 配置先落盘再走：更新脚本排除了 config.json，用户设置不会丢。
-                self.close_panel();
-                // `process::exit` 不跑 `Drop`，这里必须手动还系统指针。
-                crate::platform::hide_cursor::ensure_shown();
                 log::logger().flush();
                 std::process::exit(0);
             }
@@ -442,7 +482,7 @@ impl Runtime {
         }
     }
 
-    // ─── 计时器（§1 #15）───
+    // ─── 计时器───
     //
     // **快捷键即开关**（同录屏）：没有"启用"闸门，快捷键为空串即停用。状态用墙钟 `Instant`
     // 驱动（而非逐帧累加 raw_ms），因为覆盖层空闲时会 park 掉、帧与帧之间可能隔很久——
@@ -477,12 +517,12 @@ mod tests {
     #[test]
     fn earlier_of_the_two_deadlines_wins() {
         // ★ 判据是「**取更早的那个**」，不是「浮字恒为 2000ms」：从 `toggle` / `feed`
-        //   到 `frame()` 之间的**真实耗时**会被 `raw_ms` 算进浮字的剩余量里（实测
-        //   160~280ms —— 取决于首次读配置、加载键盘方案与工具栏资源的快慢），
-        //   写死 1900 会随机器与冷热启动翻红（实测过 1838 与 1722 两个值）。
-        //   于是两边各钉一侧的量级：30s 那组**上界 2000**（报成弹窗那一侧就是 bug），
-        //   1s 那组上界 1000（浮字恒 2s，报成 2s 那侧就是 bug）。
-        //   下界一律给 1 = 不设下界（`FrameDemand::After` 本就保证 ≥1）。
+        // 到 `frame()` 之间的**真实耗时**会被 `raw_ms` 算进浮字的剩余量里（实测
+        // 160~280ms —— 取决于首次读配置、加载键盘方案与工具栏资源的快慢），
+        // 写死 1900 会随机器与冷热启动翻红（实测过 1838 与 1722 两个值）。
+        // 于是两边各钉一侧的量级：30s 那组**上界 2000**（报成弹窗那一侧就是 bug），
+        // 1s 那组上界 1000（浮字恒 2s，报成 2s 那侧就是 bug）。
+        // 下界一律给 1 = 不设下界（`FrameDemand::After` 本就保证 ≥1）。
         for (fade_s, low, high, why) in [
             (
                 30_u32,
@@ -493,6 +533,7 @@ mod tests {
             (1, 1, 1000, "弹窗静置 1s，应比标注浮字更早"),
         ] {
             let mut cfg = Config::default();
+            cfg.keyboard_pet.enabled = false; // ★ 出厂默认开桌宠后，本测只钉弹窗/浮字两路
             cfg.drawing.enabled = true;
             cfg.key_display.enabled = true;
             cfg.key_display.fade_delay = fade_s;
@@ -561,5 +602,48 @@ mod panel_size_tests {
             clamp_panel_size_to_work_area((100, 100), (1920, 1040), 96),
             (crate::ui::panel::WIDTH, crate::ui::panel::HEIGHT)
         );
+    }
+
+    #[test]
+    fn tiny_work_area_never_forces_panel_larger_than_the_screen() {
+        assert_eq!(
+            clamp_panel_size_to_work_area((900, 800), (320, 240), 96),
+            (320, 240)
+        );
+        let (w, h) = panel_size_fit_work_area((900, 800), (320, 240), (16, 39), 96);
+        assert!(w <= 304 && h <= 201, "实际上限 {w}×{h}");
+    }
+
+    /// ★ 面板 diff 的 50ms 节流：apply_to 每帧读 148 次 Signal、每次深克隆；
+    /// 人手调设置远低于 60Hz，节流省 2/3 开销，**且不漏任何信号读取**（不是版本表清单）。
+    /// 首帧立即、窗口内跳过、超时补上——三条全钉死。
+    #[test]
+    fn panel_diff_is_throttled_but_never_loses_a_change() {
+        use crate::ui::model::PanelModel;
+        let mut rt = Runtime::new(Config::default());
+        rt.panel = Some(PanelModel::from_config(&rt.config));
+        // 测试里不写真实配置盘：把落盘防抖窗口钉成"刚存过"。
+        rt.panel_last_save_ms = tick_ms();
+        let before = rt.config.trail.trail_enabled;
+
+        // 首帧：panel_apply_last_ms=0 → 必须立即 diff。
+        rt.panel.as_mut().unwrap().trail_enabled.set(!before);
+        rt.sync_panel();
+        assert_ne!(rt.config.trail.trail_enabled, before, "首帧必须立即 diff");
+        let applied_at = rt.panel_apply_last_ms;
+
+        // 50ms 窗口内：再改信号不 diff（时间戳也不推进）。
+        rt.panel.as_mut().unwrap().trail_enabled.set(before);
+        rt.sync_panel();
+        assert_ne!(
+            rt.config.trail.trail_enabled, before,
+            "节流窗口内不该重复 apply_to（省 148 次深克隆）"
+        );
+        assert_eq!(rt.panel_apply_last_ms, applied_at, "节流命中不能推进时刻");
+
+        // 超时：下一拍补上，配置追平信号。
+        rt.panel_apply_last_ms = applied_at.saturating_sub(PANEL_APPLY_INTERVAL_MS + 1);
+        rt.sync_panel();
+        assert_eq!(rt.config.trail.trail_enabled, before, "超时必须补 diff");
     }
 }

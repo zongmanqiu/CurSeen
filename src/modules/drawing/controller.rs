@@ -28,10 +28,10 @@ pub enum DrawMode {
     ///
     /// 与 [`DrawMode::Screen`] 是**同一件事**（冻结帧当画布 + 笔迹 + 工具栏），差别只有两处：
     /// - 底图**由调用方给**（就是刚才框选用的那张冻结帧），不再自己抓一帧 —— 抓一帧会
-    ///   晚于用户框选的那一瞬间，画面已经变了，笔迹就会"画在旧位置上"；
+    /// 于用户框选的那一瞬间，画面已经变了，笔迹就会"画在旧位置上"；
     /// - 多一个选区（`Self::region`）：选区**外压暗**、工具栏**贴着选区**放。
     ///
-    /// 用户口径（2026-09-23）：*"按住ctrl键停顿时，我希望可以对截图做简单处理，就像屏幕
+    /// 用户口径：*"按住ctrl键停顿时，我希望可以对截图做简单处理，就像屏幕
     /// 标注一样。换言之，截图和屏幕标注在本质上是相同的函数。"* —— 这一档就是那句话的
     /// 代码形态：它不是"另一个标注"，而是同一个标注**多带了一个选区**。
     ShotEdit,
@@ -75,7 +75,7 @@ fn text_size(pen: &Pen) -> f32 {
 /// 该模式在冻结帧上盖什么纱。
 ///
 /// - 白板：**不透明白幕**（`α=255`）——视觉上是纯白板，与 Python 1.0.0 完全一致；
-///   `paint_into` 会因此跳过底图 blit，每帧成本与"硬编码一条白 fill"的旧实现相同。
+/// `paint_into` 会因此跳过底图 blit，每帧成本与"硬编码一条白 fill"的旧实现相同。
 /// - 透明注释：**不铺纱也铺不上**（底图是 `Backdrop::None`，压根没抓屏）。
 fn veil_for(mode: DrawMode) -> Option<Argb> {
     match mode {
@@ -139,13 +139,13 @@ pub struct DrawingController {
     /// 上一次点中的文字条目与时刻：0.45s 内同一处第二次按下 = 双击 → 再编辑。
     last_text_click: Option<(usize, f64)>,
     /// ★ 马赛克画笔：上一个落码点。按住拖动时按步长逐点打码（对齐主流截图工具
-    ///    的"马赛克笔"交互：走过即生效，而不是拖一个矩形松手才出现）。
+    /// 的"马赛克笔"交互：走过即生效，而不是拖一个矩形松手才出现）。
     mosaic_last: Option<Point>,
     /// ★ 待打开的"再编辑"请求（边沿触发，UI 层取走后开预填输入窗）。
     pending_edit: Option<TextEditRequest>,
     text_edit_prompted: bool,
     /// ★ 叠层底图（进入截图编辑/白板时抓一帧整虚拟桌面，退出时释放；
-    /// 屏幕标注 2026-09-29 起改**透明幕布**、不冻结，见 `start()` 的 `DrawMode::Screen` 分支）。
+    /// 屏幕标注起改**透明幕布**、不冻结，见 `start()` 的 `DrawMode::Screen` 分支）。
     ///
     /// 与截图**共用同一个函数**（[`Backdrop::capture`] → `platform::screenshot::grab`）：
     /// 用户的要求是"截图与屏幕画板调用同一个函数"——由共用函数本身满足；产物背景
@@ -172,9 +172,9 @@ pub enum DrawRequest {
     /// 截图编辑态**确认**：裁剪 + 合成笔迹 → 剪贴板（+ 默认位置留档）。
     ///
     /// 按的是工具栏那颗「保存」：除了默认位置的留档，还要**再弹一次原生对话框**
-    /// 让用户挑落点。（`Enter` 在编辑态已彻底不认 —— 2026-09-23 用户两轮口径。）
+    /// 让用户挑落点。（`Enter` 在编辑态已彻底不认 —— 用户两轮口径。）
     ShotEditConfirm,
-    /// 截图编辑态**打勾确认**（工具栏那颗 ✓，★ 2026-10-03 用户口径"底部是不是要有
+    /// 截图编辑态**打勾确认**（工具栏那颗 ✓，★ 用户口径"底部是不是要有
     /// 打勾选项？表示OK了？"）：与 [`Self::ShotEditConfirm`] 的产物**完全一样**
     /// （裁剪 + 合成笔迹 → 剪贴板 + 默认位置留档 + 入环），**唯一差别是不弹原生框**。
     ///
@@ -184,10 +184,10 @@ pub enum DrawRequest {
     /// 截图编辑态**取消**：整次截图作废（与 `Esc` / 右键同义），不留任何痕迹。
     ShotEditCancel,
     /// 屏幕标注 / 白板的工具栏「另存为」：把当前画面（底图 + 墨迹）写到用户挑的落点，
-    /// **并结束这次标注**（用户口径 2026-09-23：保存按钮直接就是另存为，全部统一）。
+    /// **并结束这次标注**（用户口径：保存按钮直接就是另存为，全部统一）。
     AnnotateSaveAs,
     /// 屏幕标注 / 白板**退出**（`Esc` / 工具栏「退出」/ 再按一次功能快捷键）：
-    /// 把当前画面写到**默认位置**（`temp/annotation`），然后退出 —— 用户口径 2026-09-23：
+    /// 把当前画面写到**默认位置**（`temp/annotation`），然后退出 —— 用户口径：
     /// *"平常屏幕标注后退出，就保存在默认位置。以后我们在设置里会有定时清理的功能。"*
     AnnotateExit,
 }
@@ -294,29 +294,29 @@ impl DrawingController {
         match self.mode {
             DrawMode::Off => self.start(mode),
             // ★ 关掉功能 = "退出" 的另一个手势，走**同一条**出口（默认位置留档再退出）。
-            //   只 `stop()` 的话，用户按 Alt+G 关掉画面就等于把刚画的东西扔了 ——
-            //   而他按的明明是"关掉"，不是"丢弃"。
+            // 只 `stop()` 的话，用户按 Alt+G 关掉画面就等于把刚画的东西扔了 ——
+            // 而他按的明明是"关掉"，不是"丢弃"。
             //
-            //   编辑态走不到这一支（`DrawingModule::handle_key` 里那条 toggle 对编辑态一律
-            //   无效，见那里的注释），但仍拆开写：万一哪天放开，"取消整次截图"与"留档"是
-            //   两件完全不同的事，不能混成一条。
+            // 编辑态走不到这一支（`DrawingModule::handle_key` 里那条 toggle 对编辑态一律
+            // 无效，见那里的注释），但仍拆开写：万一哪天放开，"取消整次截图"与"留档"是
+            // 两件完全不同的事，不能混成一条。
             m if m.is_shot_edit() => self.request(DrawRequest::ShotEditCancel),
             _ => self.request(DrawRequest::AnnotateExit),
         }
     }
 
     fn start(&mut self, mode: DrawMode) {
-        // ★★ 屏幕标注 = **透明幕布**（2026-09-29 用户口径：*"只在屏幕上增加一层透明
-        //   幕布…只要屏幕可以不冻结，依然可以看到下面的画面"*）：**不抓屏、不冻结**，
-        //   叠层自身透明，底下的桌面照常活着（看得见任务管理器里的实时占用）。
+        // ★★ 屏幕标注 = **透明幕布**（用户口径：*"只在屏幕上增加一层透明
+        // 幕布…只要屏幕可以不冻结，依然可以看到下面的画面"*）：**不抓屏、不冻结**，
+        // 叠层自身透明，底下的桌面照常活着（看得见任务管理器里的实时占用）。
         //
-        //   省掉的是两笔硬开销：整张虚拟桌面的冻结帧（1080p 约 8 MB、4K 约 33 MB）与
-        //   **每帧铺满整屏的一次位图光栅** —— 这正是"开启标注后内存飙到 50 MB + 书写
-        //   卡顿"的大头。产物背景改成**保存那一刻**现抓桌面（见
-        //   `runtime::snap_flow::compose_annotation`）。
+        // 省掉的是两笔硬开销：整张虚拟桌面的冻结帧（1080p 约 8 MB、4K 约 33 MB）与
+        // **每帧铺满整屏的一次位图光栅** —— 这正是"开启标注后内存飙到 50 MB + 书写
+        // 卡顿"的大头。产物背景改成**保存那一刻**现抓桌面（见
+        // `runtime::snap_flow::compose_annotation`）。
         //
-        //   白板**仍然抓一帧**：它的"纸"是内容的一部分，铺满白幕后那张帧看不见，但
-        //   撤销 / 压暗等逻辑仍以它为底；且白板要的就是"看不见桌面"。
+        // 白板**仍然抓一帧**：它的"纸"是内容的一部分，铺满白幕后那张帧看不见，但
+        // 撤销 / 压暗等逻辑仍以它为底；且白板要的就是"看不见桌面"。
         let bd = match mode {
             DrawMode::Screen => Backdrop::None,
             _ => Backdrop::capture(
@@ -326,9 +326,9 @@ impl DrawingController {
             ),
         };
         // ★ 快捷键那条路永远走 `Screen` / `Whiteboard`（`ShotEdit` 只能由截图的框选流程
-        //   进来，见 `start_with_backdrop`），但仍要显式拒绝 —— 否则 `toggle(ShotEdit)`
-        //   会先写下 `mode` 再从 `_ => return` 溜走，留下"模式已是 ShotEdit、底图却是
-        //   `None`"的半截状态。
+        // 进来，见 `start_with_backdrop`），但仍要显式拒绝 —— 否则 `toggle(ShotEdit)`
+        // 会先写下 `mode` 再从 `_ => return` 溜走，留下"模式已是 ShotEdit、底图却是
+        // `None`"的半截状态。
         if mode.is_shot_edit() {
             return;
         }
@@ -358,8 +358,8 @@ impl DrawingController {
             DrawMode::Screen => "屏幕标注模式",
             DrawMode::Whiteboard => "白板模式",
             // ★ 把两个出口写在浮字里：这是全新的交互（框完不停、还能画），用户第一次
-            //   遇到时最需要知道的正是"怎么结束"。20 个字以内，2 秒后自己淡掉。
-            //   （编辑态按 Enter 毫无反应 —— 出口只有工具栏「保存」与 Esc。）
+            // 遇到时最需要知道的正是"怎么结束"。20 个字以内，2 秒后自己淡掉。
+            // （编辑态按 Enter 毫无反应 —— 出口只有工具栏「保存」与 Esc。）
             DrawMode::ShotEdit => "截图编辑：拖边框调选区，工具栏「保存」完成 / Esc 取消",
             DrawMode::Off => return,
         });
@@ -383,18 +383,18 @@ impl DrawingController {
 
     fn stop_inner(&mut self, notice: bool) {
         // ★ 截图编辑态**不报**「已退出绘图」：那条浮字与截图的反馈（白闪）都在屏幕中央，
-        //   两条一起出现会叠成一团糊字；而且编辑态的两个出口自带语义（确认 = 白闪 + 进剪贴板，
-        //   取消 = 画面回到原样），不需要再补一句"退出绘图"。
+        // 两条一起出现会叠成一团糊字；而且编辑态的两个出口自带语义（确认 = 白闪 + 进剪贴板，
+        // 取消 = 画面回到原样），不需要再补一句"退出绘图"。
         let was_shot_edit = self.mode.is_shot_edit();
         self.mode = DrawMode::Off;
         self.region = None;
         self.request = None;
         // ★ 释放冻结帧：整屏位图是 8 MB（1080p）/ 33 MB（4K）级别的常驻内存，
-        //   不允许靠"下次进入覆盖掉"回收。
+        // 不允许靠"下次进入覆盖掉"回收。
         //
-        //   ⚠️ 所以**产物必须在 `stop()` 之前合成**：底图一释放，"底图 + 墨迹"就再也
-        //   拼不出来了（`Runtime` 那边因此是"先合成、再 stop"的顺序，见
-        //   `Runtime::handle_draw_request`）。
+        // ⚠️ 所以**产物必须在 `stop()` 之前合成**：底图一释放，"底图 + 墨迹"就再也
+        // 拼不出来了（`Runtime` 那边因此是"先合成、再 stop"的顺序，见
+        // `Runtime::handle_draw_request`）。
         self.backdrop = Backdrop::None;
         if notice && !was_shot_edit {
             self.notify.show("已退出绘图");
@@ -417,9 +417,9 @@ impl DrawingController {
     /// 报一个跨模块动作的意图（幂等：先到的那条算数）。
     ///
     /// ★ 只**记意图**，一律不动状态：真正的退出要合成产物、落剪贴板、释放那张整屏冻结帧，
-    ///   全是 `Runtime` 的事。若在这里就地 `stop()`，工具栏那颗按钮的 `MouseDown` 就会在
-    ///   同一个手势里把控制器清掉，而调用方还握着一个"刚收到退出请求"—— 收尾跑在一张
-    ///   已经被拆掉的画布上（底图与笔迹都没了）。
+    /// 全是 `Runtime` 的事。若在这里就地 `stop()`，工具栏那颗按钮的 `MouseDown` 就会在
+    /// 同一个手势里把控制器清掉，而调用方还握着一个"刚收到退出请求"—— 收尾跑在一张
+    /// 已经被拆掉的画布上（底图与笔迹都没了）。
     ///
     /// 幂等：已经有请求时不覆盖 —— 先到的那条算数（用户连点两次「保存」不该变成两次导出）。
     pub fn request(&mut self, what: DrawRequest) {
@@ -482,7 +482,11 @@ impl DrawingController {
     /// 配置变化时调本方法（见 [`super::DrawingModule::sync_settings`]）。
     ///
     /// 当前选中的画笔下标按新表长度钳回 0（UI 固定三支笔，这只是防御）。
-    pub fn set_settings(&mut self, s: DrawingSettings) {
+    pub fn set_settings(&mut self, mut s: DrawingSettings) {
+        // 公开 API 也可能收到空表；补默认笔而不是让 active_pen() 越界 panic。
+        if s.pens.is_empty() {
+            s.pens = super::pens::default_pens();
+        }
         if self.active_pen >= s.pens.len() {
             self.active_pen = 0;
         }
@@ -552,16 +556,16 @@ impl DrawingController {
                 self.redo();
             }
             ToolbarAction::Save => {
-                // ★★ 「保存」= **另存为**（2026-09-23 用户口径统一）：*"我们的屏幕标注，保存
-                //   按钮也要用另存为功能最好。而平常屏幕标注后退出，就保存在默认位置。…
-                //   这样子，保存按钮直接就是另存为，全部统一。"*
+                // ★★ 「保存」= **另存为**（用户口径统一）：*"我们的屏幕标注，保存
+                // 按钮也要用另存为功能最好。而平常屏幕标注后退出，就保存在默认位置。…
+                // 这样子，保存按钮直接就是另存为，全部统一。"*
                 //
-                //   两个模式的区别只有"产物是什么"：
-                //     · 截图编辑态 = 冻结帧 **裁到选区** + 笔迹（确认那次截图，附带挑落点）；
-                //     · 标注 / 白板 = 整屏冻结帧 + 笔迹（**不裁**，那就是全部内容）。
-                //   共同点是都**结束这次会话**：原生保存对话框是模态的、自带消息泵，而我们的
-                //   覆盖层正铺满整屏且此刻整屏收鼠标（`on_nchit` 回 `Client`）——不先收掉
-                //   覆盖层，对话框既看不见也点不着。
+                // 两个模式的区别只有"产物是什么"：
+                // · 截图编辑态 = 冻结帧 **裁到选区** + 笔迹（确认那次截图，附带挑落点）；
+                // · 标注 / 白板 = 整屏冻结帧 + 笔迹（**不裁**，那就是全部内容）。
+                // 共同点是都**结束这次会话**：原生保存对话框是模态的、自带消息泵，而我们的
+                // 覆盖层正铺满整屏且此刻整屏收鼠标（`on_nchit` 回 `Client`）——不先收掉
+                // 覆盖层，对话框既看不见也点不着。
                 let what = if self.mode.is_shot_edit() {
                     DrawRequest::ShotEditConfirm
                 } else {
@@ -572,19 +576,19 @@ impl DrawingController {
             ToolbarAction::Clear => self.clear(),
             ToolbarAction::Done => {
                 // ★ 打勾 = **确认这次截图**，落默认位置、**不弹框**。
-                //   与「保存」分成两个变体而不是共用一个带 `save_as: bool` 的变体：
-                //   `Runtime` 侧是 `match` 分发，两个出口各自读起来就是两句话；
-                //   而"带布尔开关的变体"迟早会长成第三个布尔（要不要闪、要不要贴图…），
-                //   那时每个分支都要重新判断那堆开关的组合。
+                // 与「保存」分成两个变体而不是共用一个带 `save_as: bool` 的变体：
+                // `Runtime` 侧是 `match` 分发，两个出口各自读起来就是两句话；
+                // 而"带布尔开关的变体"迟早会长成第三个布尔（要不要闪、要不要贴图…），
+                // 那时每个分支都要重新判断那堆开关的组合。
                 self.request(DrawRequest::ShotEditDone);
             }
             ToolbarAction::Exit => {
                 // ★ 截图编辑态下「退出」= **取消整次截图**（与 Esc / 右键同义）：把
-                //   选区、笔迹、那张冻结帧一起丢掉。只 `stop()` 是不够的 —— 那会留下
-                //   "选区还在屏上、却已经画不动了"的半死状态（编辑会话在 `Runtime` 手里）。
+                // 选区、笔迹、那张冻结帧一起丢掉。只 `stop()` 是不够的 —— 那会留下
+                // "选区还在屏上、却已经画不动了"的半死状态（编辑会话在 `Runtime` 手里）。
                 // ★ 标注 / 白板下「退出」= 默认位置留档后退出（用户口径）：与 `Esc` 同一个
-                //   出口，同样只**报意图** —— 合成与落盘在 `Runtime`（它才拿得到
-                //   `translate_offset` 与 `platform::screenshot`）。
+                // 出口，同样只**报意图** —— 合成与落盘在 `Runtime`（它才拿得到
+                // `translate_offset` 与 `platform::screenshot`）。
                 let what = if self.mode.is_shot_edit() {
                     DrawRequest::ShotEditCancel
                 } else {
@@ -610,7 +614,7 @@ impl DrawingController {
         self.hover = None;
 
         // ① 工具栏优先：命中即执行动作并吞掉这次手势。
-        //    必须在按下那一刻判——用"按下点命中"而不是"松手点"，因为用户可能按下后拖出去。
+        // 必须在按下那一刻判——用"按下点命中"而不是"松手点"，因为用户可能按下后拖出去。
         if let Some(action) = toolbar::hit(
             p,
             self.screen,
@@ -637,9 +641,9 @@ impl DrawingController {
                 // 否则松手时会再走一遍 end_stroke 的形状分支。
                 self.toolbar_consumed = true;
             }
-            // ★ 马赛克是**画笔**（2026-09-28 二次返工）：按下就开始打码、拖动走过即
-            //    生效——对齐主流截图工具的"马赛克笔"。旧版"拖矩形松手才出"被用户
-            //    连续两轮报"没有效果"：手感和直觉都不对。
+            // ★ 马赛克是**画笔**（二次返工）：按下就开始打码、拖动走过即
+            // 生效——对齐主流截图工具的"马赛克笔"。旧版"拖矩形松手才出"被用户
+            // 连续两轮报"没有效果"：手感和直觉都不对。
             Tool::Mosaic => {
                 self.mosaic_dab(p);
             }
@@ -658,7 +662,7 @@ impl DrawingController {
             }
             Tool::Text => {
                 // ★ 命中已有文字 → 拖动改位置 / 双击再编辑（此前文字落笔后完全
-                //    不可交互，用户报告）。未命中 → 原行为：记下锚点开新文字。
+                // 不可交互，用户报告）。未命中 → 原行为：记下锚点开新文字。
                 if let Some(idx) = self.text_hit(p) {
                     // 双击（0.45s 内第二次点中同一处）→ 开预填输入窗改文字。
                     if self
@@ -722,7 +726,7 @@ impl DrawingController {
             }
             Tool::Text => {
                 // ★ 拖动已有文字：锦点 = 指针位置 - 抓取偏移，bbox 随位移平移。
-                //    位移超过 2px 才算真拖动——否则单击（无位移）要留给双击检测。
+                // 位移超过 2px 才算真拖动——否则单击（无位移）要留给双击检测。
                 let Some(drag) = self.text_drag.as_mut() else {
                     return;
                 };
@@ -760,9 +764,9 @@ impl DrawingController {
             }
             Tool::Line | Tool::Arrow | Tool::Rect | Tool::Ellipse => {
                 if let Some(ref mut preview) = self.preview {
-                    // ★ Shift 约束（2026-09-22）：按住 Shift 拖拽 → 正方形/正圆、
-                    //   水平/垂直直线与箭头。实时查询（keyboard::shift_held），
-                    //   拖拽中途按放 Shift 也能即时切换约束。
+                    // ★ Shift 约束：按住 Shift 拖拽 → 正方形/正圆、
+                    // 水平/垂直直线与箭头。实时查询（keyboard::shift_held），
+                    // 拖拽中途按放 Shift 也能即时切换约束。
                     preview.current = if crate::platform::input::keyboard::shift_held() {
                         shapes::constrain_shift(preview.start, p, preview.tool)
                     } else {
@@ -791,8 +795,8 @@ impl DrawingController {
             }
             Tool::Eraser => {
                 // ★ 这里以前是 TODO：算出了待删下标却没人用，于是"擦了等于没擦"。
-                //   判定统一交给 `History::erase_by_rect`（与 Python 1.0.0 同一语义：
-                //   包围盒相交的整条笔迹一律删除）。
+                // 判定统一交给 `History::erase_by_rect`（与 Python 1.0.0 同一语义：
+                // 包围盒相交的整条笔迹一律删除）。
                 if let Some(rect) = self.eraser.end() {
                     self.history.erase_by_rect(&rect);
                 }
@@ -882,7 +886,7 @@ impl DrawingController {
 
     /// 提交一块马赛克：从底图里取出 `rect` 那块像素，按块平均打码后贴回原位。
     ///
-    /// ★★ 底图与它的**屏幕覆盖范围必须成对取**（2026-09-28 三返工，"马赛克没效果"
+    /// ★★ 底图与它的**屏幕覆盖范围必须成对取**（三返工，"马赛克没效果"
     /// 的真根因）：冻结帧（[`Backdrop::Frozen`]）覆盖的是**整张虚拟桌面**，而现场抓的
     /// 帧（[`Backdrop::None`]）只覆盖落码那一小块。旧代码把"落码矩形"统一当底图原点
     /// 传给取样 —— 冻结帧路径于是整体错位，码出来的永远是**屏幕左上角**那块的内容。
@@ -1027,7 +1031,7 @@ impl DrawingController {
     /// 悬停点是否落在可拖动/可双击的文字上（UI 层据此换光标）。
     ///
     /// 只在"标注中 + 文字工具"下为真——其它工具下文字不参与交互，
-    /// 光标提示反而撒谎（2026-09-26 用户需求：悬停可拖文本要有指针变化）。
+    /// 光标提示反而撒谎（用户需求：悬停可拖文本要有指针变化）。
     pub fn text_hover_at(&self, p: Point) -> bool {
         self.is_drawing() && self.tool == Tool::Text && self.text_hit(p).is_some()
     }
@@ -1116,10 +1120,10 @@ impl DrawingController {
     /// 要的是**把内存还给系统**，所以额外做两件事：
     ///
     /// 1. `shrink_to_fit`：撤销栈 [`history`] 每次落笔会 push 一串点，`Vec::clear` 只把
-    ///    长度归零、**容量留着**（理由是"马上又要用"）。功能已关就没什么"马上"，把
-    ///    容量也退掉。
+    /// 长度归零、**容量留着**（理由是"马上又要用"）。功能已关就没什么"马上"，把
+    /// 容量也退掉。
     /// 2. 丢掉冻结帧 [`backdrop`]：它是整张虚拟桌面的 RGBA 副本，是最占地方的一块
-    ///    （1080p 约 8 MB、4K 约 33 MB），而退出书写模式后它再也不会被用到。
+    /// （1080p 约 8 MB、4K 约 33 MB），而退出书写模式后它再也不会被用到。
     pub(crate) fn release_memory(&mut self) {
         self.clear();
         self.history.shrink_to_fit();
@@ -1129,11 +1133,11 @@ impl DrawingController {
 
     pub fn tick(&mut self, tick: &Tick) {
         // ★ 用 `raw_ms`（真实帧间隔）而不是 `dt_ms`：`dt_ms` 经指数滑动平均后
-        //   **clamp(0.5, 50)**（见 `core::tick`），帧间隔一大（park 态唤醒的延迟）
-        //   真实流逝的时间就被截断成 50ms。而浮字的等待时长恰恰是 `next_change_ms`
-        //   报出去的那个"截止时刻"——平台会一直睡到那一刻。两者不匹配的后果是：
-        //   每醒一次只推进 50ms，却又要再睡 ~1.9s，2 秒的浮字要 **几十秒**才淡完
-        //   （`rec_countdown` 用 `raw_ms` 是同一条理由，见 `runtime::frame`）。
+        // **clamp(0.5, 50)**（见 `core::tick`），帧间隔一大（park 态唤醒的延迟）
+        // 真实流逝的时间就被截断成 50ms。而浮字的等待时长恰恰是 `next_change_ms`
+        // 报出去的那个"截止时刻"——平台会一直睡到那一刻。两者不匹配的后果是：
+        // 每醒一次只推进 50ms，却又要再睡 ~1.9s，2 秒的浮字要 **几十秒**才淡完
+        // （`rec_countdown` 用 `raw_ms` 是同一条理由，见 `runtime::frame`）。
         let dt = tick.raw_ms / 1000.0;
         self.notify.tick(dt);
     }
@@ -1144,8 +1148,8 @@ impl DrawingController {
     /// 否则画完最后一笔就一直在空转烧 CPU。
     ///
     /// ★ 曾经这里还有三条"保存导出状态机"的分支（排一帧无工具栏的画面 → 等 150ms 让 GPU
-    ///   合成 → 抓屏）。2026-09-23 起导出改成**离屏合成**（`Runtime::compose_annotation`），
-    ///   屏面一个像素都不用动，那套状态机连同 `hide_chrome` / `save_stage` 一起删掉了。
+    /// 合成 → 抓屏）。 起导出改成**离屏合成**（`Runtime::compose_annotation`），
+    /// 屏面一个像素都不用动，那套状态机连同 `hide_chrome` / `save_stage` 一起删掉了。
     pub fn next_change_ms(&self) -> Option<u32> {
         let remain = self.notify.remain_ms()?;
         Some(remain.max(1))
@@ -1169,8 +1173,8 @@ impl DrawingController {
         // 否则一个可点的工具栏会留在屏幕上（而那时鼠标已经穿透，点它也无效）。
         //
         // ★ 落点锚点 = 当前选区（只有截图编辑态有）。传的是**同一个** `self.region`
-        //   给 `hit`（见 `begin_stroke` / `extend` 里的调用）：两处取值一旦不同步，
-        //   表现就是"按钮画在这里、点在那里"，而这种错只在编辑态复现，极难猜。
+        // 给 `hit`（见 `begin_stroke` / `extend` 里的调用）：两处取值一旦不同步，
+        // 表现就是"按钮画在这里、点在那里"，而这种错只在编辑态复现，极难猜。
         if self.is_drawing() {
             toolbar::draw(
                 list,
@@ -1198,14 +1202,14 @@ impl DrawingController {
 
         // 0+1. 叠层底图（★ 与截图**同一个函数**）。
         //
-        //   截图区域选择 = `Frozen`（冻结帧 + 选区暗化）；
-        //   透明注释     = `None`（**透明幕布**：不冻结，实时桌面可见）；
-        //   白板         = `Veiled(.., 白 α=255)`（视觉上仍是纯白板）；
-        //   截图编辑     = `Frozen`（**框选时那一张**，由 `start_with_backdrop` 递进来）。
+        // 截图区域选择 = `Frozen`（冻结帧 + 选区暗化）；
+        // 透明注释 = `None`（**透明幕布**：不冻结，实时桌面可见）；
+        // 白板 = `Veiled(.., 白 α=255)`（视觉上仍是纯白板）；
+        // 截图编辑 = `Frozen`（**框选时那一张**，由 `start_with_backdrop` 递进来）。
         //
-        //   旧实现在这里是两段硬编码：screen 模式铺 `Argb(1,0,0,0)` 当"隐形命中底"
-        //   （分层窗按像素 α 做命中测试，全透明像素上的点击会漏给下层窗口），白板模式
-        //   铺纯白。现在这两件事都由 `Backdrop` 的 α 语义承担。
+        // 旧实现在这里是两段硬编码：screen 模式铺 `Argb(1,0,0,0)` 当"隐形命中底"
+        // （分层窗按像素 α 做命中测试，全透明像素上的点击会漏给下层窗口），白板模式
+        // 铺纯白。现在这两件事都由 `Backdrop` 的 α 语义承担。
         match self.mode {
             DrawMode::Screen | DrawMode::Whiteboard | DrawMode::ShotEdit => {
                 self.backdrop.paint_into(list, screen);
@@ -1220,15 +1224,15 @@ impl DrawingController {
                 }
                 // ★ 截图编辑态：**选区外压暗**。
                 //
-                //   用户口径（2026-09-23）：*"屏幕其它地方的颜色仍然偏暗，就像在确定选区的
-                //   时候一样。"* —— 这条不只是美观：它是"我还在截图态里"的唯一全局信号，
-                //   与区域选择窗的压暗是**同一个观感**（同一个 α、同一个色相，见
-                //   `layer::region` 的 `DIM_ALPHA`；两处都从 [`crate::core::geometry`]
-                //   的 `outside_bands` 切边带，四块零重叠——重叠会在压暗层上混两次色，
-                //   屏幕上是一个肉眼可见的深色十字）。
+                // 用户口径：*"屏幕其它地方的颜色仍然偏暗，就像在确定选区的
+                // 时候一样。"* —— 这条不只是美观：它是"我还在截图态里"的唯一全局信号，
+                // 与区域选择窗的压暗是**同一个观感**（同一个 α、同一个色相，见
+                // `layer::region` 的 `DIM_ALPHA`；两处都从 [`crate::core::geometry`]
+                // 的 `outside_bands` 切边带，四块零重叠——重叠会在压暗层上混两次色，
+                // 屏幕上是一个肉眼可见的深色十字）。
                 //
-                //   画在**笔迹之前**：压暗是"背景的亮度差"。超出选区的笔迹因此仍然看得见
-                //   （导出时会被裁掉，但编辑时看得见比突然消失更好理解）。
+                // 画在**笔迹之前**：压暗是"背景的亮度差"。超出选区的笔迹因此仍然看得见
+                // （导出时会被裁掉，但编辑时看得见比突然消失更好理解）。
                 if let Some(sel) = self.region {
                     let dim = Argb::new(DIM_ALPHA, DIM_COLOR.0, DIM_COLOR.1, DIM_COLOR.2);
                     for band in crate::core::geometry::outside_bands(full, sel) {
@@ -1256,7 +1260,7 @@ impl DrawingController {
         self.draw_text_caret(list);
 
         // ★ 再编辑高亮：双击进入编辑后给目标条目描一圈同色细框，
-        //    让用户明确知道改的是哪一条（关窗后消失）。
+        // 让用户明确知道改的是哪一条（关窗后消失）。
         if let Some(req) = &self.pending_edit {
             if let Some(entry) = self.history.strokes().get(req.idx) {
                 list.stroke_rect(entry.bbox.inset(-8.0, -8.0), 1.5, entry.color);
@@ -1284,7 +1288,7 @@ impl DrawingController {
     /// - **不给橡皮预览 / 文字插入符 / 再编辑框**（`draw_annotations_into` 本就不含它们）；
     /// - **不给工具栏**：它画在 [`Self::draw`] 里，从来不属于"画面"。
     ///
-    /// ★ 这条路取代了 2026-09-23 之前的"隐藏工具栏 → 等 150ms → 抓屏 → PNG"：那条抓的是
+    /// ★ 这条路取代了之前的"隐藏工具栏 → 等 150ms → 抓屏 → PNG"：那条抓的是
     /// **屏幕**（会把此刻盖在上面的别的窗口一起拍进去），而且它依赖的 `hide_chrome` 从某次
     /// 重构起就**只写不读** ⇒ 工具栏其实一直被拍进产物。离屏合成与屏上**同源**（同一份底图、
     /// 同一份笔迹指令表），与"屏上此刻有什么"完全无关，也不需要等待帧。
@@ -1358,8 +1362,8 @@ impl DrawingController {
         let size = text_size(pen);
         let h = text_metrics::line_height(size);
         // ★ 落点标记画在锚点的**右下方**：`DrawCmd::Text` 的 `(x, y)` 是排版盒**左上角**
-        //   （见 `core::draw::DrawCmd::Text` 与 `runtime::render` 的翻译），锚点就是盒顶。
-        //   此前这画在锚点上方（按"锚点是基线"），与真正落墨的位置差整整一行。
+        // （见 `core::draw::DrawCmd::Text` 与 `runtime::render` 的翻译），锚点就是盒顶。
+        // 此前这画在锚点上方（按"锚点是基线"），与真正落墨的位置差整整一行。
         list.draw_line(anchor, Point::new(anchor.x, anchor.y + h), 2.0, pen.color);
         list.draw_line(
             anchor,
@@ -1382,9 +1386,9 @@ impl DrawingController {
             }
             StrokePoints::Arrow { outline } => {
                 // ★ 一条闭合多边形、一次填充（一体成型）。
-                //   此前是"描一条杆 + 填一个三角"两个图元：半透明下交界处被混两次，
-                //   那道缝明显更深（实测最暗 64，而单次叠加应为 127）。见
-                //   `shapes::make_arrow` 的几何说明与 `examples/shape_probe.rs` 的判据。
+                // 此前是"描一条杆 + 填一个三角"两个图元：半透明下交界处被混两次，
+                // 那道缝明显更深（实测最暗 64，而单次叠加应为 127）。见
+                // `shapes::make_arrow` 的几何说明与 `examples/shape_probe.rs` 的判据。
                 list.fill_polygon(outline, pen.color);
             }
             StrokePoints::Text {
@@ -1392,11 +1396,11 @@ impl DrawingController {
                 text,
                 size_px,
             } => {
-                // ★ 多行（2026-09-26）：按 `\n` 拆行、逐行发一条 `DrawCmd::Text`。
-                //   不整串交给渲染层：`DrawCmd::Text` 的矩形高按单次 `measure_text`
-                //   取值，多行串的高与逐行排版不一定一致（渲染层 draw_text 的换行
-                //   行距与 `text_metrics::line_height` 估高也不同源），逐行拆才能保证
-                //   墨迹落进 `shape_bbox` 算出的包围盒——橡皮/再编辑高亮都靠它。
+                // ★ 多行：按 `\n` 拆行、逐行发一条 `DrawCmd::Text`。
+                // 不整串交给渲染层：`DrawCmd::Text` 的矩形高按单次 `measure_text`
+                // 取值，多行串的高与逐行排版不一定一致（渲染层 draw_text 的换行
+                // 行距与 `text_metrics::line_height` 估高也不同源），逐行拆才能保证
+                // 墨迹落进 `shape_bbox` 算出的包围盒——橡皮/再编辑高亮都靠它。
                 let lh = crate::core::text_metrics::line_height(*size_px);
                 for (i, line) in text.split('\n').enumerate() {
                     let y = anchor.y + i as f32 * lh;
@@ -1409,14 +1413,14 @@ impl DrawingController {
                 label,
             } => {
                 // ★ 实心圆 + 反色居中数字（用户需求；此前是空心圆 + 从圆心起排的
-                //    文字——文字整体偏右、还容易出圈）。
+                // 文字——文字整体偏右、还容易出圈）。
                 //
-                //    ★★ 居中交给渲染层（`DrawCmd::TextCentered`）：模块层没有字体，
-                //    只能用 `text_metrics` 估算宽高，而这里的估算误差直接可见——实测
-                //    数字墨迹偏圆心 **+13px**（用户报告"数字没有在圆的中心"）。
-                //    正确做法是按**实测**排版宽度 + 实测 ascent 反推，见
-                //    `runtime::render::draw_text_centered`。
-                //    字号：单字时取圆径的 1.15 倍，多位数按宽度预算收收，保证不出圈。
+                // ★★ 居中交给渲染层（`DrawCmd::TextCentered`）：模块层没有字体，
+                // 只能用 `text_metrics` 估算宽高，而这里的估算误差直接可见——实测
+                // 数字墨迹偏圆心 **+13px**（用户报告"数字没有在圆的中心"）。
+                // 正确做法是按**实测**排版宽度 + 实测 ascent 反推，见
+                // `runtime::render::draw_text_centered`。
+                // 字号：单字时取圆径的 1.15 倍，多位数按宽度预算收收，保证不出圈。
                 list.fill_circle(*center, *radius, pen.color);
                 let label_str = label.to_string();
                 let size = shapes::stamp_label_size(*radius, label_str.chars().count());
@@ -1622,8 +1626,8 @@ mod tests {
 
     /// 0.5s 去抖：窗口内的第二次 `toggle` 整个吃掉；越过窗口的那次才**报退出意图**。
     ///
-    /// ★ 2026-09-23 起 `toggle` 不再就地 `stop()`（为什么见 `request` 的注释），所以判据
-    ///   从"模式变成 Off"改成"报出了 `AnnotateExit`"，再由本测试自己 `stop()` 收尾。
+    /// ★ 起 `toggle` 不再就地 `stop()`（为什么见 `request` 的注释），所以判据
+    /// 从"模式变成 Off"改成"报出了 `AnnotateExit`"，再由本测试自己 `stop()` 收尾。
     #[test]
     fn debounce() {
         let mut c = ctrl();
@@ -1781,7 +1785,7 @@ mod tests {
         assert_eq!(c.history().stroke_count(), 0, "撤销按钮应生效");
     }
 
-    /// ★ 马赛克是**画笔**（2026-09-28 二次返工钉行为）：按下瞬间就落第一码，拖开一个
+    /// ★ 马赛克是**画笔**（二次返工钉行为）：按下瞬间就落第一码，拖开一个
     /// 步长再落下一码；步长内不重复落；松手后新手势能继续。旧版"拖矩形松手才出"被
     /// 用户连续两轮报"没有效果"——交互形态本身就不对。
     #[test]
@@ -1829,7 +1833,7 @@ mod tests {
         assert_eq!(c.history().stroke_count(), 3, "新手势应继续落码");
     }
 
-    /// ★★ 冻结帧路径必须**按落码位置**取样（2026-09-28 三返工钉死）。
+    /// ★★ 冻结帧路径必须**按落码位置**取样（三返工钉死）。
     ///
     /// 底图是"红通道 = x 方向渐变"的整屏帧：x=1600 处 ≈ 212，屏幕左上角 ≈ 0。
     /// 旧代码把落码矩形当底图原点传给取样，冻结帧路径永远取到屏幕左上角 ——
@@ -1943,10 +1947,10 @@ mod tests {
             .unwrap()
             .1;
         c.begin_stroke(exit.center(), 0.0);
-        // ★ 2026-09-23 起「退出」按钮只**报意图**：合成产物 + 落盘 + 释放冻结帧都是
-        //   `Runtime` 的事（见 `DrawRequest`）。这里能保证、也必须保证的是**这一趟手势
-        //   当场自洽** —— 点完退出就再也收不到 mouseup 了，若手势还挂着，松手那一下就会
-        //   补画出一笔。
+        // ★ 起「退出」按钮只**报意图**：合成产物 + 落盘 + 释放冻结帧都是
+        // `Runtime` 的事（见 `DrawRequest`）。这里能保证、也必须保证的是**这一趟手势
+        // 当场自洽** —— 点完退出就再也收不到 mouseup 了，若手势还挂着，松手那一下就会
+        // 补画出一笔。
         assert_eq!(c.take_request(), Some(DrawRequest::AnnotateExit));
         c.end_stroke();
         assert_eq!(
@@ -1964,7 +1968,7 @@ mod tests {
 
     /// ★ 需求 3 的回归锁：工具栏「保存」= **另存为**，两个模式都只**报意图**。
     ///
-    /// 用户口径（2026-09-23）：*"保存时没有提示。……可以让保存按键变成'另存为'功能吗？
+    /// 用户口径：*"保存时没有提示。……可以让保存按键变成'另存为'功能吗？
     /// ……我们的屏幕标注，保存按钮也要用另存为功能最好。而平常屏幕标注后退出，就保存在默认位置。
     /// ……这样子，保存按钮直接就是另存为，全部统一。"*
     ///
@@ -1973,9 +1977,9 @@ mod tests {
     #[test]
     fn save_button_requests_save_as_in_both_modes() {
         // ★ `shot_edit` 必须跟着要模拟的那一档走：编辑态的末组多一颗「完成」，
-        //   它后面的格子（这里是「保存」右边的「退出」）会整体右移 —— 用标注态的布局
-        //   去编辑态找按钮，点下去落在别的按钮的格子上，`take_request` 自然是 `None`。
-        //   （这条测试当初就是这么红的：它同时暴露了"闭包共用的布局"这个隐患。）
+        // 它后面的格子（这里是「保存」右边的「退出」）会整体右移 —— 用标注态的布局
+        // 去编辑态找按钮，点下去落在别的按钮的格子上，`take_request` 自然是 `None`。
+        // （这条测试当初就是这么红的：它同时暴露了"闭包共用的布局"这个隐患。）
         let save_at = |region: Option<Rect>, shot_edit: bool| {
             toolbar::layout(screen(), 1.0, region, shot_edit)
                 .cells
@@ -2014,7 +2018,7 @@ mod tests {
     }
 
     /// ★ 任务 2 的回归锁：编辑态的打勾「完成」报的是 `ShotEditDone`，**不是**
-    /// `ShotEditConfirm`（2026-10-03 用户口径"底部是不是要有打勾选项？表示OK了？"）。
+    /// `ShotEditConfirm`（用户口径"底部是不是要有打勾选项？表示OK了？"）。
     ///
     /// 为什么这两个必须分开：`ShotEditConfirm` 在 `Runtime` 侧会 `stash_save_as` 弹原生
     /// 框，而打勾的语义是"就这张、别再问我"——共用一个变体就等于把打勾做成"另存为"，
@@ -2155,8 +2159,8 @@ mod tests {
 
     #[test]
     fn multiline_text_keeps_newlines_and_bbox_covers_all_lines() {
-        // ★ 输入框支持 Enter 换行（2026-09-26）：commit 保留内部 `\n`
-        //   （只 trim 首尾），包围盒高盖住全部行——否则橡皮/双击命中会漏。
+        // ★ 输入框支持 Enter 换行：commit 保留内部 `\n`
+        // （只 trim 首尾），包围盒高盖住全部行——否则橡皮/双击命中会漏。
         let mut c = ctrl();
         c.toggle(DrawMode::Screen, 0.0);
         c.set_tool(Tool::Text);
@@ -2182,8 +2186,8 @@ mod tests {
 
     #[test]
     fn text_hover_only_over_text_entries_with_the_text_tool() {
-        // ★ 光标提示（2026-09-26 用户需求）：悬停已有文字 → 真（换移动光标）；
-        //   空处 / 其它工具 → 假（不许撒谎）。
+        // ★ 光标提示（用户需求）：悬停已有文字 → 真（换移动光标）；
+        // 空处 / 其它工具 → 假（不许撒谎）。
         let mut c = ctrl();
         c.toggle(DrawMode::Screen, 0.0);
         c.set_tool(Tool::Text);
@@ -2234,8 +2238,8 @@ mod tests {
         assert!(c.next_change_ms().is_some());
         // 跑完 2 秒 → 必须报静止（否则标注时一直空转）
         // ★ `raw_ms` 必须一起给：`DrawingController::tick` 用**真实帧间隔**递减浮字
-        //   剩余时间（`dt_ms` 被 clamp 到 50ms，拿它推进会把这 2 秒拖成几十秒）。
-        //   只设 `dt_ms` 的话这里推进量恒为 0，循环跑完浮字还挂着。
+        // 剩余时间（`dt_ms` 被 clamp 到 50ms，拿它推进会把这 2 秒拖成几十秒）。
+        // 只设 `dt_ms` 的话这里推进量恒为 0，循环跑完浮字还挂着。
         let t = Tick {
             raw_ms: 100.0,
             smooth_ms: 100.0,
@@ -2313,10 +2317,10 @@ mod tests {
 
     #[test]
     fn screen_annotation_is_a_transparent_curtain_not_a_frozen_frame() {
-        // ★ 2026-09-29 用户口径：屏幕标注**不冻结**屏幕 —— 底下桌面照常活着，
-        //   才能看到任务管理器里的实时内存。冻结帧（+每帧铺满整屏的光栅）正是
-        //   "标注时飙到 50 MB、书写卡顿"的大头。回归锁：`start(Screen)` 后底图
-        //   必须是 `Backdrop::None`；白板不受影响，仍是冻结帧 + 白幕。
+        // ★ 用户口径：屏幕标注**不冻结**屏幕 —— 底下桌面照常活着，
+        // 才能看到任务管理器里的实时内存。冻结帧（+每帧铺满整屏的光栅）正是
+        // "标注时飙到 50 MB、书写卡顿"的大头。回归锁：`start(Screen)` 后底图
+        // 必须是 `Backdrop::None`；白板不受影响，仍是冻结帧 + 白幕。
         let mut c = ctrl();
         c.toggle(DrawMode::Screen, 0.0);
         assert!(
@@ -2364,7 +2368,7 @@ mod tests {
     #[test]
     fn text_entry_can_be_dragged_to_a_new_position() {
         // ★ 文字落笔后要能拖动改位置（用户报告：完全动不了）。拖动 = 按住已有文字 →
-        //   移动 → 松手：锚点随抓取偏移平移，bbox 同步平移，条目数不变。
+        // 移动 → 松手：锚点随抓取偏移平移，bbox 同步平移，条目数不变。
         let mut c = ctrl();
         c.toggle(DrawMode::Screen, 0.0);
         c.set_tool(Tool::Text);
@@ -2399,7 +2403,7 @@ mod tests {
     #[test]
     fn double_click_reopens_text_edit_and_commit_updates_entry() {
         // ★ 双击已有文字 → 再编辑请求（预填旧文字）→ 提交后条目更新、bbox 重算；
-        //   空串提交 = 取消，原文保留。
+        // 空串提交 = 取消，原文保留。
         let mut c = ctrl();
         c.toggle(DrawMode::Screen, 0.0);
         c.set_tool(Tool::Text);
@@ -2448,7 +2452,7 @@ mod tests {
     #[test]
     fn stamp_draws_solid_circle_with_inverse_centered_digit() {
         // ★ 序号贴纸 = 实心圆（Fill Circle）+ 反色数字，且数字左缘在圆心左侧
-        //   （水平居中）；不再有空心圆描边。
+        // （水平居中）；不再有空心圆描边。
         let mut c = ctrl();
         c.toggle(DrawMode::Screen, 0.0);
         c.set_tool(Tool::Stamp);

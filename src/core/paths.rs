@@ -80,15 +80,15 @@ pub fn log_dir() -> PathBuf {
 
 /// 更新中转目录：`<程序目录>/update`。
 ///
-/// 下载的 zip 与替换用的 bat 都落这里，替换完成后由 bat 自行清掉。放在子目录而不是直接
-/// 摊在根目录，是为了守住"根目录只有文件夹、exe、配置文件"的版图约定。
+/// 下载的 zip 与解压暂存目录落这里，替换完成后由 bat 清掉。注意：为避免更新目录被
+/// robocopy 排除后找不到脚本，实际启动的 `curseen_update.bat` 放在程序根目录。
 pub fn update_dir() -> PathBuf {
     data_dir().join("update")
 }
 
 /// 临时产物根目录：`<程序目录>/temp`。
 ///
-/// ★ 版图约定（用户要求，2026-09-17）：**程序自己产生的、用户没有明确指定位置的产物**
+/// ★ 版图约定（用户要求）：**程序自己产生的、用户没有明确指定位置的产物**
 /// 统一落在这里，按功能模块分子目录（见 [`module_temp_dir`]）。这条约定替代了原来那套
 /// "用户填一个保存目录、空则退回 `图片/CurSeen`"的做法——面板上不再有「保存目录」控件，
 /// 用户要留下的东西走各自的「另存为」。
@@ -107,19 +107,19 @@ pub const MODULE_RECORD: &str = "record";
 /// GIF 动图产物的模块目录名：`temp/gif`。
 ///
 /// ★ 这个常量被**两处**共用，别把它当成"随手起的目录名"：
-///   1. 录完落盘 —— `runtime::Runtime::start_recording_now` 的 GIF 分支；
-///   2. 裁剪窗「打开…」的初始目录 —— `runtime::layer::gif_trim::TrimCanvas::pick_file`。
+/// 1. 录完落盘 —— `runtime::Runtime::start_recording_now` 的 GIF 分支；
+/// 2. 裁剪窗「打开…」的初始目录 —— `runtime::layer::gif_trim::TrimCanvas::pick_file`。
 ///
-///   写死两个字面量 `"gif"` 时改一处就会出现"录到 A、打开默认在 B"，而且这种错**不会
-///   报**任何东西，只是每次都要重新点目录。共用常量是唯一能让它编译期就对上的做法。
+/// 写死两个字面量 `"gif"` 时改一处就会出现"录到 A、打开默认在 B"，而且这种错**不会
+/// 报**任何东西，只是每次都要重新点目录。共用常量是唯一能让它编译期就对上的做法。
 pub const MODULE_GIF: &str = "gif";
 
 /// 屏幕标注 PNG 产物的模块目录名：`temp/annotation`。
 ///
-/// ★ 2026-09-23 迁移：旧落点是 exe 同级的「标注」文件夹（`app_dir()/"标注"`）——它是
-///   程序目录里**唯一**一个"程序自己产生的产物目录"，既破坏了"根目录只有文件夹、exe 和
-///   配置文件"的版图约定，也让"运行时产物统一在 `temp/` 下"这条规律出现例外。用户口径：
-///   "我们所有运行过程中特地保存的文件都要放在这个文件夹里"。
+/// ★ 迁移：旧落点是 exe 同级的「标注」文件夹（`app_dir()/"标注"`）——它是
+/// 程序目录里**唯一**一个"程序自己产生的产物目录"，既破坏了"根目录只有文件夹、exe 和
+/// 配置文件"的版图约定，也让"运行时产物统一在 `temp/` 下"这条规律出现例外。用户口径：
+/// "我们所有运行过程中特地保存的文件都要放在这个文件夹里"。
 pub const MODULE_ANNOTATION: &str = "annotation";
 
 /// 某功能模块的临时产物目录：`<程序目录>/temp/<module>`（**按需创建**）。
@@ -127,9 +127,9 @@ pub const MODULE_ANNOTATION: &str = "annotation";
 /// 一个模块一个子目录，与 `assets/<功能>` 同一个版图思路：新增模块不必改解析逻辑，
 /// 只要给个模块名。现役模块名见 [`MODULE_SCREENSHOT`] / [`MODULE_RECORD`] / [`MODULE_GIF`]。
 ///
-/// ★ `gif` 与 `record` 是**两个目录而不是一个**（用户口径 2026-09-20）：两者产物
-///   格式、体积、用途都不同，而 GIF 还要被裁剪窗当"打开时的默认目录"用 —— 混在
-///   `record/` 里就得先滤掉一堆 `.mp4`。目录名就是筛选条件。
+/// ★ `gif` 与 `record` 是**两个目录而不是一个**（用户口径）：两者产物
+/// 格式、体积、用途都不同，而 GIF 还要被裁剪窗当"打开时的默认目录"用 —— 混在
+/// `record/` 里就得先滤掉一堆 `.mp4`。目录名就是筛选条件。
 ///
 /// 建不出来时**退回临时根目录**（再退程序目录）：绝不因为取不到目录而让功能失败——
 /// 截图/录屏的产物位置是"尽力而为"的，功能本身不该被目录问题挡住。
@@ -154,7 +154,7 @@ pub fn module_temp_dir(module: &str) -> PathBuf {
 /// 名字写错是静默失败（目录不存在 → 空列表），所以各个功能都走 [`asset_dir`] 的下层
 /// 具名包装（[`mousetrail_dir`] / [`hoverdot_dir`] / [`sounds_dir`] /
 /// [`clickfx_dir`]），让拼错也拼不到别处去。
-/// ★ 2026-09-25 大扫除：`keysound_dir`（中转目录，浏览即引用后无存在必要）与
+/// ★ 大扫除：`keysound_dir`（中转目录，浏览即引用后无存在必要）与
 /// `about_dir`（关于页从未接入 Logo/二维码，零消费方）已删除。
 pub fn asset_dir(feature: &str) -> PathBuf {
     resolve(Path::new("assets").join(feature))
@@ -173,7 +173,7 @@ pub fn keynames_ini_path() -> PathBuf {
 ///
 /// 它跟方案/风格放同一个功能文件夹（一个功能一个文件夹）；registry 只扫 `*.json`，
 /// 对这里的 `.html` 视而不见 —— 不进下拉、不产生诊断。源码曾住 `main/tools/`，
-/// 2026-11-23 起随包走 assets（键盘页「可视化布局」卡一键打开）。
+/// 起随包走 assets（键盘页「可视化布局」卡一键打开）。
 pub fn vk_layout_studio_html() -> PathBuf {
     asset_dir("VirtualKeyboards").join("虚拟键鼠布局器.html")
 }
@@ -182,10 +182,29 @@ pub fn vk_layout_studio_html() -> PathBuf {
 /// `assets/VirtualKeyboards/皮肤-ddnet.html`（DDNet 官方皮肤库在线索引/预览/裁切）。
 ///
 /// 与布局器同款约定：registry 只扫 `*.json`，对 `.html` 视而不见；
-/// 键盘页「工具」卡一键打开（2026-11-25 由「皮肤裁切器」改名 `皮肤-ddnet`，为后续
+/// 键盘页「工具」卡一键打开（由「皮肤裁切器」改名 `皮肤-ddnet`，为后续
 /// 「地图-ddnet」让出命名空间），导出的键帽 PNG 存进 `styles/skin-ddnet/` 同名文件夹即被「皮肤图」下拉列出。
 pub fn vk_skin_ddnet_html() -> PathBuf {
     asset_dir("VirtualKeyboards").join("皮肤-ddnet.html")
+}
+
+/// 键盘桌宠资产根目录：优先 `assets/KeyboardPet/`，老安装回退 `assets/DeskPet/`。
+///
+/// ★ 命名空间收敛：旧目录名 `DeskPet` 是泛称"桌宠"，会让未来的自有桌宠
+/// 无处安放，故功能改名 `KeyboardPet`。但老用户的自定义皮肤还在 `assets/DeskPet/`
+/// 里——只认新目录等于升级后「形象」下拉突然空了，所以这里保留只读回退。
+pub fn keyboard_pet_dir() -> PathBuf {
+    pick_keyboard_pet_dir(asset_dir("KeyboardPet"), asset_dir("DeskPet"))
+}
+
+fn pick_keyboard_pet_dir(current: PathBuf, legacy: PathBuf) -> PathBuf {
+    if current.is_dir() {
+        current
+    } else if legacy.is_dir() {
+        legacy
+    } else {
+        current
+    }
 }
 
 /// 虚拟键盘的 **地图-ddnet** 工具（纯前端 HTML，随包发行）：
@@ -215,7 +234,7 @@ pub fn hoverdot_dir() -> PathBuf {
     lua_ext_dir().join("HoverDot")
 }
 
-/// 声音素材目录：`assets/Sounds`（**共用**，2026-09-25 由 `ClickSound` 改名）。
+/// 声音素材目录：`assets/Sounds`（**共用**，由 `ClickSound` 改名）。
 ///
 /// ★ 所有发声功能（鼠标点击声音、键盘声音、拖尾音效）的出厂音源都默认指向它；
 /// 用户也可以在各自面板里浏览选别的文件夹（浏览即引用，程序目录内的记便携相对路径）。
@@ -299,8 +318,13 @@ pub fn from_app_relative(s: &str) -> PathBuf {
 /// 是绝对路径。规则：绝对路径且文件存在 → 原样用；否则按 `assets/lua/HoverDot/<name>` 拼。
 pub fn hover_image_path(value: &str) -> PathBuf {
     let p = Path::new(value);
-    if p.is_absolute() && p.is_file() {
-        return p.to_path_buf();
+    if p.is_absolute() {
+        if p.is_file() {
+            return p.to_path_buf();
+        }
+        // 旧配置里的绝对路径可能已失效；此时不能 join 原绝对路径（Path::join 会
+        // 直接丢弃素材目录），只取文件名回退到随包 HoverDot 目录。
+        return hoverdot_dir().join(p.file_name().unwrap_or_else(|| std::ffi::OsStr::new("")));
     }
     hoverdot_dir().join(p)
 }
@@ -334,6 +358,32 @@ mod tests {
         assert!(!p.is_absolute() || p.is_dir(), "绝对路径必须真实存在");
     }
 
+    /// ★ 老安装的皮肤不能因为改名而"消失"：新目录在就用新的，不在才回退旧名，
+    /// 两个都不在时仍指向新名（让上层看到"没皮肤"而不是偷偷读一个不存在的旧目录）。
+    #[test]
+    fn keyboard_pet_dir_falls_back_to_the_legacy_name() {
+        let base = std::env::temp_dir().join("curseen_kbpet_dir_test");
+        let current = base.join("KeyboardPet");
+        let legacy = base.join("DeskPet");
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::create_dir_all(&current);
+        let _ = std::fs::create_dir_all(&legacy);
+        assert_eq!(
+            pick_keyboard_pet_dir(current.clone(), legacy.clone()),
+            current
+        );
+
+        let _ = std::fs::remove_dir_all(&current);
+        assert_eq!(
+            pick_keyboard_pet_dir(current.clone(), legacy.clone()),
+            legacy
+        );
+
+        let _ = std::fs::remove_dir_all(&legacy);
+        assert_eq!(pick_keyboard_pet_dir(current.clone(), legacy), current);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// 版图护栏：每个功能文件夹都必须挂在 `assets/` 下（effect 进 `assets/lua/<子目录>`）。
     /// 名字拼错是静默失败（目录不存在 → 选项空），所以这里逐个钉死。
     #[test]
@@ -361,6 +411,8 @@ mod tests {
             p.parent().is_some_and(|d| d.ends_with("HoverDot")),
             "裸名应落到 HoverDot 文件夹：{p:?}"
         );
+        let stale = hover_image_path(r"D:\old\cursor.png");
+        assert_eq!(stale, hoverdot_dir().join("cursor.png"));
     }
 
     #[test]
@@ -422,14 +474,14 @@ mod tests {
             module_temp_dir(MODULE_RECORD)
         );
         // ★ GIF 与 MP4 **必须**分开：裁剪窗把 `temp/gif` 当默认打开目录，两者混住就得先
-        //   滤掉一堆 `.mp4`。这条断言守的是"别为了省事把 gif 名字改回 record"。
+        // 滤掉一堆 `.mp4`。这条断言守的是"别为了省事把 gif 名字改回 record"。
         assert_ne!(module_temp_dir(MODULE_GIF), module_temp_dir(MODULE_RECORD));
     }
 
-    /// ★ 用户口径（2026-09-23）：**所有"运行过程中特地保存的文件"都在 `<exe>/temp` 下**，
-    ///   一个模块一个子目录，屏幕标注的 PNG 也不例外。
+    /// ★ 用户口径：**所有"运行过程中特地保存的文件"都在 `<exe>/temp` 下**，
+    /// 一个模块一个子目录，屏幕标注的 PNG 也不例外。
     ///
-    /// 这条判据的价值在于"堵例外"：旧实现里 `annotations_dir()` 是唯一一处直接
+    /// 这条判据的价值在于"堵例外"：`annotations_dir()` 曾是唯一一处直接
     /// `app_dir().join(中文名)` 的产物目录，功能上能用、观感上却把 `temp/` 这条规律捅了
     /// 一个洞——后来的人只会照它抄出第二个例外。断言"是 temp 的**直接**子目录"，就是为了
     /// 让下一个新增产物也无处可逃。
@@ -474,7 +526,7 @@ mod tests {
         }
     }
 
-    // ── 便携路径：落盘相对化 / 读回绝对化（2026-09-22 击键音效默认路径改造）──
+    // ── 便携路径：落盘相对化 / 读回绝对化（击键音效默认路径改造）──
 
     /// ★ 程序目录**内**的路径必须能来回一趟不丢字符。
     ///

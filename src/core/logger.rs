@@ -1,11 +1,12 @@
 //! 分级日志，落盘到 `<程序目录>/log/curseen-YYYYMMDD.log`（便携化，见 `core::paths`）。
 //!
 //! 规则：
-//!   · 不做单文件体积上限——按天分文件 + 保留 7 天（启动时清理）已经封住总量
-//!   · 保留最近 7 天的日志（启动时清理）
-//!   · 级别默认 Info；`CURSEEN_LOG_LEVEL=debug` 可临时开高频诊断（见 `init_logging`）
-//!   · 写入走独立线程 + 无界队列（避免 UI 线程做磁盘 IO）
-//!   · **捕获钩子回调内禁止调用日志**
+//! · 不做单文件体积上限——按天分文件 + 保留 7 天（启动时清理）已经封住总量
+//! · 保留最近 7 天的日志（启动时清理）
+//! · 级别默认 Info；`CURSEEN_LOG_LEVEL=debug` 可临时开高频诊断（见 `init_logging`）
+//! · 写入走独立线程 + **有界队列**（4096 条，满则丢新并计数，排空后补一条告警——
+//! 避免写线程卡住时内存随日志量无上限增长；前是无界）
+//! · **捕获钩子回调内禁止调用日志**
 //!
 //! # 为什么落在程序目录、不进系统 temp
 //!
@@ -43,6 +44,8 @@ enum LogMsg {
 struct LogWriter {
     receiver: mpsc::Receiver<LogMsg>,
     writer: Option<BufWriter<fs::File>>,
+    /// 当前写手对应的日期（跨天轮转判据，见 [`Self::ensure_writer`]）。
+    writer_day: Option<chrono::NaiveDate>,
 }
 
 impl LogWriter {
@@ -50,13 +53,19 @@ impl LogWriter {
         Self {
             receiver,
             writer: None,
+            writer_day: None,
         }
     }
 
     fn ensure_writer(&mut self) {
-        if self.writer.is_some() {
+        // ★ 跨天轮转：不能"有写手就早退"，日期换了仍写进前一天的
+        // 文件——长期驻留的进程永远只写启动那天的份。
+        // 代价：每条日志一次 `Local::now()`（写线程上，不在调用线程；tz 有缓存）。
+        let today = chrono::Local::now().date_naive();
+        if self.writer.is_some() && self.writer_day == Some(today) {
             return;
         }
+        self.writer = None; // 跨天：丢弃旧句柄换新文件（旧文件由 OS 关闭）
         let path = today_log_file();
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
@@ -64,8 +73,10 @@ impl LogWriter {
         match OpenOptions::new().create(true).append(true).open(&path) {
             Ok(f) => {
                 self.writer = Some(BufWriter::new(f));
+                self.writer_day = Some(today);
             }
             Err(e) => {
+                self.writer_day = None;
                 eprintln!("[curseen] 无法打开日志文件: {}", e);
             }
         }
@@ -136,6 +147,15 @@ impl LogWriter {
                         }
                     }
                     self.flush_now();
+                    // ★ 队列溢出告警（边沿触发）：排空后把丢弃计数补写进日志。
+                    let dropped = LOG_DROPPED.swap(0, std::sync::atomic::Ordering::Relaxed);
+                    if dropped > 0 {
+                        self.write_line(&format!(
+                            "[{}] [ WARN] core::logger: 日志队列溢出，丢弃 {dropped} 条",
+                            chrono::Local::now().format("%H:%M:%S%.3f")
+                        ));
+                        self.flush_now();
+                    }
                 }
                 LogMsg::Flush => self.flush_now(),
                 LogMsg::Shutdown => {
@@ -147,15 +167,23 @@ impl LogWriter {
     }
 }
 
+/// 队列满被丢弃的日志条数（写线程排空后补一条告警，边沿触发）。
+static LOG_DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// 日志句柄
 pub struct Logger {
-    sender: mpsc::Sender<LogMsg>,
+    sender: mpsc::SyncSender<LogMsg>,
     _thread: JoinHandle<()>,
 }
 
 impl Logger {
     pub fn init() -> Self {
-        let (tx, rx) = mpsc::channel();
+        // ★ 有界队列：旧实现 `mpsc::channel()` 无界，写线程一旦被卡住
+        // （磁盘满 / 目录被其它进程锁住 / IO 抖动），队列随日志量线性涨、内存无上限。
+        // 4096 条封顶；满了 `try_send` 立即失败 → 丢**最新**这条并计数（已入队日志
+        // 保留），写线程排空后补一条告警。与"丢最旧"相比实现最简，且泛洪本身
+        // 就是异常场景。
+        let (tx, rx) = mpsc::sync_channel(4096);
         let mut writer = LogWriter::new(rx);
         let handle = thread::spawn(move || {
             writer.run();
@@ -175,7 +203,9 @@ impl Logger {
             target,
             message
         );
-        let _ = self.sender.send(LogMsg::Write(line));
+        if let Err(mpsc::TrySendError::Full(_)) = self.sender.try_send(LogMsg::Write(line)) {
+            LOG_DROPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     pub fn flush(&self) {
@@ -243,7 +273,7 @@ fn parse_level(raw: &str) -> log::LevelFilter {
 /// 安装 panic 钩子：把 panic 消息与堆栈**同步**写进当天日志。
 ///
 /// 存在的理由很直接：GUI 进程没有控制台，Rust 默认的 panic 输出会直接消失，用户只看
-/// 到"程序没了"，日志里也一行不留——2026-09-15 的「切换蛛丝缠网崩溃」最初就是这样
+/// 到"程序没了"，日志里也一行不留—— 的「切换蛛丝缠网崩溃」最初就是这样
 /// 完全无迹可寻的（真凶是 `rand::gen_range` 的空区间 panic）。
 ///
 /// 这里刻意**不走**异步日志通道：panic 之后进程可能立刻退出（或再次 panic），专用

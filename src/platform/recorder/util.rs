@@ -1,16 +1,13 @@
-// 本文件由 从 recorder.rs 纯移动拆出（零行为改动）；分段线沿用原文件的 `───` 标题。
+//! 录屏公共件：D3D 设备 / 纹理、SinkWriter 创建与硬件回退、光标绘制、显示器挑选。
+
 use std::time::{Duration, Instant};
 
 use windows::core::{Interface, Result as WinResult};
 use windows::Win32::Foundation::POINT;
-use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::{
     StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
 };
-use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::*;
 use windows::Win32::UI::WindowsAndMessaging::{
     DrawIconEx, GetCursorInfo, GetCursorPos, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HICON,
 };
@@ -114,9 +111,9 @@ pub(super) unsafe fn readback_bgra(
 /// 睡到 `t`。
 ///
 /// ★ 不能用裸 `thread::sleep`：Windows 默认定时器粒度约 **15.6ms**，`sleep(5ms)` 实际会
-///   睡到下一个时钟滴答。实测每帧为此多花 7ms —— 30fps 的 33ms 预算变成 40ms，3 秒只
-///   录到 75 帧，而 MP4 的时长是按「帧数 ÷ 声明帧率」算的，于是 3 秒录出 2.5 秒、
-///   画面整体快了 20%。
+/// 睡到下一个时钟滴答。实测每帧为此多花 7ms —— 30fps 的 33ms 预算变成 40ms，3 秒只
+/// 录到 75 帧，而 MP4 的时长是按「帧数 ÷ 声明帧率」算的，于是 3 秒录出 2.5 秒、
+/// 画面整体快了 20%。
 ///
 /// 所以最后 2ms 改成忙等（`spin_loop`），把这 15ms 的量化误差压到微秒级。
 /// 只在最后不到 2ms 里转空循环，CPU 代价可以忽略。
@@ -217,7 +214,7 @@ pub(super) unsafe fn create_texture(
     tex.ok_or_else(|| "创建纹理失败（无返回）".to_string())
 }
 
-/// 建一张可被 CPU 映射的中转纹理（GIF 读回用）。
+/// 建一张可被 CPU 映射的中转纹理（MP4 / GIF 回读共用）。
 pub(super) unsafe fn create_staging_texture(
     device: &ID3D11Device,
     w: u32,
@@ -297,10 +294,10 @@ pub(super) unsafe fn hardware_encoder_name_inner() -> Option<String> {
         guidSubtype: MFVideoFormat_H264,
     };
     // ★ 类型是 `IMFActivate***` 里的"二级指针"那一级：`Option<IMFActivate>` 是裸指针
-    //   宽度，所以 `*mut Option<IMFActivate>` ≡ `IMFActivate**`（数组首地址），
-    //   传 `&mut arr` 正好对上包装里的 `*mut *mut Option<IMFActivate>`。
-    //   上一版把 `arr` 写成三级指针又传 `arr` 本身，编译器拦下了——那是把 null 当出参，
-    //   `MFTEnumEx` 会往 null 写数组首地址。
+    // 宽度，所以 `*mut Option<IMFActivate>` ≡ `IMFActivate**`（数组首地址），
+    // 传 `&mut arr` 正好对上包装里的 `*mut *mut Option<IMFActivate>`。
+    // 上一版把 `arr` 写成三级指针又传 `arr` 本身，编译器拦下了——那是把 null 当出参，
+    // `MFTEnumEx` 会往 null 写数组首地址。
     let mut arr: *mut Option<IMFActivate> = std::ptr::null_mut();
     let mut count = 0u32;
     MFTEnumEx(
@@ -319,7 +316,7 @@ pub(super) unsafe fn hardware_encoder_name_inner() -> Option<String> {
     for i in 0..count as usize {
         let slot = arr.add(i);
         // ★ 用 `read` 而不是 `*slot`：`Option<IMFActivate>` 的 Copy 语义会多一次
-        //   AddRef，之后数组又被整块释放、没人 Release，引用计数就漏了。
+        // AddRef，之后数组又被整块释放、没人 Release，引用计数就漏了。
         let act: Option<IMFActivate> = std::ptr::read(slot);
         if act.is_none() {
             continue;
@@ -348,19 +345,19 @@ pub(super) unsafe fn hardware_encoder_name_inner() -> Option<String> {
 
 /// 建 MP4 SinkWriter：输出 H264 + AAC，输入 NV12 + PCM。
 ///
-/// 返回 `(sink, 是否真的用了硬件编码)`。
+/// 返回 `(sink, 是否真的用了硬件编码, 音频流号)`。
+///
+/// ★ 音频流号来自 `AddStream` 返回值并一路传到 `WriteSample`，不写死 stream 1。
 ///
 /// `Hardware::Auto` 下的**自动回退**：先带 `MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS`
 /// 建；建不出来（老显卡、驱动没装编码器、被虚拟化环境屏蔽）就原样再来一次但关掉它。
 /// 这样"硬件加速=自动"永远不会比"关"更糟 —— 最坏也只是退成软件编码。
 ///
-/// ★★ 2026-10-09 修"谎报"：`ENABLE_HARDWARE_TRANSFORMS` 只是**允许** MF 用硬件 MFT，
-///    本机没注册硬件编码器时 MF 会**静默**选软件 MFT，而旧版把"允许了"当"用了"返回
-///    —— 回落路径也返回 true，收尾日志/UI 全在撒谎。现在开工前先 `MFTEnumEx`
-///    （`MFT_ENUM_FLAG_HARDWARE`）查注册表里有没有硬件 H264 编码器：没有就直接走
-///    软件路径，不空跑一次注定失败的尝试；有才允许硬件。返回值 = 真实结论。
+/// ★★ `ENABLE_HARDWARE_TRANSFORMS` 只是**允许** MF 用硬件 MFT，没注册硬件编码器时
+/// MF 会**静默**选软件 MFT。开工前用 `MFTEnumEx`（`MFT_ENUM_FLAG_HARDWARE`）
+/// 查注册表：没有就走软件路径，返回值 = 是否真启用了硬件编码。
 // ★ clippy::too_many_arguments：Media Foundation 建编码器的参数全集（路径/帧率/码率/
-//   宽高/有无音频/硬件档/设备管理器）；两个函数保持镜像签名，自动回退时逐参透传。
+// 宽高/有无音频/硬件档/设备管理器）；两个函数保持镜像签名，自动回退时逐参透传。
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn create_sink_writer(
     path: &std::path::Path,
@@ -371,18 +368,19 @@ pub(super) unsafe fn create_sink_writer(
     has_audio: bool,
     hardware: Hardware,
     mgr: &IMFDXGIDeviceManager,
-) -> std::result::Result<(IMFSinkWriter, bool), String> {
+) -> std::result::Result<(IMFSinkWriter, bool, u32), String> {
     let allow_hw = hardware == Hardware::Auto;
     let want_hw = allow_hw && hardware_encoder_name_inner().is_some();
     if allow_hw && !want_hw {
         log::info!("未发现硬件 H264 编码器，直接使用软件编码");
     }
     match create_sink_writer_inner(path, fps, bitrate_kbps, w, h, has_audio, want_hw, mgr) {
-        Ok(s) => Ok((s, want_hw)),
+        Ok((s, astream)) => Ok((s, want_hw, astream)),
         Err(e) if want_hw => {
             log::warn!("硬件编码不可用，回退软件编码（原因：{e}）");
-            let s = create_sink_writer_inner(path, fps, bitrate_kbps, w, h, has_audio, false, mgr)?;
-            Ok((s, false))
+            let (s, astream) =
+                create_sink_writer_inner(path, fps, bitrate_kbps, w, h, has_audio, false, mgr)?;
+            Ok((s, false, astream))
         }
         Err(e) => Err(e),
     }
@@ -398,7 +396,7 @@ pub(super) unsafe fn create_sink_writer_inner(
     has_audio: bool,
     allow_hw: bool,
     mgr: &IMFDXGIDeviceManager,
-) -> std::result::Result<IMFSinkWriter, String> {
+) -> std::result::Result<(IMFSinkWriter, u32), String> {
     let mut attrs: Option<IMFAttributes> = None;
     MFCreateAttributes(&mut attrs, 0).map_err(|e| format!("MFCreateAttributes: {e}"))?;
     let attrs = attrs.ok_or_else(|| "MFCreateAttributes 无返回".to_string())?;
@@ -408,18 +406,18 @@ pub(super) unsafe fn create_sink_writer_inner(
             .map_err(|e| format!("启用硬件编码失败: {e}"))?;
     }
     // ★★ 让它和转换器共用本会话的 D3D 设备。必须**在 `MFCreateSinkWriterFromURL` 之前**
-    //    填进属性 —— 编码器 MFT 是随 SinkWriter 一起装配的，建完再设就没用了。
-    //    不设的话编码器也自建设备，而我们要它吃的是转换器（在**我们**设备上）产出的
-    //    DXGI 样本：跨设备又是一次未定义行为，正是 `0x887A0005` 的另一半来源。
+    // 填进属性 —— 编码器 MFT 是随 SinkWriter 一起装配的，建完再设就没用了。
+    // 不设的话编码器也自建设备，而我们要它吃的是转换器（在**我们**设备上）产出的
+    // DXGI 样本：跨设备又是一次未定义行为，正是 `0x887A0005` 的另一半来源。
     attrs
         .SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, mgr)
         .map_err(|e| format!("给编码器设置 D3D 设备失败: {e}"))?;
 
-    // ★★ 关掉 SinkWriter 的默认**实时节流** + 开低延迟（2026-10-06，修"不确定性
-    //    录制失败"）。默认节流是为直播转码设计的：编码器 MFT 忙起来会**反压/拒收**
-    //    样本——实测两种表现：产物样本被大量丢弃（打不开/时长缩水），或
-    //    `WriteSample` 把录制线程楔死（→ 停止时 UI 跟着卡死 → 强杀 → moov 没写
-    //    → 产物打不开）。录屏是"能丢帧也绝不能楔死"的场景，方向与直播相反。
+    // ★★ 关掉 SinkWriter 的默认**实时节流** + 开低延迟（修"不确定性
+    // 录制失败"）。默认节流是为直播转码设计的：编码器 MFT 忙起来会**反压/拒收**
+    // 样本——实测两种表现：产物样本被大量丢弃（打不开/时长缩水），或
+    // `WriteSample` 把录制线程楔死（→ 停止时 UI 跟着卡死 → 强杀 → moov 没写
+    // → 产物打不开）。录屏是"能丢帧也绝不能楔死"的场景，方向与直播相反。
     attrs
         .SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)
         .map_err(|e| format!("关闭节流失败: {e}"))?;
@@ -485,8 +483,9 @@ pub(super) unsafe fn create_sink_writer_inner(
     sink.SetInputMediaType(vstream, &in_type, None)
         .map_err(|e| format!("SetInputMediaType 失败: {e}"))?;
 
-    // ── 音频流（stream 1，可选）──
-    //    AAC 编码：128kbps / 48kHz / 立体声。
+    // ── 音频流（可选）──
+    // AAC 编码：128kbps / 48kHz / 立体声。流号由 `AddStream` 的返回值决定。
+    let mut astream: u32 = u32::MAX;
     if has_audio {
         let audio_out: IMFMediaType =
             MFCreateMediaType().map_err(|e| format!("创建音频输出类型失败: {e}"))?;
@@ -508,9 +507,10 @@ pub(super) unsafe fn create_sink_writer_inner(
         audio_out
             .SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
             .map_err(|_| "音频位深失败".to_string())?;
-        let astream = sink
+        let astream_ret = sink
             .AddStream(&audio_out)
             .map_err(|e| format!("音频 AddStream 失败: {e}"))?;
+        astream = astream_ret;
 
         let audio_in: IMFMediaType =
             MFCreateMediaType().map_err(|e| format!("创建音频输入类型失败: {e}"))?;
@@ -541,7 +541,7 @@ pub(super) unsafe fn create_sink_writer_inner(
 
     sink.BeginWriting()
         .map_err(|e| format!("BeginWriting 失败: {e}"))?;
-    Ok(sink)
+    Ok((sink, astream))
 }
 
 /// 用一张纹理包出一个 `IMFSample`（不拷像素，只是引用）。
@@ -627,7 +627,7 @@ pub(super) unsafe fn blit_pip_frame(
     );
     let _ = surface.ReleaseDC(None);
     // ★ GDI 的失败大多是返回 0 行而不报错——这条 warn 是合成静默失效时的唯一线索
-    //   （2026-10-07 排查"录屏里没有放大画面"时钉下的教训）。
+    // （排查"录屏里没有放大画面"时钉下的教训）。
     if rows == 0 {
         log::warn!(
             "pip blit StretchDIBits 画了 0 行（目标 {}x{} @ {},{}）",
@@ -649,6 +649,69 @@ pub(super) unsafe fn blit_pip_frame(
 /// `origin` 为该输出在虚拟桌面中的左上角（物理像素）。`DrawIconEx` 把光标画到"本输出纹理"
 /// 上，而 `ci.ptScreenPos` 是**全虚拟桌面**的绝对坐标，故要减去 `origin` 偏移——否则非主屏
 /// （位于主屏左/上方，其 `DesktopCoordinates.left/top` 为负）上光标会被画到纹理之外。
+/// 光标的**落笔原点**：屏幕热点坐标 → 图标位图左上角。
+///
+/// ★ `DrawIconEx` 的 `(xLeft, yTop)` 是图标位图左上角，而 `GetCursorInfo` 的
+/// `ptScreenPos` 是热点（箭头尖、I-beam 中心等）。必须用 `GetIconInfo` 取
+/// hotspot 再减，否则光标会偏 4–12 px。
+///
+/// 纯函数（坐标换算部分）便于单测钉住；hotspot 的取得见 [`draw_cursor`]。
+pub(super) fn cursor_draw_origin(
+    screen_pos: (i32, i32),
+    origin: (i32, i32),
+    hotspot: (i32, i32),
+) -> (i32, i32) {
+    (
+        screen_pos.0 - origin.0 - hotspot.0,
+        screen_pos.1 - origin.1 - hotspot.1,
+    )
+}
+
+/// 查一个光标句柄的 hotspot（物理像素）。查不到返回 (0,0)（箭头通常就是 (0,0)）。
+///
+/// ★ `GetIconInfo` 对**共享**图标句柄会失败（ScreenToGif 踩过同款坑），必须先
+/// `CopyIcon` 复制一份私有句柄再查，用完 `DestroyIcon` 归还。
+/// ★ 静态回查：同一 HICON 的 hotspot 恒定，而这个函数**每帧**被调用——
+/// 60fps 下每秒 240 次 GDI 对象分配/释放。按句柄缓存最近一次结果，光标不变时
+/// 零 GDI 调用（光标变化率极低；缓存只留 1 条，不积累）。
+unsafe fn cursor_hotspot(hcursor: HICON) -> (i32, i32) {
+    use std::cell::Cell;
+    thread_local! {
+        static LAST: Cell<Option<(isize, (i32, i32))>> = const { Cell::new(None) };
+    }
+    let key = hcursor.0 as isize;
+    if let Some((k, hs)) = LAST.get() {
+        if k == key {
+            return hs;
+        }
+    }
+    let hotspot = cursor_hotspot_uncached(hcursor);
+    LAST.set(Some((key, hotspot)));
+    hotspot
+}
+
+unsafe fn cursor_hotspot_uncached(hcursor: HICON) -> (i32, i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{CopyIcon, DestroyIcon, GetIconInfo, ICONINFO};
+    let Ok(copied) = CopyIcon(hcursor) else {
+        return (0, 0);
+    };
+    let mut info = ICONINFO::default();
+    let got = GetIconInfo(copied, &mut info);
+    let _ = DestroyIcon(copied);
+    if got.is_err() {
+        return (0, 0);
+    }
+    // ICONINFO 的位图句柄（hbmColor/hbmMask）即使光标是单色也由系统分配，
+    // 查询方负责释放；不释放会漏 GDI 对象（MSDN 明载）。
+    if !info.hbmColor.0.is_null() {
+        let _ = windows::Win32::Graphics::Gdi::DeleteObject(info.hbmColor.into());
+    }
+    if !info.hbmMask.0.is_null() {
+        let _ = windows::Win32::Graphics::Gdi::DeleteObject(info.hbmMask.into());
+    }
+    (info.xHotspot as i32, info.yHotspot as i32)
+}
+
 pub(super) unsafe fn draw_cursor(tex: &ID3D11Texture2D, origin: POINT) -> WinResult<()> {
     let mut ci = CURSORINFO {
         cbSize: std::mem::size_of::<CURSORINFO>() as u32,
@@ -656,23 +719,20 @@ pub(super) unsafe fn draw_cursor(tex: &ID3D11Texture2D, origin: POINT) -> WinRes
     };
     GetCursorInfo(&mut ci)?;
     // ★ 按位测而不是等值：Windows 10+ 还有 CURSOR_SUPPRESSDISPLAYCAPTURE（0x2）
-    //   可能与 SHOWING（0x1）同置，等值比较会把光标整帧跳过（防御性修复）。
+    // 可能与 SHOWING（0x1）同置，等值比较会把光标整帧跳过（防御性修复）。
     if ci.flags.0 & CURSOR_SHOWING.0 == 0 || ci.hCursor.0.is_null() {
         return Ok(());
     }
+    // ★ hotspot 补偿（见 `cursor_draw_origin`）。
+    let hotspot = cursor_hotspot(ci.hCursor.into());
+    let (x, y) = cursor_draw_origin(
+        (ci.ptScreenPos.x, ci.ptScreenPos.y),
+        (origin.x, origin.y),
+        hotspot,
+    );
     let surface: IDXGISurface1 = tex.cast()?;
     let hdc = surface.GetDC(false)?;
-    let ok = DrawIconEx(
-        hdc,
-        ci.ptScreenPos.x - origin.x,
-        ci.ptScreenPos.y - origin.y,
-        HICON(ci.hCursor.0),
-        0,
-        0,
-        0,
-        None,
-        DI_NORMAL,
-    );
+    let ok = DrawIconEx(hdc, x, y, HICON(ci.hCursor.0), 0, 0, 0, None, DI_NORMAL);
     let _ = surface.ReleaseDC(None);
     ok
 }
@@ -688,38 +748,59 @@ pub(super) fn current_cursor_pos() -> POINT {
     p
 }
 
-/// 按区域策略挑一块显示器。
+/// 按区域策略挑一块显示器，**返回它的适配器**：目标屏可能挂在非默认卡上，
+/// D3D 设备必须建在那张卡上，否则 `DuplicateOutput` 失败或录错屏。
+///
+/// `Primary` = 含 (0,0) 的输出（`EnumOutputs` 顺序不保证主屏优先）。
 pub(super) unsafe fn pick_output(
-    adapter: &IDXGIAdapter,
+    factory: &IDXGIFactory1,
     area: RecordArea,
     cursor: POINT,
     crop: Option<crate::core::geometry::ScreenRect>,
-) -> std::result::Result<IDXGIOutput, String> {
+) -> std::result::Result<(IDXGIAdapter, IDXGIOutput), String> {
     // ★ 有选框就按**选框中心**挑显示器，不再看 `area`：框在哪块屏上就录哪块屏。
-    //   照 `RecordArea::Primary` 挑会在双屏上录错那一块（用户框了副屏、产物却是主屏）。
     let probe = crop.map(|c| POINT {
         x: c.x + c.w / 2,
         y: c.y + c.h / 2,
     });
-    let mut i = 0u32;
-    let mut best: Option<IDXGIOutput> = None;
-    while let Ok(o) = adapter.EnumOutputs(i) {
-        if best.is_none() {
-            best = Some(o.clone());
+    let mut first_any: Option<(IDXGIAdapter, IDXGIOutput)> = None;
+    let mut primary: Option<(IDXGIAdapter, IDXGIOutput)> = None;
+    let mut ai = 0u32;
+    while let Ok(a) = factory.EnumAdapters1(ai) {
+        ai += 1;
+        if ai > 8 {
+            break; // 防御：适配器数量不该到 8
         }
-        if let Some(p) = probe {
-            if output_contains(&o, p) {
-                return Ok(o);
+        let mut oi = 0u32;
+        while let Ok(o) = a.EnumOutputs(oi) {
+            oi += 1;
+            if oi > 16 {
+                break;
             }
-        } else if area == RecordArea::Cursor && output_contains(&o, cursor) {
-            return Ok(o);
-        }
-        i += 1;
-        if i > 16 {
-            break;
+            if first_any.is_none() {
+                first_any = Some((a.clone().into(), o.clone()));
+            }
+            if primary.is_none() && output_contains(&o, POINT { x: 0, y: 0 }) {
+                primary = Some((a.clone().into(), o.clone()));
+            }
+            if let Some(p) = probe {
+                if output_contains(&o, p) {
+                    return Ok((a.into(), o));
+                }
+            } else if area == RecordArea::Cursor && output_contains(&o, cursor) {
+                return Ok((a.into(), o));
+            }
         }
     }
-    best.ok_or_else(|| "没有找到任何显示器".to_string())
+    // Primary 策略（且没被 probe/cursor 提前命中）：含 (0,0) 的那块；找不到才退第一个。
+    if probe.is_none() && area == RecordArea::Primary {
+        if let Some(hit) = primary {
+            return Ok(hit);
+        }
+    }
+    first_any
+        .map(|(a, o)| (a.into(), o))
+        .ok_or_else(|| "没有找到任何显示器".to_string())
 }
 
 pub(super) unsafe fn output_contains(output: &IDXGIOutput, p: POINT) -> bool {

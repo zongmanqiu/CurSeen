@@ -1,7 +1,6 @@
 pub mod backdrop;
 pub mod color;
 pub mod config;
-pub mod damage;
 pub mod draw;
 pub mod error;
 pub mod events;
@@ -16,7 +15,6 @@ pub mod gif_zone;
 pub mod hotkeys;
 pub mod image;
 pub mod logger;
-pub mod math;
 pub mod paths;
 /// 长截图拼接核心（纯函数：行哈希粗筛 + 纹理加权精配 + 粘性头部检测 + 帧闸门）。
 pub mod scroll_stitch;

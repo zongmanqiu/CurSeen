@@ -14,12 +14,13 @@
 //! # 三条硬纪律（每条都对应一个真实症状）
 //!
 //! 1. **绝不拼命令行**：`args` 是数组，逐个传给 `CreateProcessW` 的参数向量，
-//!    所以脚本传 `{"--out", "a b.png"}` 不会被拆成两个参数，也没有 `cmd` 元字符可注入。
+//! 所以脚本传 `{"--out", "a b.png"}` 不会被拆成两个参数，也没有 `cmd` 元字符可注入。
 //! 2. **必须超时 + kill**：调用方是脚本自己的工作线程，而 `ext_runner` 的进程级去重表
-//!    （`try_claim`）按脚本 id 占位——一个不退出的子进程会让"这个脚本热键按一次就废了"。
-//!    所以超时一定 `kill`，且**任何**返回路径都要先收尸（`wait`），不留僵尸。
-//! 3. **输出截字节**：`stdout`/`stderr` 各读满上限就停（`MAX_OUTPUT`），
-//!    否则一个爱打日志的工具能把整份二进制吐进内存再弹一个框。
+//! （`try_claim`）按脚本 id 占位——一个不退出的子进程会让"这个脚本热键按一次就废了"。
+//! 所以超时一定 `kill`，且**任何**返回路径都要先收尸（`wait`），不留僵尸。
+//! 3. **输出截字节但不断管**：`stdout`/`stderr` 各只保留前 `MAX_OUTPUT`，
+//! 达到上限后继续读到 EOF 并丢弃其余字节——否则读端关闭会让子进程收到
+//! `ERROR_BROKEN_PIPE`，爱打日志的工具可能中途失败。
 
 use std::io::Read;
 use std::os::windows::process::CommandExt;
@@ -39,8 +40,8 @@ pub const MAX_TIMEOUT_MS: u64 = 120_000;
 /// 弹出一个黑窗口再消失，用户看到的就是"识别一次闪一下终端"。
 ///
 /// ★ 它只影响**窗口**，不影响管道：stdout/stderr 仍然照常重定向与捕获（本文件所有
-///   真起进程的测试都在这条标志下跑）。子进程自己的 `GetConsoleWindow()` 会返回一个
-///   没有窗口的隐藏控制台（不是 NULL），这是微软给这条标志的既定语义。
+/// 真起进程的测试都在这条标志下跑）。子进程自己的 `GetConsoleWindow()` 会返回一个
+/// 没有窗口的隐藏控制台（不是 NULL），这是微软给这条标志的既定语义。
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// 轮询子进程的间隔：10 ms 足够手感好，也不会把 CPU 打出噪声。
@@ -62,9 +63,9 @@ pub struct RunSpec<'a> {
     /// `true` = 按**系统 ANSI 码页**解 stdout/stderr（中文系统 = GBK）。
     ///
     /// ★ 为什么只能由调用方声明、宿主不许猜：两边都实测错过一次——
-    ///   `RapidOcrOnnx.exe` 的 stdout **是 UTF-8**（按国标码解就吐"鏂囧瓧璇嗗埆"，
-    ///   `examples/ext_proc_ocr.rs` 臂 1b 留了那格读数），而中文命令行工具里确有吐国标码的。
-    ///   默认按 UTF-8（`from_utf8_lossy`），知道对面是系统码页的工具才把这一位置真。
+    /// `RapidOcrOnnx.exe` 的 stdout **是 UTF-8**（按国标码解就吐"鏂囧瓧璇嗗埆"，
+    /// `examples/ext_proc_ocr.rs` 臂 1b 留了那格读数），而中文命令行工具里确有吐国标码的。
+    /// 默认按 UTF-8（`from_utf8_lossy`），知道对面是系统码页的工具才把这一位置真。
     pub decode_ansi: bool,
 }
 
@@ -116,7 +117,7 @@ pub fn run(spec: RunSpec<'_>) -> RunOutput {
     };
 
     // ★ 两条管道必须**并发读**：管道缓冲区（约 40–64 KB）满了子进程就会写在阻塞，
-    //   而我们在等它退出——两边互等就是死锁。所以各起一条线程读，读完把字节送回通道。
+    // 而我们在等它退出——两边互等就是死锁。所以各起一条线程读，读完把字节送回通道。
     let mut sout = child.stdout.take();
     let mut serr = child.stderr.take();
     let (tx1, rx1) = std::sync::mpsc::channel();
@@ -193,7 +194,11 @@ fn pump(rx: &std::sync::mpsc::Receiver<(Vec<u8>, bool)>) -> (Vec<u8>, bool) {
     }
 }
 
-/// 读满 [`MAX_OUTPUT`] 就停（多出来的字节直接丢掉，让子进程自己写进虚空）。
+/// 收满 [`MAX_OUTPUT`] 后**继续读到 EOF**，多出来的字节丢弃（P1）。
+///
+/// ★ 过去到上限就 `break`，读线程随之 drop 掉管道读端：子进程后续的写入会得到
+/// `ERROR_BROKEN_PIPE`（而不是注释里说的"自己丢进虚空"），爱打日志的工具可能在半途
+/// 报错退出。现在读端一直留到 EOF，子进程只管写、我们只管丢，不会收到断管错误。
 fn drain<R: Read>(pipe: &mut Option<R>) -> (Vec<u8>, bool) {
     let mut buf: Vec<u8> = Vec::new();
     let Some(p) = pipe else {
@@ -210,7 +215,7 @@ fn drain<R: Read>(pipe: &mut Option<R>) -> (Vec<u8>, bool) {
                 buf.extend_from_slice(&chunk[..take]);
                 if take < n {
                     truncated = true;
-                    break; // 到上限：不再读，剩下的让它自己丢
+                    // 不再收进 buf，但**继续读**到 EOF（见上）。
                 }
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -222,10 +227,10 @@ fn drain<R: Read>(pipe: &mut Option<R>) -> (Vec<u8>, bool) {
 
 /// 按声明解码子进程输出：`ansi=false` 走 UTF-8（坏字节换成替换字符），`true` 走系统码页。
 ///
-/// ★ 判据来自实测（2026-10-28）：`RapidOcrOnnx.exe` 的 stdout 是 **UTF-8**，把它标成
-///   `ansi` 就出来"鏂囧瓧璇嗗埆"（那格读数留在 `examples/ext_proc_ocr.rs` 的臂 1b）；
-///   反过来，吐国标码的中文命令行工具按 UTF-8 读就是一串替换字符。
-///   所以这条只由调用方声明，宿主不许替脚本猜。
+/// ★ 判据来自实测：`RapidOcrOnnx.exe` 的 stdout 是 **UTF-8**，把它标成
+/// `ansi` 就出来"鏂囧瓧璇嗗埆"（那格读数留在 `examples/ext_proc_ocr.rs` 的臂 1b）；
+/// 反过来，吐国标码的中文命令行工具按 UTF-8 读就是一串替换字符。
+/// 所以这条只由调用方声明，宿主不许替脚本猜。
 fn text(bytes: &[u8], ansi: bool) -> String {
     if ansi {
         ansi_to_string(bytes)
@@ -399,7 +404,7 @@ mod tests {
     }
 
     /// ★ 码页解码必须是**活的读数**：吐国标码的中文命令行工具按 UTF-8 读会出一串替换字符，
-    ///   而 `RapidOcrOnnx.exe` 反过来（UTF-8 的字节按国标码解）出"鏂囧瓧"——两头的症状都实测过。
+    /// 而 `RapidOcrOnnx.exe` 反过来（UTF-8 的字节按国标码解）出"鏂囧瓧"——两头的症状都实测过。
     ///
     /// 样本是硬编码的国标码字节，所以这条只在**本机码页就是 936** 时立案——非中文系统上
     /// `CP_ACP` 不是国标码，那不是缺陷，如实打印跳过（不静默绿）。
@@ -426,7 +431,7 @@ mod tests {
     }
 
     /// ★ 截字节与"读线程没回来"这两格必须有读数：它们各自挡的是一类真实故障
-    ///   （爱打日志的工具把整份二进制吸进内存 / 孙进程攥着管道把脚本线程挂死）。
+    /// （爱打日志的工具把整份二进制吸进内存 / 孙进程攥着管道把脚本线程挂死）。
     #[test]
     fn output_cap_and_stalled_pipe_are_measured() {
         // 1) 截断：喂 2 倍上限的字节，只该留下 MAX_OUTPUT，并报告截过。
@@ -443,7 +448,7 @@ mod tests {
         assert!(!trunc, "没到上限不许误报");
 
         // 2) 读线程回不来：通道被关掉（发送端随线程一起没了）⇒ `pump` 必须**立刻**
-        //    给出"空输出 + 截断"，而不是等满 PUMP_GRACE 或永远挂着。
+        // 给出"空输出 + 截断"，而不是等满 PUMP_GRACE 或永远挂着。
         let (tx, rx) = std::sync::mpsc::channel::<(Vec<u8>, bool)>();
         drop(tx);
         let t0 = Instant::now();
@@ -498,7 +503,7 @@ mod tests {
             // 打开资源管理器看产物：不是"执行任务"，且只要一个动词 + 一个路径。
             (
                 "src/runtime/overlay/toasts.rs",
-                "explorer 打开目录（ 拆分后随 open_rec_toast 搬家）",
+                "explorer 打开目录（拆分后随 open_rec_toast 搬家）",
             ),
             // 更新器：`.bat` 不是可执行映像，必须经 `cmd /C`（见该文件注释）。
             ("src/update/installer.rs", "cmd /C 跑 .bat"),

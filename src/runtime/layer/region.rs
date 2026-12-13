@@ -15,28 +15,32 @@
 //! 三者之间**只允许**经 [`WorldMap`]，尤其是 `confirm` 那一步：旧实现把逻辑坐标直接
 //! 当物理坐标传给 `confirm_snap`，非 100% 缩放下裁出来的区域是错的。
 //!
-//! # 外观（★ 2026-09-17 用户口径）
+//! # 外观（★ 用户口径）
 //!
 //! - **一进来就整屏压暗**："就好像是已经开始截图了一样"——用户靠这个知道自己进了截图态。
-//!   框选之后改为"选区保持原亮度、选区外压暗"。
-//! - **不做任何文字提示**：底部那条"拖拽框选，松手完成 · Enter 确认 / Esc 取消"提示条
-//!   整体删除（用户口径："其它文字提示都不要…这些都非常多余"）。唯一保留的文字是选区
-//!   **右下角**的像素尺寸 `W × H`（"图片大小展示在截图区域的右下角"）。
+//! 框选之后改为"选区保持原亮度、选区外压暗"。
+//! - **文字提示只留两处**（口径二修）：选区**右下角**的像素尺寸 `W × H`
+//! （"图片大小展示在截图区域的右下角"），以及**屏幕左下角**的快捷键**清单面板**
+//! （竖排，一行一条「按键 + 说明」，深色半透明底 + 亮字，仅普通截图档）。★ 口径演变：
+//! 底部居中提示条曾经整体删除（原话"其它文字提示都不要…这些都非常多余"）；
+//! 用户改主意要回提示，首版一行小字，随即拿参考图纠偏成竖排清单——
+//! 清单**只列真实存在的键位**，别家工具的键位（W/A/S/D、Ctrl+A、N/M…）没有就不抄。
+//! 见 `paint` 里的面板段与两条回归测试。
 //! - **选区边界是主色蓝**（见 [`ACCENT`]）。历史上那一圈红橙边框（连同它带着的准星 +
-//!   坐标小矩形）已整体删除；放大镜在 2026-09-23 以**新的形态**回归，见下。
+//! 坐标小矩形）已整体删除；放大镜在以**新的形态**回归，见下。
 //!
-//! # ★ 智能窗口检测 + 鼠标放大镜（2026-09-23 用户口径）
+//! # ★ 智能窗口检测 + 鼠标放大镜（用户口径）
 //!
 //! 两条都是"把框选做得更准"的手段，一个管**整块**、一个管**边界**：
 //!
 //! - **智能窗口检测**：悬停时算出光标下那个程序窗口的外框，画成"推荐框"，**单击**即选中
-//!   它（用户点名的"单击自动选择窗口边界"）。外框取 DWM 的可见外框且**贴边不内缩** ——
-//!   这条是用户拿参照实现（flashot）点名要求的，那个实现又内缩了一圈边框厚度（理由见
-//!   [`crate::platform::window_probe`] 模块头）。拖动仍是"我自己框"，两者互不干扰：
-//!   一动手拖，推荐框立刻撤掉。
+//! 它（用户点名的"单击自动选择窗口边界"）。外框取 DWM 的可见外框且**贴边不内缩** ——
+//! 这条是用户拿参照实现（flashot）点名要求的，那个实现又内缩了一圈边框厚度（理由见
+//! [`crate::platform::window_probe`] 模块头）。拖动仍是"我自己框"，两者互不干扰：
+//! 一动手拖，推荐框立刻撤掉。
 //! - **鼠标放大镜**：光标旁一块 240×160、4 倍的小取景器，准星指出"光标这一个像素"。
-//!   实现复用画中画那套独立分层窗（见
-//!   [`crate::runtime::layer::region_magnifier`] 的模块头：为什么不去画布上画）。
+//! 实现复用画中画那套独立分层窗（见
+//! [`crate::runtime::layer::region_magnifier`] 的模块头：为什么不去画布上画）。
 //!
 //! # 交互
 //!
@@ -49,8 +53,12 @@
 //! | Esc | 取消 |
 //! | 方向键 | 微调选区（1 物理像素；Shift = 10） |
 //!
-//! （键盘那几条**照常生效**，只是不再有任何提示文字。`Enter` 的"无选区 = 整屏"刻意保持
-//! 不变：它是写在本文档里的既有契约，随手改成"光标下的窗口"会让老用户莫名其妙。）
+//! （键盘那几条**照常生效**—— 起才真的生效：区域窗的内容元素声明了
+//! `autofocus_take`，键盘事件（windui 只投给持有控件焦点的节点）才到达本画布；此前
+//! `on_event` 的键盘分支在真机上是死代码，用户报"方向键、Enter 根本没用"。左下角的
+//! 快捷键清单面板只在普通截图档出现，见上。
+//! `Enter` 的"无选区 = 整屏"刻意保持不变：它是写在本文档里的既有契约，随手改成
+//! "光标下的窗口"会让老用户莫名其妙。）
 //!
 //! 窗口是**无边框 + 不缩放**的：配合补丁 022-a，外圈那 8 逻辑像素不再被当成缩放热区，
 //! 最边上也能起手框选。
@@ -82,20 +90,20 @@ pub const REGION_TITLE: &str = "CurSeen 截图区域";
 /// 选区边界与压暗遮罩。
 ///
 /// 选区边界用**主色蓝**（与产品 accent 同源）；旧值是红橙 `(224,92,58)`——用户
-/// 2026-09-17 说截图时"有一个带红色边框的小矩形…要删除"，红色在本产品里只出现在这里。
+/// 说截图时"有一个带红色边框的小矩形…要删除"，红色在本产品里只出现在这里。
 const ACCENT: (u8, u8, u8) = (76, 139, 245);
 
-/// 推荐框的填充透明度：低到不盖住要看的画面，又足够让"这块被建议了"一眼可见。
-const HOVER_FILL_ALPHA: u8 = 48;
 /// 推荐框的边框宽度（逻辑像素）。
+/// ★ 起推荐框**只有边框、没有填充**（原 `HOVER_FILL_ALPHA=48` 已删）：
+/// 用户要求框内保持原亮度（"大部分截图软件也都这么做"）。
 const HOVER_BORDER_W: i32 = 2;
 
 /// 「单击」与「拖拽」的分界（逻辑像素）：选区小于这个尺寸仍按单击算。
 ///
 /// ★ **单一来源**：[`SnapRegionCanvas::has_selection`]（`Up` 时判断"这是单击还是
-///   拖拽"）与拖拽分支里"要不要撤掉推荐框"共用它。两处各写一个字面量 3.0，
-///   就会出现"单击判定"与"撤框判定"阈值不一致 —— 那种错只在边界上复现，
-///   现场几乎查不出来。
+/// 拖拽"）与拖拽分支里"要不要撤掉推荐框"共用它。两处各写一个字面量 3.0，
+/// 就会出现"单击判定"与"撤框判定"阈值不一致 —— 那种错只在边界上复现，
+/// 现场几乎查不出来。
 const CLICK_SLOP: f32 = 3.0;
 
 /// 一个选区是否已经构成"真拖拽"（而不是按下时那点抖动）。
@@ -127,7 +135,7 @@ fn irect(r: LRect) -> Rect {
 
 /// 归一化拖拽起点/终点为矩形（允许反向拖拽），并钳到窗口内。
 ///
-/// `square = true` 时把结果约束成**正方形**（用户口径 2026-09-23：选区时按住 Shift 要
+/// `square = true` 时把结果约束成**正方形**（用户口径：选区时按住 Shift 要
 /// 正方形选区）：边长取两轴位移里**较长**的那一边，方向分别跟随光标相对锚点的正负号 ——
 /// 于是"往左上拖"得到的是锚点左上方的正方形，与手的感觉一致，而不是硬把光标吸到某个方向。
 ///
@@ -172,7 +180,7 @@ struct SnapRegionCanvas {
     img: WImage,
     /// 冻结帧的**原始位图**：只服务放大镜（`WImage` 拿不回像素）。
     ///
-    /// 2026-09-17 曾因为"放大镜删除"而不持有它；2026-09-23 放大镜以新形态回归，又拿回来。
+    /// 曾因为"放大镜删除"而不持有它；放大镜以新形态回归，又拿回来。
     /// `Rc` 是从 `snap_frame_bitmap()` 直接接过来的，不额外拷一份整屏像素。
     frame: Rc<RgbaBitmap>,
     /// 拖拽锚点（逻辑坐标）。`Some` = 正在拖。
@@ -195,9 +203,9 @@ impl SnapRegionCanvas {
             img,
             frame,
             anchor: None,
-            // ★ 2026-09-17：不再预填"上次选区"。整个「记住上次框选」的机制随
-            //   「按上次选区截图」快捷键一起删除（用户口径：这个功能不要）——留一个
-            //   隐式预填反而会让"每次打开都是干净状态"这件事变得不可预期。
+            // ★ 不再预填"上次选区"。整个「记住上次框选」的机制随
+            // 「按上次选区截图」快捷键一起删除（用户口径：这个功能不要）——留一个
+            // 隐式预填反而会让"每次打开都是干净状态"这件事变得不可预期。
             sel: None,
             hover: None,
             probe_pos: None,
@@ -308,10 +316,10 @@ impl Widget for SnapRegionCanvas {
         avail
     }
 
-    // ★ 右键必须收（2026-10-08 用户实测"右键无法退出选区"）：windui 对非左键的按下
-    //   有**节点级过滤**——`wants_right_click()` 为 false（默认）时，右键事件根本不进
-    //   本控件的 `on_event`。下面的右键取消分支写好了也是死代码。这是截图 / GIF / MP4
-    //   / 长截图四条框选共用的唯一取消手势（见模块头交互表），必须放行。
+    // ★ 右键必须收（用户实测"右键无法退出选区"）：windui 对非左键的按下
+    // 有**节点级过滤**——`wants_right_click()` 为 false（默认）时，右键事件根本不进
+    // 本控件的 `on_event`。下面的右键取消分支写好了也是死代码。这是截图 / GIF / MP4
+    // / 长截图四条框选共用的唯一取消手势（见模块头交互表），必须放行。
     fn wants_right_click(&self) -> bool {
         true
     }
@@ -343,18 +351,18 @@ impl Widget for SnapRegionCanvas {
 
         // ── 压暗：整屏（无选区无推荐）/ 焦点区（选区或推荐框）之外 ──
         //
-        // ★ 用户口径 2026-09-17："进入截图状态时，我希望整个屏幕变暗。就好像是已经开始
-        //   截图了一样。这样用户才知道我们进入状态了。" 旧实现只在**已经有选区**时压暗，
-        //   刚进来那一瞬间画面与平时一模一样 → 用户不知道自己在截图态。
+        // ★ 用户口径："进入截图状态时，我希望整个屏幕变暗。就好像是已经开始
+        // 截图了一样。这样用户才知道我们进入状态了。" 旧实现只在**已经有选区**时压暗，
+        // 刚进来那一瞬间画面与平时一模一样 → 用户不知道自己在截图态。
         let sel = self.sel.filter(|r| r.w > 0.0 && r.h > 0.0);
-        // ★ 智能推荐框的内部同样保持原亮度（2026-10-08 用户口径："智能选区里要正常，
-        //   没有被我们的选区外颜色遮住，这样用户才能更容易识别出来说这里是被智能推荐
-        //   选中的"）。旧实现整屏压暗、推荐框只叠半透明主色——框内内容照旧是暗的，
-        //   与"已确认选区内部是亮的"观感割裂，用户认不出"这一块被推荐了"。
-        //   有选区时不遮推荐框（推荐框本身也不画，见下），两者互斥。
+        // ★ 智能推荐框的内部同样保持原亮度（用户口径："智能选区里要正常，
+        // 没有被我们的选区外颜色遮住，这样用户才能更容易识别出来说这里是被智能推荐
+        // 选中的"）。旧实现整屏压暗、推荐框只叠半透明主色——框内内容照旧是暗的，
+        // 与"已确认选区内部是亮的"观感割裂，用户认不出"这一块被推荐了"。
+        // 有选区时不遮推荐框（推荐框本身也不画，见下），两者互斥。
         let hover = if sel.is_some() { None } else { self.hover };
         // ★ 色与 α 都取自 `core::backdrop`：截图**编辑画布**也要铺同一层压暗
-        //   （用户口径"就像在确定选区的时候一样"），常量只有一份才不会两处跑偏。
+        // （用户口径"就像在确定选区的时候一样"），常量只有一份才不会两处跑偏。
         let dim = color(DIM_COLOR, DIM_ALPHA);
         match sel.or(hover) {
             None => canvas.fill_rect(
@@ -408,10 +416,10 @@ impl Widget for SnapRegionCanvas {
                 }
                 // 选区边界：1px（四条边矩形填充——与主渲染同款防缺角画法）。
                 //
-                // ★ 颜色从原来的红橙（224,92,58）换成主色蓝：用户 2026-09-17 说截图时
-                //   "有一个带红色边框的小矩形…要删除"。红色在本产品里只出现在这一处，
-                //   换成主色后与整体配色一致；选区本身仍需要一条边界线（压暗对比之外再
-                //   加一道明确的边，浅色底图上才看得出选到哪）。
+                // ★ 颜色从原来的红橙（224,92,58）换成主色蓝：用户说截图时
+                // "有一个带红色边框的小矩形…要删除"。红色在本产品里只出现在这一处，
+                // 换成主色后与整体配色一致；选区本身仍需要一条边界线（压暗对比之外再
+                // 加一道明确的边，浅色底图上才看得出选到哪）。
                 let border = color(ACCENT, 255);
                 for rr in [
                     Rect {
@@ -451,7 +459,8 @@ impl Widget for SnapRegionCanvas {
                 //
                 // 画在选区**内侧**贴边：选区贴着屏幕右下角时画到外面就出屏了；文字只覆盖
                 // 屏幕显示，不进裁剪结果。整块提示条（"拖拽框选，松手完成 · Enter 确认…"）
-                // 已按用户要求整体删除，尺寸只留这一处。
+                // 曾按用户要求整体删除（左下角另有快捷键清单
+                // 面板，见 paint 末段），尺寸标签仍只留这一处。
                 let (fw, fh) = (
                     (sel.w * self.map.dpi()).round() as i32,
                     (sel.h * self.map.dpi()).round() as i32,
@@ -463,7 +472,7 @@ impl Widget for SnapRegionCanvas {
                 let bh = m.h.max(16) + 6;
                 // ★ 直角（无圆角）：与贴图百分比角标一致的硬朗风格。
                 // ★ 贴合选区右下角边框线：徽标底边/右边 = 选区底边/右边（去掉原来的 -2 内缩）。
-                //   选区贴着屏幕右下角时画到外面就出屏了，故仍用 `.max` 把徽标钳在选区内。
+                // 选区贴着屏幕右下角时画到外面就出屏了，故仍用 `.max` 把徽标钳在选区内。
                 let bx = (x1 - bw).max(x0);
                 let by = (y1 - bh).max(y0);
                 canvas.fill_rect(
@@ -488,29 +497,22 @@ impl Widget for SnapRegionCanvas {
         // ── 智能窗口检测的**推荐框** ──
         //
         // ★ 必须画在**压暗之后**：框外的部分是暗的，先画就一起被压暗了，等于没画。
-        //   框内已在上面那一拍保持了原亮度（见 `hover` 的注释），这里叠上主色填充与
-        //   边框就是"明亮内容 + 一层淡淡的推荐色"，一眼认得出这一块被推荐。
+        // 框内已在上面那一拍保持了原亮度（见 `hover` 的注释），只叠 2px 主色边框——
+        // ★ 用户口径："捕获窗口的选区示意不要添加颜色，这样区域比较亮、
+        // 看起来也好看，大部分截图软件也都这么做。"此前这里还有一层半透明主色填充
+        // （`HOVER_FILL_ALPHA`），把窗口内容盖暗了；现在只留边框，框内保持原亮度。
         //
         // 观感与"已确认的选区"刻意区分开——那条是"选区外压暗 + 1px 边 + 右下角尺寸"，
-        // 这条是"半透明主色填充 + 2px 主色边"。两者形状可能一模一样（单击选中的就是它），
+        // 这条是"仅 2px 主色边 + 亮内容"。两者形状可能一模一样（单击选中的就是它），
         // 但一眼能看出哪个是"建议"、哪个是"已定"：有选区时这条根本不画（见下面的判据）。
         // ★ 判据取 `!has_selection()` 而不是 `sel.is_none()`：按下左键但还没拖够
-        //   `CLICK_SLOP` 时 `sel` 已是 `Some`（尺寸接近 0），可它语义上**还是单击** ——
-        //   按 `sel.is_none()` 的话推荐框会在按下的那一瞬间视觉消失、状态却还在，
-        //   看着像"按一下就坏了"。
+        // `CLICK_SLOP` 时 `sel` 已是 `Some`（尺寸接近 0），可它语义上**还是单击** ——
+        // 按 `sel.is_none()` 的话推荐框会在按下的那一瞬间视觉消失、状态却还在，
+        // 看着像"按一下就坏了"。
         if !self.has_selection() {
             if let Some(h) = self.hover {
                 let r = irect(h);
                 let (x0, y0) = (bounds.x + r.x, bounds.y + r.y);
-                canvas.fill_rect(
-                    x0 as f32,
-                    y0 as f32,
-                    r.w as f32,
-                    r.h as f32,
-                    &WPaint::fill(color(ACCENT, HOVER_FILL_ALPHA)),
-                );
-                // 先填后描：填充是半透明的，若反过来先描边再填充，边上那 2px 会被填充
-                // 再混一层色，边框看着就"糊"了。
                 let border = color(ACCENT, 255);
                 for rr in [
                     Rect {
@@ -550,6 +552,102 @@ impl Widget for SnapRegionCanvas {
                 }
             }
         }
+
+        // ── 屏幕左下角快捷键**清单面板**（用户口径，二修）──
+        //
+        // ★ 口径演变：底部居中提示条曾被整体删除（"其它文字提示都非常多
+        // 余"）；用户改主意要回提示，首版做成一行小字；用户随即拿参考图
+        // 纠偏——要的是**竖排清单面板**（一行一条「按键 + 说明」，深色半透明底 +
+        // 亮字），不是一行小字。本段就是清单版。
+        //
+        // - **只列真实存在的键位**（`on_event` 的 Esc / Enter / 方向键 / 右键、Shift
+        // 正方形、单击选中窗口、snap_flow 的"按住 Ctrl 拖框进编辑"）——参考图里
+        // 别家工具的键位（W/A/S/D、Ctrl+A、N/M…）我们没有，一律不抄。★ 且每条
+        // 必须**无条件为真**（二修教训："有假信息"）：单击只在有推荐框
+        // 时才选中窗口（无则取消）、方向键没有选区时是空操作——条件不写清就是假信息。
+        // - 底色深半透明 `(14,17,21,200)`（与右下角尺寸标签同族），字亮：键列近白、
+        // 说明列稍暗但仍亮——两层对比都压得住暗遮罩。字号 15（首版 12.5 被用户
+        // 判"太小"）。
+        // - **选区或推荐框侵入面板区域 → 该帧不画**（原清单口径："若选区侵入到提示
+        // 区域，则该区域进行隐藏"）：推荐框内部保持原亮度，面板压上去会糊。
+        // - 模式从 `rt.snap.pending_mode()` 现查：画布不持有模式（构造点不用改），
+        // RefCell 不可变借用于绘制期无冲突。
+        let pending = self.rt.borrow().snap.pending_mode();
+        if matches!(
+            pending,
+            Some(crate::runtime::snap::SnapMode::Shot)
+                | Some(crate::runtime::snap::SnapMode::ShotPin)
+        ) {
+            const ROWS: [(&str, &str); 6] = [
+                ("拖拽", "框选 · Shift = 正方形"),
+                ("单击", "选中推荐框（无则取消）"),
+                ("方向键", "微调选区 · Shift = 10px"),
+                ("Ctrl", "按住拖框 = 编辑"),
+                ("Enter", "确认 · 无选区 = 整屏"),
+                ("Esc / 右键", "取消"),
+            ];
+            let ts = TextStyle::new(15.0);
+            let mut key_w = 1;
+            let mut desc_w = 1;
+            let mut row_h = 18;
+            for (k, d) in ROWS {
+                key_w = key_w.max(canvas.measure_text(k, &ts).w);
+                let dm = canvas.measure_text(d, &ts);
+                desc_w = desc_w.max(dm.w);
+                row_h = row_h.max(dm.h.max(16) + 4);
+            }
+            const MARGIN: i32 = 14;
+            const PAD: i32 = 8;
+            const GAP: i32 = 12;
+            let pw = PAD * 2 + key_w + GAP + desc_w;
+            let ph = PAD * 2 + row_h * ROWS.len() as i32;
+            let px0 = bounds.x + MARGIN;
+            let py0 = bounds.y + bounds.h - ph - MARGIN;
+            let panel = LRect {
+                x: px0 as f32,
+                y: py0 as f32,
+                w: pw as f32,
+                h: ph as f32,
+            };
+            // 相交判定按"放宽 2px"算：贴着面板边缘擦过的选区也会让它让位，视觉上
+            // 才有"藏干净了"的效果（贴边只判精确相交会留一像素的重叠，看着脏）。
+            let hits = |r: LRect| {
+                r.intersects(LRect {
+                    x: panel.x - 2.0,
+                    y: panel.y - 2.0,
+                    w: panel.w + 4.0,
+                    h: panel.h + 4.0,
+                })
+            };
+            let occupied = sel.is_some_and(hits) || hover.is_some_and(hits);
+            if !occupied {
+                canvas.fill_rect(
+                    px0 as f32,
+                    py0 as f32,
+                    pw as f32,
+                    ph as f32,
+                    &WPaint::fill(color((14, 17, 21), 200)),
+                );
+                for (i, (k, d)) in ROWS.iter().enumerate() {
+                    let ty = py0 + PAD + i as i32 * row_h;
+                    let th = row_h - 4;
+                    canvas.draw_text(
+                        k,
+                        Rect::new(px0 + PAD, ty, key_w, th),
+                        color((240, 243, 246), 255),
+                        Align::Start,
+                        &ts,
+                    );
+                    canvas.draw_text(
+                        d,
+                        Rect::new(px0 + PAD + key_w + GAP, ty, desc_w, th),
+                        color((188, 195, 204), 255),
+                        Align::Start,
+                        &ts,
+                    );
+                }
+            }
+        }
     }
 
     fn on_event(&mut self, ctx: &mut EventCtx, ev: &Event) -> bool {
@@ -571,16 +669,16 @@ impl Widget for SnapRegionCanvas {
                         // 正在拖：照旧框选。★ 一动手拖就撤掉推荐框 —— 用户已经用拖动
                         // 表达了自己的意图，再叠一个"建议框"只会让人分不清哪个才算数。
                         Some(a) => {
-                            // ★ Shift = 正方形（用户口径 2026-09-23："选区时按住 shift 键，
-                            //   我希望能够创建正方形选区"）。修饰键**每帧从事件里重取**：
-                            //   拖到一半按下或松开都立刻生效，不需要额外消费按键事件。
+                            // ★ Shift = 正方形（用户口径："选区时按住 shift 键，
+                            // 我希望能够创建正方形选区"）。修饰键**每帧从事件里重取**：
+                            // 拖到一半按下或松开都立刻生效，不需要额外消费按键事件。
                             let r = norm_rect(a, pe.pos, win.w as i32, win.h as i32, pe.mods.shift);
                             self.sel = Some(r);
                             // ★ 只有**真拖拽**才撤掉推荐框。按下左键期间那点鼠标抖动
-                            //   （<`CLICK_SLOP` 逻辑像素）仍然是"单击"，不能把推荐框一起
-                            //   带走 —— 否则 `Up` 时 `hover` 已是 `None`，单击会静默退化
-                            //   成「取消」，"单击选中光标下那个窗口"这条几乎不可能成功。
-                            //   真机证据见本文件顶部与 `temp/patch_click_select.py`。
+                            // （<`CLICK_SLOP` 逻辑像素）仍然是"单击"，不能把推荐框一起
+                            // 带走 —— 否则 `Up` 时 `hover` 已是 `None`，单击会静默退化
+                            // 成「取消」，"单击选中光标下那个窗口"这条几乎不可能成功。
+                            // 真机证据见本文件顶部与 `temp/patch_click_select.py`。
                             if is_drag(r) && self.hover.take().is_some() {
                                 log::info!(
                                     "[diag] 真拖拽（{}×{} ≥ {}）撤掉推荐框",
@@ -678,11 +776,11 @@ pub fn open(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>) {
         Err(_) => return,
     };
     // ★ 先把上一轮的放大镜收掉：它是一块独立置顶窗，不随本窗的生死走。上一轮万一漏了
-    //   隐藏（比如进程被强杀之前那次框选），这一次不能继承一块挂在屏上的孤儿面板。
+    // 隐藏（比如进程被强杀之前那次框选），这一次不能继承一块挂在屏上的孤儿面板。
     rt.borrow_mut().region_magnifier.hide();
     let mut widget = SnapRegionCanvas::new(rt.clone(), map, img, frame);
     // ★ 不动鼠标也要立刻看到推荐框与放大镜：拿一次当前光标位置先跑一轮。否则"打开截图
-    //   → 什么都不动"时屏上一片空白，得先晃一下鼠标才知道有这两个东西。
+    // → 什么都不动"时屏上一片空白，得先晃一下鼠标才知道有这两个东西。
     let (cx, cy) = crate::platform::display::cursor_pos();
     let (lx, ly) = map.to_window(cx as f32, cy as f32);
     widget.track(Point::new(lx as i32, ly as i32));
@@ -692,11 +790,11 @@ pub fn open(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>) {
             .single("snap_region")
             .owned(true)
             // ★ 无边框 + 不可缩放：配合 windui 补丁 022-a，外圈 8 逻辑像素不再是缩放热区
-            //   （否则最边上那圈点不出选区起手）。
+            // （否则最边上那圈点不出选区起手）。
             .frameless(true)
             .resizable(false)
             // ★ 位置用**物理像素**（`Window::position` 的坐标系），尺寸用**逻辑 dp**
-            //   （`Window::new` 的坐标系）。旧实现没设位置 → CW_USEDEFAULT，多屏必错位。
+            // （`Window::new` 的坐标系）。旧实现没设位置 → CW_USEDEFAULT，多屏必错位。
             .position(vs.x, vs.y)
             .bg(color((16, 20, 24), 255))
             .on_close_request(move |_ctx| {
@@ -704,7 +802,21 @@ pub fn open(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>) {
                 rt_close.borrow_mut().snap_cancel();
                 true
             })
-            .content(move || Element::leaf().widget(widget).fill()),
+            // ★ `focusable(true)` + `autofocus_take`（用户真机报"方向键、Enter
+            // 根本没用"，第一版只加了 autofocus_take 仍无效——二查 windui 源码才挖到
+            // 全链路）：键盘事件 `dispatch_key` **只投给持有控件焦点的节点**，而焦点
+            // 只会落在**焦点环**（`focusable_order`）里的节点上——普通画布控件默认
+            // `focusable() == false`，不进环，`autofocus_take` 压根不被看见。两行都要：
+            // `focusable(true)` 进环，`autofocus_take` 开窗即夺焦点。这样 `on_event`
+            // 里那一整段键盘处理（Esc / Enter / 方向键微调）才在真机上是活的。
+            // OS 层焦点由下面的 `activate_window_by_title` 负责（ALT 解前台锁 + 前置）。
+            .content(move || {
+                Element::leaf()
+                    .widget(widget)
+                    .fill()
+                    .focusable(true)
+                    .autofocus_take()
+            }),
     );
     let _ = crate::platform::win_util::activate_window_by_title(REGION_TITLE);
 }
@@ -739,13 +851,65 @@ mod tests {
 
     /// 同上，但可以指定"智能窗口检测的推荐框"。
     fn render_with(sel: Option<LRect>, hover: Option<LRect>) -> Vec<u8> {
+        render_in(sel, hover, None)
+    }
+
+    /// 同上，但挂起一个**普通截图**框选会话（`pending_mode = Shot`）——左下角快捷键
+    /// 提示的判据全靠它（paint 从 `rt.snap.pending_mode()` 现查模式）。
+    ///
+    /// ★ 用**中灰**（128）冻结帧而不是纯白：提示隐藏时的判据要看"提示区还在不在亮字"，
+    /// 白底帧的选区内部保持原亮度（=255），与亮字（~243）分不开；灰底帧选区内 128、
+    /// 遮罩后 ~78，亮字一出现就 ≥210，三态（字 / 无字+选区 / 无字+遮罩）都分得清。
+    fn render_shot(sel: Option<LRect>) -> Vec<u8> {
+        render_in_on(sel, None, crate::runtime::snap::SnapMode::Shot, 128)
+    }
+
+    /// `render_shot` 的带推荐框变体。
+    fn render_shot_with(sel: Option<LRect>, hover: Option<LRect>) -> Vec<u8> {
+        render_in_on(sel, hover, crate::runtime::snap::SnapMode::Shot, 128)
+    }
+
+    fn render_in(
+        sel: Option<LRect>,
+        hover: Option<LRect>,
+        mode: Option<crate::runtime::snap::SnapMode>,
+    ) -> Vec<u8> {
+        render_in_on_color(sel, hover, mode, 255)
+    }
+
+    fn render_in_on(
+        sel: Option<LRect>,
+        hover: Option<LRect>,
+        mode: crate::runtime::snap::SnapMode,
+        bg: u8,
+    ) -> Vec<u8> {
+        render_in_on_color(sel, hover, Some(mode), bg)
+    }
+
+    fn render_in_on_color(
+        sel: Option<LRect>,
+        hover: Option<LRect>,
+        mode: Option<crate::runtime::snap::SnapMode>,
+        bg: u8,
+    ) -> Vec<u8> {
         let rt = Rc::new(RefCell::new(Runtime::new(
             crate::core::config::Config::default(),
         )));
-        // 冻结帧：整张纯白（压暗与选区对比一眼可辨）。
-        let white = vec![255_u8; (PW * PH * 4) as usize];
-        let img = WImage::from_rgba(PW, PH, &white).expect("白底冻结帧");
-        let frame = Rc::new(RgbaBitmap::new(PW, PH, white).expect("同一张纯白位图"));
+        // 冻结帧：整张纯色（压暗与选区对比一眼可辨；纯白给老判据，中灰给提示判据）。
+        // ★ alpha 必须是 255：`vec![bg; n*4]` 会把 α 一并填成 bg——半透明冻结帧在
+        // 探针合成时透出白底，"选区内部保持原亮度"的判据全是错的（逮过一次：灰帧
+        // α=128 → 选区内实测 191 而不是 128）。
+        let mut white = vec![bg; (PW * PH * 4) as usize];
+        for px in white.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        let img = WImage::from_rgba(PW, PH, &white).expect("纯色冻结帧");
+        let frame = Rc::new(RgbaBitmap::new(PW, PH, white).expect("同一张纯色位图"));
+        if let Some(mode) = mode {
+            // 挂起框选会话：paint 里 `pending_mode()` 由此非空（begin 的帧就是上面
+            // 这张，内容无所谓——提示不读像素）。
+            rt.borrow_mut().snap.begin(mode, frame.clone());
+        }
         let map = WorldMap::with_dpi(
             ScreenRect {
                 x: 0,
@@ -872,12 +1036,89 @@ mod tests {
         }
     }
 
-    /// ★ 用户口径 5：除选区右下角的尺寸外**没有任何文字提示**。
+    /// ★ 口径二修：左下角快捷键**清单面板**只在普通截图档出现，且"无框选 /
+    /// 选区不侵入 → 面板可见；选区或推荐框侵入面板区 → 该帧不画"。
     ///
-    /// 判据取"选区之外没有任何深色块"——旧那条底部提示条（深色圆角底 + 白字，居中）正是
-    /// 这东西；它一在，这条立刻红。
+    /// 旧判据（"选区之外没有任何深色文字块"）钉的是被砍掉的居中提示条；本测试按新
+    /// 口径钉五态。探针帧是中灰（128），压暗后 ~77：面板深底几乎不抬亮度，亮字
+    /// （键列 ~243）必然拉出高亮度——判据取"面板区最亮像素 ≥ 210（有面板）/
+    /// ≤ 190（无面板，只剩压暗灰底或选区内部原亮度 128）"。
     #[test]
-    fn no_hint_bar_outside_the_selection() {
+    fn shot_hint_shows_only_in_shot_mode_and_hides_on_overlap() {
+        let hint_probe = |f: &Vec<u8>| {
+            // 左下角清单面板区（15px 字号、6 行面板 ≈ 170px 高、宽 ~260px：MARGIN=14 +
+            // PAD=8 + 6×(字高20+4)，宽 = 16+键列+12+说明列）。★ 采样窗要罩住整块面板，
+            // 同时避开"选区右下角尺寸标签"的落点（见 ③ 的选区怎么摆）。
+            let mut max = 0_u32;
+            for y in (PH - 185)..(PH - 4) {
+                for x in 8..300 {
+                    max = max.max(lum(px(f, x, y)));
+                }
+            }
+            max
+        };
+
+        // ① 非 Shot 档（夹具 pending_mode = None，等价 GIF / 长截图的框选）：不画。
+        let f = render(None);
+        assert!(
+            hint_probe(&f) <= 190,
+            "非截图档不该有左下角面板，实测最亮 {}",
+            hint_probe(&f)
+        );
+
+        // ② Shot 档、无选区：面板（亮字）可见。
+        let f = render_shot(None);
+        assert!(
+            hint_probe(&f) >= 210,
+            "截图档左下角应有快捷键清单面板，实测最亮 {}",
+            hint_probe(&f)
+        );
+
+        // ③ Shot 档、选区侵入面板区：整块面板让位（不画）。
+        // ★ 选区罩住整个采样窗（0,PH-200 起 400×200）：内部保持原亮度 128（<190 ✓）；
+        // 它的右下角尺寸标签贴 (400, 300) 落在采样窗 x 范围（≤300）之外——标签也是
+        // 白字，混进采样窗会误报"面板还在"。
+        let overlap = LRect {
+            x: 0.0,
+            y: (PH - 200) as f32,
+            w: 400.0,
+            h: 200.0,
+        };
+        let f = render_shot(Some(overlap));
+        assert!(
+            hint_probe(&f) <= 190,
+            "选区侵入面板区时面板应隐藏，实测最亮 {}",
+            hint_probe(&f)
+        );
+        // ④ Shot 档、推荐框（悬停）侵入面板区：同样让位。
+        let f = render_shot_with(None, Some(overlap));
+        assert!(
+            hint_probe(&f) <= 190,
+            "推荐框侵入面板区时面板应隐藏，实测最亮 {}",
+            hint_probe(&f)
+        );
+
+        // ⑤ Shot 档、选区在别处（右上角）：面板照常可见。
+        // ★ 选区底边要贴面板顶（py0≈126）之上——面板比首版高，h=120 会擦到它触发让位。
+        let away = LRect {
+            x: (PW - 210) as f32,
+            y: 20.0,
+            w: 190.0,
+            h: 80.0,
+        };
+        let f = render_shot(Some(away));
+        assert!(
+            hint_probe(&f) >= 210,
+            "选区不侵入时面板应照常显示，实测最亮 {}",
+            hint_probe(&f)
+        );
+    }
+
+    /// 旧口径的残留钉子：**默认（无挂起模式）**渲染时，选区之外不得有深色文字块——
+    /// GIF / 长截图 / 选区录屏的框选至今仍无任何提示（居中提示条被砍的判据保留在这
+    /// 些档位上）。
+    #[test]
+    fn no_hint_bar_outside_the_selection_without_shot_mode() {
         let f = render(Some(SEL));
         let (x0, y0) = (SEL.x as i32, SEL.y as i32);
         let (x1, y1) = (x0 + SEL.w as i32, y0 + SEL.h as i32);
@@ -896,7 +1137,7 @@ mod tests {
         }
     }
 
-    /// ★ 2026-09-23 修复：按下左键期间的**鼠标抖动**不能被当成拖拽。
+    /// ★ 修复：按下左键期间的**鼠标抖动**不能被当成拖拽。
     ///
     /// 判据是纯数据的（不构造 `EventCtx`）：`up` 分支"这是单击还是拖拽"用的
     /// [`is_drag`]，与拖拽分支"要不要撤推荐框"用的是同一个函数。只要它把
@@ -972,35 +1213,35 @@ mod tests {
         assert!(!mk(None).has_selection(), "没有选区时不算有选区");
     }
 
-    /// ★ 需求 2（2026-09-23）：悬停在某个窗口上时，要在**压暗之上**画一圈"推荐框"。
+    /// ★ 需求 2：悬停在某个窗口上时，要在**压暗之上**画一圈"推荐框"。
     ///
-    /// 判据取**颜色偏向**而不是亮度：推荐框是主色蓝的半透明填充，压在压暗后的白底上必然
-    /// 偏蓝（B 明显大于 R）；而压暗本身是中性的（三通道几乎相等）。用亮度判据的话，"压暗"
-    /// 与"推荐框"根本分不开 —— 两者亮度接近。
+    /// ★ 口径改写：推荐框**只有 2px 蓝边、框内不加任何颜色**。三条判据一起钉：
+    /// ① 框内保持原亮度且**中性**（不偏蓝）——此前那层半透明主色填充已删；
+    /// ② 框外仍是中性压暗；③ 边框那一圈是主色蓝。
+    ///
+    /// 判据取"颜色偏向 + 亮度"两条：蓝色只看 B−R，压暗/原色都是中性的（三通道接近），
+    /// 所以偏蓝只可能来自边框。
     #[test]
-    fn hovering_a_window_paints_a_blue_recommendation_box() {
+    fn hovering_a_window_paints_only_a_blue_border_without_tinting_the_inside() {
         let f = render_with(None, Some(SEL));
         let inside = px(&f, 160, 120); // 推荐框内部（离 2px 边框足够远）
         let outside = px(&f, 20, 20); // 框外（仍是整屏压暗）
+        let on_border = px(&f, 60, 60); // 推荐框左边框（SEL.x=60, y=50，取 x=60 处）
         assert!(
-            inside.2 as i32 - inside.0 as i32 >= 20,
-            "推荐框内应当明显偏蓝（主色蓝半透明填充），实测 {inside:?}"
+            (inside.2 as i32 - inside.0 as i32).abs() <= 6,
+            "推荐框内不该有任何染色（用户口径），实测 {inside:?}"
         );
         assert!(
             (outside.2 as i32 - outside.0 as i32).abs() <= 6,
             "推荐框之外只该是中性的压暗，实测 {outside:?}"
         );
         assert!(
-            inside.2 as i32 - outside.2 as i32 >= 10,
-            "推荐框内的蓝分量要比框外高：内 {inside:?} 外 {outside:?}"
-        );
-        // ★ 框内必须保持**原亮度**（2026-10-08 用户口径："智能选区里要正常，没有被
-        //   我们的选区外颜色遮住"）。白色冻结帧上：新实现框内 = 白 + 淡主色（亮），
-        //   框外 = 白被压暗（暗）。旧实现整屏压暗时两者只差填充那一层淡色（Δ≈6），
-        //   这条必红。
-        assert!(
             lum(inside) > lum(outside) + 40,
             "推荐框内部要保持原亮度，不被压暗遮住：内 {inside:?} 外 {outside:?}"
+        );
+        assert!(
+            on_border.2 as i32 - on_border.0 as i32 >= 40,
+            "推荐框边框仍应是主色蓝，实测 {on_border:?}"
         );
     }
 

@@ -51,7 +51,8 @@ fn node() -> Option<String> {
 fn layouter_html_fixtures_all_pass() {
     let Some(version) = node() else {
         println!(
-            "SKIPPED 3 条：本机没有 node —— 布局器 HTML 的行为判据**没测**，不是通过（装 Node 后重跑）"
+            "SKIPPED {} 条：本机没有 node —— 布局器 HTML 的行为判据**没测**，不是通过（装 Node 后重跑）",
+            FIXTURES.len()
         );
         return;
     };

@@ -50,8 +50,33 @@ pub fn native_window_handle() -> Option<isize> {
 #[cfg(all(windows, feature = "layered"))]
 pub use win32::layered::{
     buffer_generation as overlay_buffer_generation, is_parked as overlay_is_parked,
-    request_partial_present as request_overlay_partial_present, set_parked as set_overlay_parked,
+    overlay_buffer_bytes as overlay_buffer_bytes, request_partial_present as
+        request_overlay_partial_present,
+    set_parked as set_overlay_parked,
 };
+
+/// 覆盖层**内容区域**（**CurSeen 补丁 103**）：屏幕物理像素的矩形。
+///
+/// 声明后，分层覆盖层的后备缓冲按这块尺寸分配、窗口本身也缩到这块（见
+/// `win32::layered` 的「覆盖层按内容区域缩放」一节）。宿主要用于"覆盖层上只有
+/// 桌宠那一小块内容"的场景——整屏 DIB（1080p 8.3 MB / 4K 33 MB）缩成一小块。
+#[cfg(all(windows, feature = "layered"))]
+pub use win32::layered::ContentRegion as OverlayContentRegion;
+
+/// 声明覆盖层窗口应当覆盖的区域（屏幕物理坐标）。**下一帧生效**。
+///
+/// `None` = 不限（保持整窗）。宿主只在"覆盖层上确实只有那一小块内容"时声明小块
+/// 区域；内容变多时声明整屏矩形（或 `None`）即可恢复。
+#[cfg(all(windows, feature = "layered"))]
+pub fn set_overlay_content_region(region: Option<OverlayContentRegion>) {
+    win32::layered::set_content_region(region);
+}
+
+/// 本帧生效的覆盖层内容区域（宿主据此算"世界 → 窗口"的平移量）。
+#[cfg(all(windows, feature = "layered"))]
+pub fn overlay_content_region() -> Option<OverlayContentRegion> {
+    win32::layered::content_region()
+}
 /// 系统的双击时限（毫秒）与漂移阈值（每侧逻辑像素）。
 ///
 /// 平台层折算 `click_count` 用的就是这两个值；控件侧认三击

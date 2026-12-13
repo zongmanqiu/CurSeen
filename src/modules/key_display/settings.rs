@@ -61,7 +61,7 @@ pub struct KeyDisplaySettings {
     pub display_mode: DisplayMode,
     /// 鼠标按键（左键 / 右键 / 中键 / 滚轮 / 侧键）要不要进弹窗。
     ///
-    /// ★ **由 `display_mode` 派生**（2026-09-25）：只有「全部」模式回显鼠标；
+    /// ★ **由 `display_mode` 派生**：只有「全部」模式回显鼠标；
     /// 「排除鼠标」显式关掉，「组合键 / 组合键 + 功能键」本就只显示键盘组合。
     /// 独立配置字段已删（用户口径：与模式下拉重复，不再单独暴露）。
     pub show_mouse: bool,
@@ -72,7 +72,7 @@ impl Default for KeyDisplaySettings {
         Self {
             placement: Placement::BottomRight,
             top_offset: 0,
-            bottom_offset: 5, // 2026-09-25 晚：垂直偏移出厂 5（原 10）
+            bottom_offset: 5, // 垂直偏移出厂 5（原 10）
             left_offset: 0,
             right_offset: 0,
             popup_width: 15,
@@ -82,8 +82,8 @@ impl Default for KeyDisplaySettings {
             font_color: Argb::new(255, 255, 255, 0), // #FFFF00
             fun_color: Argb::new(255, 255, 0, 0),    // #FF0000
             symbol_color: Argb::new(255, 255, 255, 255), // #FFFFFF
-            bg_color: Argb::new(0x40, 0, 0, 0),      // #00000040（2026-09-25 晚）
-            merge_interval: 1.0,                     // 2026-09-25 晚（原 1.5）
+            bg_color: Argb::new(0x40, 0, 0, 0),      // #00000040
+            merge_interval: 1.0,                     // 原 1.5
             display_mode: DisplayMode::All,
             show_mouse: true,
         }
@@ -145,8 +145,8 @@ mod tests {
         assert_eq!(s.opacity, 1.0);
         assert_eq!(s.fade_delay, 10.0);
         assert_eq!(s.font_size, 16.0);
-        assert_eq!(s.merge_interval, 1.0); // 2026-09-25 晚（原 1.5）
-        assert_eq!(s.bottom_offset, 5); // 2026-09-25 晚（原 10）
+        assert_eq!(s.merge_interval, 1.0); // 原 1.5
+        assert_eq!(s.bottom_offset, 5); // 原 10
         assert_eq!(s.display_mode, DisplayMode::All);
     }
 
@@ -184,7 +184,7 @@ mod tests {
         ));
     }
 
-    /// ★ `show_mouse` 由 `display_mode` **派生**（2026-09-25 删独立开关）：
+    /// ★ `show_mouse` 由 `display_mode` **派生**（删独立开关）：
     /// 只有「全部」回显鼠标；「排除鼠标 / 组合键*」都不回显。
     #[test]
     fn show_mouse_is_derived_from_display_mode() {

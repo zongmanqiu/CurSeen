@@ -1,4 +1,4 @@
-//! `virtual_keyboard` 模块的单测（2026-11-26 从 `mod.rs` 拆出）。
+//! `virtual_keyboard` 模块的单测（从 `mod.rs` 拆出）。
 //!
 //! 拆出的原因：门禁限单文件 2500 行（hygiene_scan 第 8 查），而 `mod.rs` 的
 //! 生产代码只到 1200 行、后面全是内联测试。同款做法见 `ui/model`、`runtime/layer/pin`、
@@ -55,7 +55,7 @@ fn backdrop_bounds_and_at_keys_fit_inside() {
 /// 测试用的配置：键盘开着 + **不穿透**。
 ///
 /// ★ 穿透必须显式关掉：出厂默认就是 true（104 键太宽，默认不吃鼠标），
-///   而"命中区"只在**不穿透**时才发布 —— 这两个用例验的正是那条链路。
+/// 而"命中区"只在**不穿透**时才发布 —— 这两个用例验的正是那条链路。
 fn cfg() -> Config {
     let mut c = Config::default();
     c.virtual_keyboard.enabled = true;
@@ -180,7 +180,7 @@ fn shift_switches_legend() {
 }
 
 /// ★ 回归（用户实测"按了立刻松开、按住色还在"）：故意只送按下不送抬起，模拟
-///   keyup 丢失致 `held` 滞留。reconcile 用桩判据清掉已松开的幽灵键、保留真按住的。
+/// keyup 丢失致 `held` 滞留。reconcile 用桩判据清掉已松开的幽灵键、保留真按住的。
 #[test]
 fn reconcile_prunes_stranded_held_from_lost_keyup() {
     let c = cfg();
@@ -265,6 +265,24 @@ fn wheel_pulse_and_regular_keys_use_visible_window() {
 }
 
 #[test]
+fn wheel_pulse_still_schedules_sweep_when_highlight_is_off() {
+    let mut c = cfg();
+    c.virtual_keyboard.highlight = false;
+    let mut m = VirtualKeyboardModule::new(&c);
+    m.on_event(&InputEvent::MouseWheel {
+        delta: 120,
+        horizontal: false,
+        x: 0,
+        y: 0,
+        time_ms: 0,
+    });
+    assert!(
+        m.next_change_ms().is_some(),
+        "关闭高亮后，滚轮几何下沉到期仍必须请求一次 sweep 帧"
+    );
+}
+
+#[test]
 fn disabled_clears_state() {
     let mut c = cfg();
     let mut m = VirtualKeyboardModule::new(&c);
@@ -280,7 +298,7 @@ fn disabled_clears_state() {
     assert!(!m.has_glow(), "关掉后不该还有高亮残留");
 }
 
-/// ★ B6/B7：直播捕获窗的尺寸来自**真实键帽矩形的并集**，因此必须
+/// ★ 直播捕获窗的尺寸来自**真实键帽矩形的并集**，因此必须
 /// **包住每一颗键帽**——窗比画面小就是"直播里键盘缺一条边"，而那种缺陷在
 /// 单测里一行就能断死，不该等到用户在直播画面里看见。
 /// 同时断言它**紧致**：不许退回到"整块虚拟桌面 1:1"（那正是捕获软件认不出它的形态）。
@@ -369,8 +387,8 @@ fn normalize_maps_shifted_chars_back() {
     assert_eq!(normalize(KeyCode::F(5)), KeyCode::F(5));
 }
 
-/// ★ 方向指示器（2026-11-21）：相邻两次 MouseMove 的位移要归一化成单位向量，
-///   微小抖动（<1.5px）不改变方向。静止超时归零在 tick 里单独处理。
+/// ★ 方向指示器：相邻两次 MouseMove 的位移要归一化成单位向量，
+/// 微小抖动（<1.5px）不改变方向。静止超时归零在 tick 里单独处理。
 #[test]
 fn mouse_move_updates_direction_indicator() {
     use crate::core::events::InputEvent;
@@ -405,16 +423,15 @@ fn mouse_move_updates_direction_indicator() {
     assert_eq!(m.move_dir, (dx, dy), "1px 抖动不应改变方向");
 }
 
-/// ★ 2026-11-21：带方向指示器的方案必须点亮 wants_move_indicator，
-///   否则输入桥在穿透态丢弃 MouseMove，圆点永远不动。
+/// ★ 带方向指示器的方案必须点亮 wants_move_indicator，
+/// 否则输入桥在穿透态丢弃 MouseMove，圆点永远不动。
 #[test]
 fn wants_move_indicator_follows_layout() {
     let mut c = cfg();
-    // 三套官方鼠标布局与键鼠混排的内置件（`game`）都带 dot 指示器 —— 要开门；纯键盘不开。
+    // 唯一的官方鼠标夹具 `mouse_1` 与键鼠混排的内置件 `game` 都带 dot 指示器 —— 要开门；
+    // 纯键盘不开。mouse_2/3 已退役：鼠标造型只存布局器零件库，磁盘不再留成品布局。
     for (layout, want) in [
         ("mouse_1", true),
-        ("mouse_2", true),
-        ("mouse_3", true),
         ("game", true),
         ("ansi_104", false),
     ] {
@@ -435,7 +452,7 @@ fn wants_move_indicator_follows_layout() {
     }
 }
 
-/// ★ 2026-11-21：方向指示器回正必须报一帧，否则圆点卡在最后的偏移处。
+/// ★ 方向指示器回正必须报一帧，否则圆点卡在最后的偏移处。
 #[test]
 fn next_change_ms_reports_direction_recenter() {
     let c = cfg();
@@ -447,7 +464,7 @@ fn next_change_ms_reports_direction_recenter() {
     assert!((250..=350).contains(&ms), "应在约 350ms 后回正，实得 {ms}");
 }
 
-/// ★ 鼠标板（2026-09-26）：鼠标左/右键按下要能点亮对应键帽。
+/// ★ 鼠标板：鼠标左/右键按下要能点亮对应键帽。
 ///
 /// 通路是 `InputEvent::MouseDown/MouseUp` → `mouse_code` → `KeyCode::MouseLeft/Right`
 /// —— 键码是新增变体，只作显示用（`to_vk` 不认，快捷键也注册不了）。
@@ -503,7 +520,7 @@ fn mouse_down_lights_the_game_board() {
     assert_eq!(lmb.glow, 0.0, "松开那一帧高亮必须清零，实际 {}", lmb.glow);
 }
 
-/// ★★ 「点键帽」那条路也要点亮（2026-09-26 修）。
+/// ★★ 「点键帽」那条路也要点亮（修）。
 ///
 /// 点在键帽上时 `Runtime::vk_pointer_begin` 会**主动吃掉**这条鼠标事件（不给拖尾
 /// 留一笔），事件因此进不了 `tick`。鼠标键帽更是连注入都做不到（没有可注入的 VK），
@@ -537,7 +554,7 @@ fn note_press_lights_a_keycap_without_an_input_event() {
 }
 
 /// ★ 滚轮是脉冲事件（没有"抬起"）：上/下滚各记一次按下时刻，走最小可见
-///   窗口、由 sweep 收走；横向倾斜不记。中/侧键与普通键同一条按下通路。
+/// 窗口、由 sweep 收走；横向倾斜不记。中/侧键与普通键同一条按下通路。
 ///
 /// 直接断言 `press_at`（键帽级点亮已在 `mouse_down_lights_the_game_board`
 /// 验过同一条通路，这里不重复摆几何）。
@@ -726,7 +743,7 @@ fn draw_emits_commands() {
     assert!(list.cmds().len() > 100, "104 个键帽至少该有上百条指令");
 }
 
-/// ★ 2026-11-28 用户口径：侧键 / 滚轮 / **移动指示器**永远压在左右键与机身上面。
+/// ★ 用户口径：侧键 / 滚轮 / **移动指示器**永远压在左右键与机身上面。
 ///
 /// 运行时此前把指示器画在键帽**之前**（注释写的是"机身之上、键帽之下"），按住左右键
 /// 就把它盖住了；而编辑器里它是数组最后一件（最上层）——两边不一致，用户看编辑器
@@ -791,7 +808,7 @@ fn move_indicator_sits_on_top_of_every_part() {
 }
 
 /// 全局色相必须同时改变矢量图例色与皮肤位图像素——只改前者会让皮肤-ddnet
-/// 这类皮肤"滑条动了、主画面没变"（用户 2026-11-25 明确要求图片也跟着调）。
+/// 这类皮肤"滑条动了、主画面没变"（用户明确要求图片也跟着调）。
 #[test]
 fn global_hue_tints_legend_and_skin_pixels() {
     use crate::core::draw::DrawCmd;
@@ -848,8 +865,8 @@ fn global_hue_tints_legend_and_skin_pixels() {
 fn skin_text_outline_emits_halo_only_with_skin() {
     use crate::core::draw::DrawCmd;
 
-    // ★ 2026-11-26：描边默认黑色（推翻「跟随文字色」）。皮肤-ddnet 文字 #F2F2EC 与
-    //   黑色描边异色，故可按色分离计数。
+    // ★ 描边默认黑色（推翻「跟随文字色」）。皮肤-ddnet 文字 #F2F2EC 与
+    // 黑色描边异色，故可按色分离计数。
     let halo = Argb::BLACK;
     let count_outline = |style: &str| -> usize {
         let mut c = cfg();
@@ -1063,7 +1080,7 @@ fn hit_region_follows_enable_and_click_through() {
     m.publish_hit_region(s);
 }
 
-// ── 描边四边等厚（2026-09-26 用户报告）─────────────────────────────
+// ── 描边四边等厚（用户报告）─────────────────────────────
 
 /// ★ 回归锁：键帽矩形必须落在**整数物理像素**上。
 ///
@@ -1102,7 +1119,7 @@ fn key_rects_snap_to_whole_pixels_with_a_fractional_offset() {
 /// 判据就是那句人话："墨迹左缘 = 键帽左缘，墨迹右缘 = 键帽右缘，厚度 = 笔宽"。
 /// 旧代码笔宽 1.5 时这一圈必然跨到第二行（那半行往哪边摊不等），四边厚度就不一样。
 ///
-/// ★★ 2026-11-27 这条的**几何式子重写过一次**，因为原式子把 windui 的 API 语义记反了：
+/// ★★ 这条的**几何式子重写过一次**，因为原式子把 windui 的 API 语义记反了：
 /// `stroke_round_rect` 传入的矩形是**墨迹外框**（库内部再内缩半个笔宽建中心线），
 /// 不是中心线。旧断言 `stroke.x - hw == r.x` 假定"传入即中心线"，于是 `cap_rects` 预先
 /// 内缩半个笔宽也能满足它——**测试绿着，产品却把左/上两条描边弄丢了**（用户实测截图）。
@@ -1130,9 +1147,9 @@ fn cap_border_is_exactly_one_pixel_ring_on_all_four_sides() {
     assert_eq!(fill.y + fill.h, r.y + r.h - w);
 
     // ★ 圆角 0 是另一条描边分支（墨迹**压在边界上**，经 `.5` 向上吸附后右/下落到框外一列），
-    //   内衬必须跟着改接法：左/上内缩、右/下顶到框边。否则 gap>0 时右/下露出一列背景
-    //   （2026-11-27 用户实测 ansi_104 + 单色-终端绿 radius=0 / gap=9：
-    //   截图横切面 `16=描边 | 17..59=填色 | 60=纯背景 | 61=描边`）。
+    // 内衬必须跟着改接法：左/上内缩、右/下顶到框边。否则 gap>0 时右/下露出一列背景
+    // （用户实测 ansi_104 + 单色-终端绿 radius=0 / gap=9：
+    // 截图横切面 `16=描边 | 17..59=填色 | 60=纯背景 | 61=描边`）。
     let (stroke0, w0, fill0) = cap_rects(r, 0.0);
     assert_eq!(stroke0, r, "圆角 0 的墨迹框也必须是键帽矩形本身");
     assert_eq!(fill0.x, r.x + w0, "左：内衬接在框内那条描边之后");
@@ -1295,10 +1312,10 @@ fn style_gap_does_not_distort_absolute_mouse_shapes() {
     let find = |rs: &Vec<(KeyCode, Rect)>, code| {
         rs.iter().find(|(c, _)| *c == code).expect("键位应存在").1
     };
-    // ★ 2026-11-26 口径修正：鼠标造型件整组**随键盘 gap 平移**（锚点 at*20），
-    //   但尺寸与组内相对缝不变。旧口径「位置逐像素不变」会让 gap>0 时键盘向右
-    //   膨胀、鼠标原地不动 → 鼠标被键盘淹没（用户实测 gap=15 错位约 363px）。
-    //   此布局无机身，锚点取首只鼠标键 at=(1,1)，故整组平移 (1*20dpi, 1*20dpi)。
+    // ★ 口径修正：鼠标造型件整组**随键盘 gap 平移**（锚点 at*20），
+    // 但尺寸与组内相对缝不变。旧口径「位置逐像素不变」会让 gap>0 时键盘向右
+    // 膨胀、鼠标原地不动 → 鼠标被键盘淹没（用户实测 gap=15 错位约 363px）。
+    // 此布局无机身，锚点取首只鼠标键 at=(1,1)，故整组平移 (1*20dpi, 1*20dpi)。
     let dpi = crate::platform::display::dpi_scale();
     let shift = 20.0 * dpi;
     for code in [KeyCode::MouseLeft, KeyCode::WheelUp, KeyCode::WheelDown] {
@@ -1335,7 +1352,7 @@ fn style_gap_does_not_distort_absolute_mouse_shapes() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// ★ 回归（2026-11-26 用户实测）：混合布局（键盘+鼠标机身）改 gap 时，
+/// ★ 回归（用户实测）：混合布局（键盘+鼠标机身）改 gap 时，
 /// 鼠标必须紧跟键盘、不被向右膨胀的键盘键淹没。
 ///
 /// 复刻用户的 ansi_104_custom 几何关系：鼠标机身 backdrop.at=(23.9,3.0)、
@@ -1413,7 +1430,7 @@ fn mixed_layout_mouse_follows_keyboard_gap() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// ★ 回归（2026-11-26 用户实测）：地图贴图必须画在描边内衬矩形里，不能铺满整颗键帽。
+/// ★ 回归（用户实测）：地图贴图必须画在描边内衬矩形里，不能铺满整颗键帽。
 /// 旧实现位图铺 `b.rect`、描边走内缩 0.5px 的 `stroke_rect`，位图比描边外扩 1px →
 /// 红框左/上侧贴图溢出。钉死 `map_image_target_rect == cap_rects().2`：位图与底色同框，
 /// 描边正好压住位图边缘。

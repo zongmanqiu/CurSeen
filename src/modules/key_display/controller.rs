@@ -53,7 +53,7 @@ impl KeyController {
             return;
         }
         // ★ 键名覆盖表（按键频率）：mtime 变了才重读 ini——改文件保存后按一次键即生效，
-        //   不占每帧开销（文件没变时只付一次 metadata 调用）。
+        // 不占每帧开销（文件没变时只付一次 metadata 调用）。
         self.keynames.refresh();
         // ② 清理卡死修饰键
         self.cleanup_stuck_mods(now);
@@ -105,7 +105,7 @@ impl KeyController {
         let is_char = !has_mod && display.chars().count() == 1 && display.is_ascii();
 
         // ⑨ 弹窗逻辑（A-E 五条分支，顺序不可换）：按键与鼠标按键**合流**到
-        //   [`Self::push_display`] 这一个出口——两条输入源的弹窗行为因此逐字一致。
+        // [`Self::push_display`] 这一个出口——两条输入源的弹窗行为因此逐字一致。
         self.push_display(
             display,
             is_char,
@@ -121,8 +121,8 @@ impl KeyController {
     /// 与按键完全一致，不另写一套。
     ///
     /// ★ 「显示哪些键」的模式过滤对鼠标**同规则适用**：普通点击不是快捷键，
-    ///   「仅快捷键 / 快捷键+功能键」模式下只有带修饰键的鼠标组合（Ctrl + 左键）
-    ///   才进弹窗——否则受限模式会被普通左键刷屏，模式名存实亡。
+    /// 「仅快捷键 / 快捷键+功能键」模式下只有带修饰键的鼠标组合（Ctrl + 左键）
+    /// 才进弹窗——否则受限模式会被普通左键刷屏，模式名存实亡。
     pub fn on_mouse_pressed(
         &mut self,
         id: &str,
@@ -136,7 +136,7 @@ impl KeyController {
         // 键名覆盖表与键盘同频检查：纯鼠标用户改 ini 也能按一次即生效。
         self.keynames.refresh();
         // ★ ini 覆盖优先：`assets/KeyDisplay/keynames.ini` 鼠标节（MouseLeft 等 9 条）
-        //   改文本即生效；没写的键用内置名。
+        // 改文本即生效；没写的键用内置名。
         // 先落成 String：text_for_id 借用 self.keynames，不能跨过下面的
         // cleanup_stuck_mods（可变借用）存活。
         let name: String = self.keynames.text_for_id(id).unwrap_or(builtin).to_string();
@@ -196,9 +196,14 @@ impl KeyController {
             Some(a) if has_mod => {
                 let last_raw = &a.groups[0].text;
                 let dt = now - a.timestamp;
+                // ★ 第三条原来写 `*last_raw == format!(" {}", display)`：每次带修饰键的
+                // 按键都在这里造一个 String 只为比较一次。`strip_prefix` 是**逐字等价**
+                // 的零分配写法（`last_raw == " " + display` ⇔ 去掉一个前导空格后相等），
+                // 且不能简化成 `trim_start()`——那会吃掉多个空格，display 自身以空格
+                // 开头时语义就变了。
                 let matches = last_raw == &display
                     || last_raw.trim_start() == display.as_str()
-                    || *last_raw == format!(" {}", display);
+                    || last_raw.strip_prefix(' ') == Some(display.as_str());
                 if matches && dt < merge_interval && !a.is_fading {
                     if let Some(ref mut active) = self.active {
                         active.merge(&KeyItem::new(&display, now, false));
@@ -271,7 +276,7 @@ impl KeyController {
     ///
     /// 1. 单个字母被显示成「Shift + 字母」；
     /// 2. 因为 `has_mod` 走的是分支 B（每次不匹配就另起条目，而不是在同一个弹窗里累加），
-    ///    **每个字母都单独一个小窗**。
+    /// **每个字母都单独一个小窗**。
     ///
     /// 钩子侧的 `Modifiers` 是从它自己的原子缓存算的，**每条事件都携带**，因此自校正：
     /// 下一个不带 Shift 的按键到来时 `shift == false`，幽灵当场被清掉 —— 不必等
@@ -383,13 +388,23 @@ impl KeyController {
             return None;
         }
         let delay = self.fade_delay as f64;
+        let fade_duration = self.fade_duration as f64;
+        let remove_delay = self.remove_delay as f64;
         let mut best = f64::INFINITY;
         let mut consider = |timestamp: f64, fading: bool| {
-            if fading {
-                best = 0.0;
-                return;
+            let age = now - timestamp;
+            if !fading {
+                best = best.min((delay - age).max(0.0));
+            } else {
+                let fade_end = delay + fade_duration;
+                if age < fade_end {
+                    // 透明度仍在变化：下一帧就要画。
+                    best = 0.0;
+                } else {
+                    // 已完全透明，只等移除：到点唤醒一次即可，不能持续 0ms 空转。
+                    best = best.min((fade_end + remove_delay - age).max(0.0));
+                }
             }
-            best = best.min((delay - (now - timestamp)).max(0.0));
         };
         for item in self.items.items() {
             consider(item.timestamp, item.is_fading);
@@ -434,8 +449,8 @@ impl KeyController {
             None => return Vec::new(),
         };
         // ★ ini 覆盖优先：`assets/KeyDisplay/keynames.ini` 里写 `Space = 空格`
-        //   就显示"空格"。改过名的键若不再是内置功能键名，绘制色回退普通键色
-        //   （render 的 display_info 查不到 → font_color），ini 头注释写明了。
+        // 就显示"空格"。改过名的键若不再是内置功能键名，绘制色回退普通键色
+        // （render 的 display_info 查不到 → font_color），ini 头注释写明了。
         let mut display = match self.keynames.text_for(vk) {
             Some(text) => text.to_string(),
             None => info.display.to_string(),
@@ -476,8 +491,8 @@ mod tests {
         assert!(c.active.is_none());
     }
 
-    /// ★ 「排除鼠标」模式（2026-09-22 新增分类）：鼠标条目一票否决——带修饰键的
-    ///   鼠标组合也不显示；键盘不受牵连（语义同「全部」）。
+    /// ★ 「排除鼠标」模式（新增分类）：鼠标条目一票否决——带修饰键的
+    /// 鼠标组合也不显示；键盘不受牵连（语义同「全部」）。
     #[test]
     fn no_mouse_mode_suppresses_mouse_but_not_keyboard() {
         let mut c = KeyController::new(&make_settings());
@@ -538,6 +553,22 @@ mod tests {
         c.tick(0.016, 10.0 + 0.5 + 1.0 + 0.1);
         assert!(c.active.is_none(), "过了移除延迟应当清掉");
         assert_eq!(c.next_change_ms(11.6), None, "没有弹窗就不该再排程");
+    }
+
+    #[test]
+    fn faded_popup_schedules_removal_without_continuous_frames() {
+        let mut c = KeyController::new(&make_settings());
+        c.on_key_pressed(0x41, 0.0, &make_settings());
+        c.tick(0.016, 10.2);
+        assert_eq!(c.next_change_ms(10.2), Some(0), "淡出中需要连续帧");
+        // fade_delay=10s, fade_duration=0.5s；10.6s 时已经全透明，
+        // remove_delay=1s，应约 0.9s 后移除，而不是继续请求 0ms。
+        c.tick(0.016, 10.6);
+        let ms = c.next_change_ms(10.6).expect("仍在等待移除");
+        assert!(
+            (850..=950).contains(&ms),
+            "应只在移除时刻前唤醒，实际 {ms}ms"
+        );
     }
 
     #[test]
@@ -611,7 +642,7 @@ mod tests {
         assert!(!c.has_any_mod());
     }
 
-    /// ★ 修饰键单独按下**不生成条目**（2026-10-24 定案）。
+    /// ★ 修饰键单独按下**不生成条目**（定案）。
     ///
     /// 用户问过"Shift/Alt 要不要像普通键那样单键显示"。决定：不显示。单独按修饰键
     /// 不构成操作，回显要看的是快捷键结果；按住态另有虚拟键盘可视化。这里有两条断言：
@@ -625,7 +656,7 @@ mod tests {
             c.on_key_pressed(vk, 1.0, &s);
             assert!(
                 c.active.is_none(),
-                "修饰键 {vk:#x} 单独按下不该生成条目（用户 2026-10-24 定案）"
+                "修饰键 {vk:#x} 单独按下不该生成条目（用户定案）"
             );
             c.on_key_released(vk);
         }

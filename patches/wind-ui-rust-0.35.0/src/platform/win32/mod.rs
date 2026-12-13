@@ -1,8 +1,10 @@
 //! Win32 窗口、消息循环与 GDI 呈现。
 //!
 //! 渲染全在 CPU：单份 tiny-skia `Pixmap`（RGBA 预乘、跨帧持久）作绘制目标；呈现时
-//! 「拷贝 + R/B 交换」进一块 BGRA 上传缓冲，再 `SetDIBitsToDevice` 拷屏。不在 pixmap 上
-//! 原地交换，是因为宿主的局部重绘要靠它保存上一帧画面。空闲时阻塞在 `GetMessageW`，零 CPU。
+//! **就地**交换 R/B 成 BGRA 交给 `SetDIBitsToDevice`，传完换回 RGBA。
+//! ★ CurSeen 补丁 104：原先还要拷进第二块 BGRA 上传缓冲再传（每窗口白占一块整窗
+//! 内存），现已去掉——见 `SkiaBackend` 的字段注释与 `swap_rb_rows`。
+//! 空闲时阻塞在 `GetMessageW`，零 CPU。
 
 pub mod clipboard;
 #[cfg(feature = "d2d")]
@@ -76,30 +78,37 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
     CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT,
     HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-    HTTRANSPARENT,
-    HWND_MESSAGE, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENWSE,
-    IDC_SIZENS, IDC_SIZEWE, MINMAXINFO,
-    MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT,
-    SIZE_MINIMIZED, SM_CXDOUBLECLK, SM_CXFRAME, SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CYDOUBLECLK,
-    SM_CYFRAME, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
-    WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_DWMCOLORIZATIONCOLORCHANGED,
-    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_IME_COMPOSITION,
-    WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCMBUTTONDOWN,
-    WM_NCMOUSEMOVE, WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_TOUCH, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_THICKFRAME,
+    HTTRANSPARENT, HWND_MESSAGE, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW,
+    IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MINMAXINFO, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE,
+    NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT, SIZE_MINIMIZED, SM_CXDOUBLECLK, SM_CXFRAME,
+    SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CYDOUBLECLK, SM_CYFRAME, SM_CYSCREEN,
+    SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
+    SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
+    WM_DPICHANGED, WM_DROPFILES, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
+    WM_GETMINMAXINFO, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCCREATE,
+    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCMBUTTONDOWN, WM_NCMOUSEMOVE, WM_NCRBUTTONDOWN,
+    WM_NCRBUTTONUP, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON,
+    WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+    WM_TOUCH, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW,
+    WS_POPUP, WS_THICKFRAME,
 };
 // 窗口图标（`App::icon`）：HICON 由 tray 那份 RGBA 转换复用，销毁归 WindowState::drop。
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, SendMessageW, WindowFromPoint, HICON, ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON,
+    DestroyIcon,
+    SendMessageW,
+    WindowFromPoint,
+    HICON,
+    ICON_BIG,
+    ICON_SMALL,
+    SM_CXICON,
+    SM_CXSMICON,
     // ★ CurSeen 补丁 093/001 系：不激活显示 + 首建可见位。
-    WS_EX_NOACTIVATE, WS_VISIBLE,
+    WS_EX_NOACTIVATE,
+    WS_VISIBLE,
 };
 #[cfg(feature = "layered")]
 use windows::Win32::UI::WindowsAndMessaging::{WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT};
@@ -1050,16 +1059,20 @@ struct SkiaBackend {
     /// 宿主的绘制目标：**RGBA、跨帧持久**。局部帧只更新脏区，其余行保留上一帧内容
     /// ——宿主正是据此做局部重绘，无需自己再存一份后备缓冲。
     pixmap: Option<Pixmap>,
-    /// 上传缓冲：**BGRA**（GDI 32bpp 字节序），呈现时从 `pixmap`「拷贝 + 交换 R/B」得到。
+    /// ★ CurSeen 补丁 104：**只有这一块整窗缓冲**。
     ///
-    /// 不在 `pixmap` 上原地交换，是因为那会把它毁成 BGRA，宿主就拿不到「上一帧的 RGBA
-    /// 画面」来重建局部帧未变的区域，只能自己再整窗拷一份（旧实现的 `DamageState::back`）。
+    /// 原先还有第二块同尺寸的 BGRA「上传缓冲」：呈现时把 pixmap 拷进去、交换 R/B，
+    /// 再从它上传。代价是**每窗口白占一块整窗内存**（面板 616×450 = 1.06MB；
+    /// 150% 缩放 2.49MB；200% 缩放 4.43MB），而这块缓冲的内容**只是 pixmap 的
+    /// R/B 交换版**——本来就是同一份数据。
     ///
-    /// **这么改不是为了快**：1920×1080（物理 2880×1676）实测，删掉的 seed_back（稳态
-    /// 1.2ms）恰好被这里新增的拷贝开销抵消（原地交换 2.7ms → 拷贝+交换 3.9ms，差值来自
-    /// write-allocate 的额外写流量）。Windows 上持平，macOS 因为本就不交换只有「删掉」
-    /// 没有「新增」，净省约 0.5ms。保留的理由是少一层中转，不是速度。
-    upload: Vec<u8>,
+    /// 现在改成**就地交换**：上传前把 pixmap 那一段行就地翻成 BGRA，上传完再就地翻回
+    /// RGBA。少一块整窗缓冲，且少一次跨缓冲拷贝（原来「拷贝 + 交换」是拷到另一块缓存、
+    /// 现在两趟都在同一块缓存里）。
+    ///
+    /// ★ 不变量：**paint 之外 pixmap 恒为 RGBA**（宿主的局部重绘、D2D/离屏路径都按
+    /// RGBA 读它）。因此「翻回」必须与「翻出去」的范围**逐字节一致**，否则残留的 BGRA
+    /// 会在下一帧被当成 RGBA 画上去——表现是红蓝颠倒，且只在饱和色上显形。
     buf_w: i32,
     buf_h: i32,
     /// 缓冲刚（重）建，内容尚未画满：这一帧必须整窗上传，不能只送脏区。
@@ -1070,7 +1083,6 @@ impl SkiaBackend {
     fn new() -> Self {
         Self {
             pixmap: None,
-            upload: Vec::new(),
             fresh: true,
             buf_w: 0,
             buf_h: 0,
@@ -1085,7 +1097,6 @@ impl SkiaBackend {
             return;
         }
         self.pixmap = Some(Pixmap::new(w as u32, h as u32).expect("分配 pixmap 失败"));
-        self.upload = vec![0u8; (w as usize) * (h as usize) * 4];
         self.buf_w = w;
         self.buf_h = h;
         // 新缓冲全 0：在宿主重新画满之前，任何"只上传脏区"都会把没画过的黑底送上屏。
@@ -1178,21 +1189,27 @@ impl WinRenderBackend for SkiaBackend {
             let _ = EndPaint(hwnd, &ps);
             return false;
         }
-        // RGBA 预乘 → BGRA（GDI 32bpp 字节序）：从 pixmap **拷贝**进上传缓冲并交换 R/B。
-        // pixmap 本身不动，它保持 RGBA 供宿主下一帧做局部重绘（见 `SkiaBackend::upload`）。
+        // RGBA 预乘 → BGRA（GDI 32bpp 字节序）：**就地**交换 R/B，上传完再换回。
         //
-        // **只处理本帧重画过的那块**：upload 其余部分留着上一帧交换好的 BGRA，而下面
-        // 按行上传的 union 范围（并进了系统失效区）正靠它们才是对的。按整行拷也不行
-        // ——脏区左右两侧本帧并没有重画，拷过去的会是 pixmap 里同样没变的旧像素，
-        // 结果虽然正确却白搬一遍，脏区越小浪费越大。
+        // ★ CurSeen 补丁 104：原先是「拷贝进第二块 BGRA 上传缓冲 → 交换 → 从它上传」，
+        // 每窗口因此白占一块整窗内存。现在只留 pixmap 一块：把**要上传的那几行**就地
+        // 翻成 BGRA，上传后原地翻回，pixmap 在 paint 之外恒为 RGBA。
+        //
+        // 交换范围 = 上传范围（行 `[y0, y1)`，整宽）：上传给 GDI 的就是这些行的连续
+        // 字节。范围之外本帧没重画，pixmap 里那些像素保持 RGBA 不动——这也是为什么
+        // 「翻回」必须用**同一个** `[y0, y1)`：范围一旦不一致，残留的 BGRA 会在下一帧
+        // 被当成 RGBA 画上去（红蓝颠倒，只在饱和色上显形）。
         let stride = (self.buf_w * 4) as usize;
         {
-            let buf_w = self.buf_w;
-            let r = drawn.unwrap_or_else(|| Rect::new(0, dy0, buf_w, dy1 - dy0));
-            let pixmap = self.pixmap.as_ref().unwrap();
-            copy_swap_rect(pixmap.data(), &mut self.upload, buf_w, r);
+            let pixmap = self.pixmap.as_mut().unwrap();
+            swap_rb_rows(pixmap.data_mut(), self.buf_w, y0, y1);
         }
-        let bits = self.upload[y0 as usize * stride..].as_ptr() as *const c_void;
+        // `bits` 指向 pixmap 第 y0 行：借用在块内结束，之后只剩裸指针（换回时不会
+        // 触发重分配，缓冲只在 `ensure` 里换）。
+        let bits = {
+            let pixmap = self.pixmap.as_ref().unwrap();
+            pixmap.data()[y0 as usize * stride..].as_ptr() as *const c_void
+        };
 
         // top-down DIB 描述：直接从缓冲拷到设备，无需独立 DIB section。
         let bmi = BITMAPINFO {
@@ -1225,6 +1242,14 @@ impl WinRenderBackend for SkiaBackend {
             DIB_RGB_COLORS,
         );
         debug_assert!(scanlines != 0, "SetDIBitsToDevice 呈现失败");
+        // ★ CurSeen 补丁 104：把刚翻成 BGRA 的那几行**就地翻回 RGBA**。
+        // 必须在上传之后（`bits` 还指着这块内存），且范围与翻出去时**完全一致**。
+        // 翻不回去的后果不是"颜色难看"，而是宿主的局部重绘会把 BGRA 当 RGBA 读，
+        // 下一帧整片区域红蓝颠倒。
+        {
+            let pixmap = self.pixmap.as_mut().unwrap();
+            swap_rb_rows(pixmap.data_mut(), self.buf_w, y0, y1);
+        }
         let _ = EndPaint(hwnd, &ps);
         false // 软后端永不失效
     }
@@ -1434,51 +1459,42 @@ impl WindowState {
     }
 }
 
-/// 把 `src`（RGBA）的矩形 `r` 拷进 `dst`（BGRA）的同一位置，逐行只搬 `[x, x+w)` 那一段。
+/// ★ CurSeen 补丁 104：把 `data` 的第 `[y0, y1)` 行**就地**交换 R/B（RGBA ↔ BGRA）。
 ///
-/// 两片缓冲同尺寸同 stride。**按矩形而非整行**搬：矩形之外本帧并没有重画，`dst` 那些
-/// 位置留着上一帧交换好的 BGRA，正是"上传范围并进了系统失效区"时要用的内容。按整行
-/// 搬虽然结果也对（拷过去的是 `src` 里同样没变的旧像素），却白搬一遍，脏区越小越亏。
+/// 范围外一个字节都不碰：那些行本帧没重画，pixmap 里仍是上一帧的 RGBA，翻了它们
+/// 就等于把没上屏的像素也搅乱（翻回去还得再搅一次，纯浪费）。
 ///
-/// `r` 由调用方钳进缓冲边界；这里再取一次交集兜底，避免越界 panic。
-fn copy_swap_rect(src: &[u8], dst: &mut [u8], buf_w: i32, r: Rect) {
-    // 行数只由 `src` 推算，`dst` 更短的话下面会越界 panic。当前由 `ensure` 两块一起
-    // 重建保证同长——这是不变量，不是兜底，所以在这里钉住。
-    debug_assert_eq!(
-        src.len(),
-        dst.len(),
-        "上传缓冲与 pixmap 必须同尺寸同 stride"
-    );
+/// `y0`/`y1` 由调用方给出（上传范围），这里再钳一次边界：钳漏一次就是越界 panic
+/// （真窗口上表现为缩放窗口时偶发崩溃）。
+fn swap_rb_rows(data: &mut [u8], buf_w: i32, y0: i32, y1: i32) {
     let stride = buf_w as usize * 4;
-    let rows = (src.len() / stride.max(1)) as i32;
-    let r = r.intersect(&Rect::new(0, 0, buf_w, rows));
-    if r.is_empty() {
+    if stride == 0 {
         return;
     }
-    for y in r.y..r.bottom() {
+    let rows = (data.len() / stride) as i32;
+    let y0 = y0.clamp(0, rows);
+    let y1 = y1.clamp(y0, rows);
+    for y in y0..y1 {
         let row = y as usize * stride;
-        let (a, b) = (row + r.x as usize * 4, row + r.right() as usize * 4);
-        copy_swap_range(&src[a..b], &mut dst[a..b]);
+        swap_rb_in_place(&mut data[row..row + stride]);
     }
 }
 
-/// 把一段 RGBA 拷进 BGRA（交换 R/B），供 GDI 直接呈现。两片长度须相等。
+/// 就地交换一段 RGBA 的 R/B（字节 `[R,G,B,A]` → `[B,G,R,A]`）。
 ///
 /// **按 u32 整字做位运算，不要逐字节 shuffle**：`d[0]=s[2]; d[1]=s[1]; …` 那种写法
 /// LLVM 向量化不了。1920×1080（物理 2880×1676）实测三种写法：逐字节 shuffle 7.0ms、
 /// `u32::from_ne_bytes` 从 slice 逐字节组装 12.0ms（最差）、裸指针 u32 读写 3.9ms——
 /// 同一件事差了三倍，而这条是每帧必经的路径，写法不能随手挑。
-fn copy_swap_range(src: &[u8], dst: &mut [u8]) {
-    debug_assert_eq!(src.len(), dst.len());
-    let n = src.len() / 4;
-    let sp = src.as_ptr() as *const u32;
-    let dp = dst.as_mut_ptr() as *mut u32;
+fn swap_rb_in_place(buf: &mut [u8]) {
+    let n = buf.len() / 4;
+    let p = buf.as_mut_ptr() as *mut u32;
     for i in 0..n {
         unsafe {
             // 字节 [R,G,B,A] → [B,G,R,A]。alpha 原样带着：GDI 的 BI_RGB 32bpp 忽略它。
-            let v = sp.add(i).read_unaligned();
+            let v = p.add(i).read_unaligned();
             let s = (v & 0xFF00_FF00) | ((v & 0x0000_00FF) << 16) | ((v & 0x00FF_0000) >> 16);
-            dp.add(i).write_unaligned(s);
+            p.add(i).write_unaligned(s);
         }
     }
 }
@@ -1635,7 +1651,8 @@ unsafe fn create_window(
     // 等于白占一份整屏缓冲。分层窗永远用不到 SkiaBackend，提前换掉即可。
     #[cfg(feature = "layered")]
     if cfg.layered {
-        state.backend = Box::new(layered::LayeredBackend::new());    }
+        state.backend = Box::new(layered::LayeredBackend::new());
+    }
     let state_ptr = Box::into_raw(state);
 
     let title: Vec<u16> = cfg.title.encode_utf16().chain(std::iter::once(0)).collect();
@@ -1651,7 +1668,6 @@ unsafe fn create_window(
         }
     };
     let init_scale = sys_dpi as f32 / 96.0;
-
 
     let mut win_style = if cfg.resizable {
         WS_OVERLAPPEDWINDOW
@@ -2509,15 +2525,28 @@ unsafe extern "system" fn wnd_proc(
             let w = (lparam.0 & 0xffff) as i32;
             let h = ((lparam.0 >> 16) & 0xffff) as i32;
             if let Some(state) = state_from(hwnd) {
-                state.backend.resize(w, h);
-                if state.in_size_move {
-                    // 拖拽缩放中：异步重绘，避免每次 WM_SIZE 都同步等 vsync 拖累拖拽手感。
+                // ★ CurSeen 补丁 103：这次尺寸变化是"覆盖层按内容区域缩放"带来的——
+                // 后备缓冲**已经**按新尺寸重建、这一帧也由那次 `UpdateLayeredWindow`
+                // 呈现了（尺寸就是它改的）。此处若再同步补一帧，会**重入正在进行的
+                // 那次呈现** → 分层窗状态被破坏。故只重画（WM_PAINT），不补画。
+                #[cfg(feature = "layered")]
+                let suppressed = layered::take_resize_paint_suppressed();
+                #[cfg(not(feature = "layered"))]
+                let suppressed = false;
+
+                if suppressed {
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 } else {
-                    // 最大化/还原等一次性尺寸变化：ResizeBuffers 后同步出一帧，保证 DWM 动画
-                    // 无论何时采样后备缓冲都是新尺寸的正确内容，不会拉伸旧内容成变形左上角。
-                    // paint 内部会 ValidateRect 整个客户区，不会再触发多余 WM_PAINT。
-                    state.paint(hwnd);
+                    state.backend.resize(w, h);
+                    if state.in_size_move {
+                        // 拖拽缩放中：异步重绘，避免每次 WM_SIZE 都同步等 vsync 拖累拖拽手感。
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    } else {
+                        // 最大化/还原等一次性尺寸变化：ResizeBuffers 后同步出一帧，保证 DWM 动画
+                        // 无论何时采样后备缓冲都是新尺寸的正确内容，不会拉伸旧内容成变形左上角。
+                        // paint 内部会 ValidateRect 整个客户区，不会再触发多余 WM_PAINT。
+                        state.paint(hwnd);
+                    }
                 }
             }
             // 同步出的这一帧同样要跟上输入法（光标随最大化 / 还原换了位置）。借用已释放。
@@ -2568,7 +2597,9 @@ unsafe extern "system" fn wnd_proc(
         //    全局关停换来数位板用户"笔尖一碰就出墨"。掩码见上面的常量注释。
         WM_TABLET_QUERYSYSTEMGESTURESTATUS => LRESULT(TABLET_GESTURE_DISABLE_MASK as isize),
         // ★ CurSeen 补丁 093：笔的 pointer 消息直通，绕过"指针→鼠标"翻译层的消歧延迟。
-        WM_POINTER_DOWN | WM_POINTER_UPDATE | WM_POINTER_UP => handle_pen_pointer(hwnd, msg, wparam),
+        WM_POINTER_DOWN | WM_POINTER_UPDATE | WM_POINTER_UP => {
+            handle_pen_pointer(hwnd, msg, wparam)
+        }
         WM_MOUSEMOVE => {
             // 补丁 093：笔接触期间，系统补发的翻译鼠标消息全部吞掉（笔的输入已由
             // WM_POINTER 管线自己喂，两路都走就是一笔画两遍/位置抖动）。
@@ -3352,8 +3383,8 @@ unsafe fn handle_nchittest(hwnd: HWND, lparam: LPARAM) -> LRESULT {
     }
     // 非无边框普通窗：不参与下面的 frameless 缩放/拖动逻辑，整窗客户区（与系统默认等价，
     // 但必须在这里显式返回，否则会掉进 `is_frameless` 对应那套边缘热区判定）。
-        // ★ CurSeen 补丁 096：带边框窗把 WM_NCHITTEST 交回系统（DefWindowProcW）——
-        //   边框热区/标题栏拖动回归；无边框分支原样未动（见 PATCHES.md §补丁 096）。
+    // ★ CurSeen 补丁 096：带边框窗把 WM_NCHITTEST 交回系统（DefWindowProcW）——
+    //   边框热区/标题栏拖动回归；无边框分支原样未动（见 PATCHES.md §补丁 096）。
     if !is_frameless(hwnd) {
         return LRESULT(HTCLIENT as isize);
     }
@@ -3679,7 +3710,7 @@ unsafe fn apply_tray_ops_to(h: HWND, uid: u32, ops: Vec<crate::platform::tray::T
                     ts.remember_notify_tag(tag);
                 }
             }
-                        // ★ CurSeen 补丁 088：应用运行期换图标（见 PATCHES.md §补丁 088）。
+            // ★ CurSeen 补丁 088：应用运行期换图标（见 PATCHES.md §补丁 088）。
             crate::platform::tray::TrayOp::SetIcon { w, h: ih, rgba } => {
                 // 像素长度已在 `TrayHandle::set_icon_rgba` 校验过，走到这里失败是 GDI 的事。
                 let Some(hicon) = tray::hicon_from_rgba(w as i32, ih as i32, &rgba) else {
@@ -4076,7 +4107,14 @@ fn outer_size_for_client(
         );
     }
     unsafe {
-        frame_size_for_client(logical_w, logical_h, scale, dpi, style, WINDOW_EX_STYLE::default())
+        frame_size_for_client(
+            logical_w,
+            logical_h,
+            scale,
+            dpi,
+            style,
+            WINDOW_EX_STYLE::default(),
+        )
     }
 }
 
@@ -4144,7 +4182,11 @@ unsafe fn handle_pen_pointer(hwnd: HWND, msg: u32, wparam: WPARAM) -> LRESULT {
         WM_POINTER_DOWN => {
             PEN_CONTACT.store(true, std::sync::atomic::Ordering::Relaxed);
             PEN_LAST_FLAGS.store(flags, std::sync::atomic::Ordering::Relaxed);
-            let btn = if barrel { MouseButton::Right } else { MouseButton::Left };
+            let btn = if barrel {
+                MouseButton::Right
+            } else {
+                MouseButton::Left
+            };
             handle_pointer_at(hwnd, PointerKind::Down, btn, x, y);
         }
         WM_POINTER_UPDATE => {
@@ -4164,7 +4206,11 @@ unsafe fn handle_pen_pointer(hwnd: HWND, msg: u32, wparam: WPARAM) -> LRESULT {
             }
         }
         WM_POINTER_UP => {
-            let btn = if barrel { MouseButton::Right } else { MouseButton::Left };
+            let btn = if barrel {
+                MouseButton::Right
+            } else {
+                MouseButton::Left
+            };
             handle_pointer_at(hwnd, PointerKind::Up, btn, x, y);
             PEN_CONTACT.store(false, std::sync::atomic::Ordering::Relaxed);
             PEN_LAST_FLAGS.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -5215,7 +5261,7 @@ unsafe fn state_from<'a>(hwnd: HWND) -> Option<&'a mut WindowState> {
 
 #[cfg(test)]
 mod live_windows_tests {
-    use super::{can_present, copy_swap_rect, should_quit_on_last_window, LiveWindows, Rect};
+    use super::{can_present, should_quit_on_last_window, swap_rb_rows, LiveWindows};
 
     /// 只有可见且未最小化的窗口能出帧。判反的后果是：托盘常驻应用收进托盘后，
     /// `on_interval` 回调里改托盘提示、`ctx.show_window()` 这类意图全部搁置到窗口露面。
@@ -5283,22 +5329,16 @@ mod live_windows_tests {
         assert!(w.remove(20));
     }
 
-    /// 回归：局部帧只把脏**矩形**搬进上传缓冲，且搬完整张缓冲仍等于 pixmap 的 R/B 交换。
+    /// ★ CurSeen 补丁 104：就地交换的两条铁律——**翻出去的是 BGRA**、**翻回来的是原样**。
     ///
-    /// 这条守两件事。**正确性**：pixmap 恒为 RGBA 且跨帧持久，upload 恒为 BGRA，两者
-    /// 必须逐像素对应——局部帧只搬脏区，脏区之外靠的是上一帧搬过去的内容，一旦那部分
-    /// 与 pixmap 失配，窗口被遮挡后重新暴露（系统失效区大于本帧脏区）就会送上错像素。
-    /// **不多搬**：矩形之外 pixmap 本帧根本没变，搬过去纯属白费带宽，脏区越小越亏。
+    /// 这条守的是整条呈现链的正确性：上传给 GDI 的字节必须是 BGRA 序（否则红蓝颠倒），
+    /// 而 pixmap 在 paint 之外必须恒为 RGBA（宿主的局部重绘、D2D/离屏路径都按 RGBA
+    /// 读它）。「翻回来」若与「翻出去」范围不一致，残留的 BGRA 会在下一帧被当成 RGBA
+    /// 画上去——表现是**局部**红蓝颠倒，且只在饱和色上显形，灰/白/黑看不出来。
     ///
-    /// 旧实现是在 pixmap 上原地交换，那时还有第三件事要守：按整行翻会把脏区左右两侧
-    /// 「已是 BGRA」的像素翻第二次 → 红蓝颠倒，且灰/白/黑处 R≈G≈B 看不出来、只有饱和色
-    /// 显形。改成拷进独立缓冲后这个错误不复存在（拷贝幂等），故这里用红/蓝两色建模的
-    /// 重点从"翻了几次"转成了"搬没搬对、搬没搬多"。
-    // 用 chunks_exact 而非 as_chunks：后者要 Rust 1.88，而本 crate 已发布到 crates.io
-    // 且未声明 rust-version（同 `render/skia.rs` 的 `fast_fill_rect`）。
-    #[allow(clippy::chunks_exact_to_as_chunks)]
+    /// 用红/蓝两色建模：R 与 B 差别最大，交换错一次立刻显形。
     #[test]
-    fn partial_frame_uploads_only_the_damage_rect() {
+    fn in_place_swap_yields_bgra_and_restores_the_pixmap() {
         const W: i32 = 8;
         const H: i32 = 4;
         const STRIDE: usize = (W * 4) as usize;
@@ -5312,76 +5352,78 @@ mod live_windows_tests {
             .cycle()
             .take((W * H * 4) as usize)
             .collect();
-        let mut upload = vec![0u8; (W * H * 4) as usize];
+        let before = pixmap.clone();
 
-        // 第一帧整窗：整张搬过去。
-        copy_swap_rect(&pixmap, &mut upload, W, Rect::new(0, 0, W, H));
-        for (u, p) in upload.chunks_exact(4).zip(pixmap.chunks_exact(4)) {
+        // 第一帧整窗：整段翻成 BGRA。
+        swap_rb_rows(&mut pixmap, W, 0, H);
+        for (p, orig) in pixmap.chunks_exact(4).zip(before.chunks_exact(4)) {
             assert_eq!(
-                u,
-                swapped(p),
-                "整窗帧后 upload 应逐像素等于 pixmap 的 R/B 交换"
+                p,
+                &swapped(orig),
+                "上传前 pixmap 应逐像素等于 RGBA 的 R/B 交换"
             );
         }
+        // 翻回：必须逐字节回到原样。
+        swap_rb_rows(&mut pixmap, W, 0, H);
+        assert_eq!(
+            pixmap, before,
+            "翻回后 pixmap 必须与翻出去之前逐字节相同（paint 之外它必须是 RGBA）"
+        );
 
-        // 第二帧局部：宿主只把脏矩形改成另一种颜色（R 与 B 差别最大，搬错立刻显形）。
-        let dmg = Rect::new(2, 1, 3, 2);
-        for y in dmg.y..dmg.bottom() {
-            for x in dmg.x..dmg.right() {
+        // 第二帧局部：宿主只把脏矩形改成另一种颜色，翻的范围 = 上传范围（行区间）。
+        let y0 = 1;
+        let y1 = 3;
+        for y in y0..y1 {
+            for x in 0..W {
                 let o = y as usize * STRIDE + x as usize * 4;
                 pixmap[o..o + 4].copy_from_slice(&blue_rgba);
             }
         }
-        // 脏区之外全部填哨兵：若实现多搬了，哨兵会被覆盖。
-        const SENTINEL: u8 = 0x5A;
-        for y in 0..H {
-            for x in 0..W {
-                let inside = x >= dmg.x && x < dmg.right() && y >= dmg.y && y < dmg.bottom();
-                if !inside {
-                    let o = y as usize * STRIDE + x as usize * 4;
-                    upload[o..o + 4].fill(SENTINEL);
-                }
-            }
-        }
-        copy_swap_rect(&pixmap, &mut upload, W, dmg);
-
-        for y in 0..H {
+        let before2 = pixmap.clone();
+        swap_rb_rows(&mut pixmap, W, y0, y1);
+        // 范围内：翻成 BGRA。
+        for y in y0..y1 {
             for x in 0..W {
                 let o = y as usize * STRIDE + x as usize * 4;
-                let inside = x >= dmg.x && x < dmg.right() && y >= dmg.y && y < dmg.bottom();
-                if inside {
-                    assert_eq!(
-                        &upload[o..o + 4],
-                        &swapped(&pixmap[o..o + 4]),
-                        "({x},{y}) 在脏区内，应搬成 pixmap 的 R/B 交换"
-                    );
-                } else {
-                    assert!(
-                        upload[o..o + 4].iter().all(|&b| b == SENTINEL),
-                        "({x},{y}) 在脏区 {dmg:?} 之外却被搬过，白费带宽"
-                    );
-                }
+                assert_eq!(
+                    &pixmap[o..o + 4],
+                    &swapped(&before2[o..o + 4]),
+                    "({x},{y}) 在上传范围内，应翻成 BGRA"
+                );
             }
         }
+        // 范围外：一个字节都不能动（没上屏的像素不该被搅乱）。
+        for y in 0..H {
+            if y0 <= y && y < y1 {
+                continue;
+            }
+            for x in 0..W {
+                let o = y as usize * STRIDE + x as usize * 4;
+                assert_eq!(
+                    &pixmap[o..o + 4],
+                    &before2[o..o + 4],
+                    "({x},{y}) 在上传范围 [{y0},{y1}) 之外，却被翻了"
+                );
+            }
+        }
+        swap_rb_rows(&mut pixmap, W, y0, y1);
+        assert_eq!(pixmap, before2, "局部翻回后必须逐字节还原");
     }
 
-    /// 越界的脏矩形只做交集：不得 panic，且**钳后写的仍是正确的那几个像素**。
+    /// 越界的行区间只做钳位：不得 panic，且**钳后翻的仍是正确的那几行**。
     ///
-    /// 上游把脏区钳进缓冲边界是常态，但 `copy_swap_rect` 直接对切片下标，钳漏一次
+    /// 上游把范围钳进缓冲边界是常态，但 `swap_rb_rows` 直接对切片下标，钳漏一次
     /// 就是越界 panic——真窗口上表现为缩放窗口时偶发崩溃。故自己再兜一层。
     ///
-    /// 光断言「不 panic」不够：把交集算错（比如钳成空、或钳掉了本该搬的行）同样不
-    /// panic，画面却少一块。所以逐像素对账「该搬的搬了、不该碰的没碰」。
-    ///
-    /// `dst` 比 `src` 短那条不在这里测：`copy_swap_rect` 开头的 `debug_assert_eq!` 声明
-    /// 那是**调用方的不变量**（`ensure` 两块一起重建），不是要兜的输入。
+    /// 光断言「不 panic」不够：把区间算错（比如钳成空、或钳掉了本该翻的行）同样不
+    /// panic，画面却少一块。所以逐像素对账「该翻的翻了、不该碰的没碰」。
     #[test]
-    fn copy_swap_rect_clamps_out_of_bounds() {
+    fn swap_rb_rows_clamps_out_of_bounds() {
         const W: i32 = 4;
         const H: i32 = 3;
         const STRIDE: usize = (W * 4) as usize;
         const UNTOUCHED: u8 = 0xCD;
-        // src 每个像素带各自的坐标指纹，搬错位置立刻显形。
+        // 每个像素带各自的坐标指纹，翻错位置立刻显形。
         let mut src = vec![0u8; (W * H * 4) as usize];
         for y in 0..H {
             for x in 0..W {
@@ -5391,36 +5433,33 @@ mod live_windows_tests {
         }
         let swapped = |x: i32, y: i32| [0x80u8, y as u8, x as u8, 0xFF];
 
-        // 期望交集由测试独立算出，不从被测实现反推。
-        let cases: [(Rect, Rect); 6] = [
-            (Rect::new(-5, -5, 100, 100), Rect::new(0, 0, W, H)), // 四面都超 → 整幅
-            (Rect::new(3, 2, 10, 10), Rect::new(3, 2, 1, 1)),     // 右下超 → 只剩一格
-            (Rect::new(-2, -1, 4, 3), Rect::new(0, 0, 2, 2)),     // 左上超 → x0/y0 生效
-            (Rect::new(10, 10, 4, 4), Rect::new(0, 0, 0, 0)),     // 整个在外 → 空
-            (Rect::new(0, 0, 0, 0), Rect::new(0, 0, 0, 0)),       // 空
-            (Rect::new(1, 1, -3, -3), Rect::new(0, 0, 0, 0)),     // 负尺寸 → 空
+        // 期望区间由测试独立算出，不从被测实现反推。
+        let cases: [((i32, i32), (i32, i32)); 6] = [
+            ((-5, 100), (0, H)),   // 上下都超 → 整幅
+            ((2, 10), (2, H)),     // 下超 → 到底
+            ((-2, 2), (0, 2)),     // 上超 → 从 0 起
+            ((10, 10), (0, 0)),    // 整个在外 → 空
+            ((0, 0), (0, 0)),      // 空
+            ((3, 1), (1, 1)),     // 反了 → 钳成空
         ];
-        for (r, want) in cases {
-            let mut dst = vec![UNTOUCHED; (W * H * 4) as usize];
-            copy_swap_rect(&src, &mut dst, W, r);
+        for ((y0, y1), (want0, want1)) in cases {
+            let mut buf = src.clone();
+            swap_rb_rows(&mut buf, W, y0, y1);
             for y in 0..H {
                 for x in 0..W {
                     let o = y as usize * STRIDE + x as usize * 4;
-                    let inside = !want.is_empty()
-                        && x >= want.x
-                        && x < want.right()
-                        && y >= want.y
-                        && y < want.bottom();
+                    let inside = y >= want0 && y < want1;
                     if inside {
                         assert_eq!(
-                            &dst[o..o + 4],
+                            &buf[o..o + 4],
                             &swapped(x, y),
-                            "{r:?} 钳成 {want:?}：({x},{y}) 该搬却没搬对"
+                            "({y0},{y1}) 钳成 ({want0},{want1})：({x},{y}) 该翻却没翻对"
                         );
                     } else {
-                        assert!(
-                            dst[o..o + 4].iter().all(|&b| b == UNTOUCHED),
-                            "{r:?} 钳成 {want:?}：({x},{y}) 在交集外却被写了"
+                        assert_eq!(
+                            &buf[o..o + 4],
+                            &src[o..o + 4],
+                            "({y0},{y1}) 钳成 ({want0},{want1})：({x},{y}) 在区间外却被翻了"
                         );
                     }
                 }
@@ -5428,10 +5467,10 @@ mod live_windows_tests {
         }
 
         // buf_w = 0：stride 为 0，行数推算会除零。单独走一遍确认不炸。
-        let mut dst = vec![UNTOUCHED; (W * H * 4) as usize];
-        copy_swap_rect(&src, &mut dst, 0, Rect::new(0, 0, 4, 4));
+        let mut buf = vec![UNTOUCHED; (W * H * 4) as usize];
+        swap_rb_rows(&mut buf, 0, 0, 4);
         assert!(
-            dst.iter().all(|&b| b == UNTOUCHED),
+            buf.iter().all(|&b| b == UNTOUCHED),
             "buf_w=0 时没有任何有效像素，不该写出任何东西"
         );
     }

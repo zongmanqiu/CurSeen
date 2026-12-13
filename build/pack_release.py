@@ -36,6 +36,7 @@
 """
 
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -153,6 +154,14 @@ def make_zip(seven: Path, stage: Path, zip_path: Path) -> None:
         fail(f"7-Zip 打包失败（exit={res.returncode}）：{res.stderr.strip() or res.stdout.strip()}")
 
 
+def file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def verify_zip(zip_path: Path, stage: Path) -> list:
     """回读校验：文件集合必须与 staging **完全一致**，且不许有运行期文件或打包清单。"""
     want = {
@@ -188,6 +197,25 @@ def verify_zip(zip_path: Path, stage: Path) -> list:
         ]
         if garbled:
             fail(f"包内中文文件名没用 UTF-8 编码：{garbled[:3]}")
+
+        corrupt = z.testzip()
+        if corrupt is not None:
+            fail(f"ZIP entry CRC 校验失败：{corrupt}")
+
+        # 逐 entry 实际读一遍，并与 staging 的内存哈希对账；不改清单格式。
+        for info in infos:
+            if info.is_dir():
+                continue
+            h = hashlib.sha256()
+            try:
+                with z.open(info) as src:
+                    for chunk in iter(lambda: src.read(1 << 20), b""):
+                        h.update(chunk)
+            except Exception as e:
+                fail(f"ZIP entry 无法读取/CRC 校验失败：{info.filename}（{e}）")
+            expected = file_sha256(stage / info.filename)
+            if h.hexdigest() != expected:
+                fail(f"ZIP entry 内容与 staging 不一致：{info.filename}")
     return sorted(got)
 
 

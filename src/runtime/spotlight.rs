@@ -16,21 +16,21 @@ impl Runtime {
     ///
     /// 两个调用点：
     /// - overlay 发现 windui 后备缓冲代数变了（休眠释放 / 尺寸重建）——上一帧内容
-    ///   已不存在，增量恢复的根基没了；
+    /// 已不存在，增量恢复的根基没了；
     /// - overlay 往缓冲上画过 draw_list 之外的东西（GIF 选框边框）——缓冲不再等于
-    ///   "暗罩 + 光圈"，按增量恢复会把边框残留在屏上。
+    /// "暗罩 + 光圈"，按增量恢复会把边框残留在屏上。
     pub fn invalidate_spotlight(&mut self) {
         self.spot_prev = None;
     }
 
     /// 识别「整屏实色矩形 + 圆形 Clear 挖洞」的聚光灯形态，返回挖洞参数。
     ///
-    /// ★ 跨层识别（2026-11-28）：官方 spotlight 脚本自声明 `ctx:layer("base")`
-    ///   （破坏性 `clear_circle` 必须最先画，否则叠在上面的波纹/拖尾会被擦掉），
-    ///   它的两条指令全部落在 **pre 桶**——旧写法只读 `cmds()`（normal 桶），
-    ///   形态永不命中，**补丁 032 的增量优化对真实脚本从未生效过**。
-    ///   改用渲染序全桶遍历：整帧恰好"实色矩形 + Clear 圆"两条才算命中，
-    ///   多了任何其它特效的指令都保守回退整窗重画（恒定背景假设不成立）。
+    /// ★ 跨层识别：官方 spotlight 脚本自声明 `ctx:layer("base")`
+    /// （破坏性 `clear_circle` 必须最先画，否则叠在上面的波纹/拖尾会被擦掉），
+    /// 它的两条指令全部落在 **pre 桶**——旧写法只读 `cmds()`（normal 桶），
+    /// 形态永不命中，**补丁 032 的增量优化对真实脚本从未生效过**。
+    /// 改用渲染序全桶遍历：整帧恰好"实色矩形 + Clear 圆"两条才算命中，
+    /// 多了任何其它特效的指令都保守回退整窗重画（恒定背景假设不成立）。
     pub(crate) fn spotlight_pattern(list: &DrawList, screen: ScreenRect) -> Option<SpotlightKey> {
         if list.len_all() != 2 || !list.images().is_empty() {
             return None;
@@ -58,7 +58,13 @@ impl Runtime {
         }
         // 暗罩必须盖满覆盖层窗口：只盖一部分就增量恢复，会把没盖到的区域留在
         // 上一帧的内容上（那里的"恒定背景"假设不成立）。
-        if rect.x > 0.0 || rect.y > 0.0 || rect.w < screen.w as f32 || rect.h < screen.h as f32 {
+        // 暗罩用的是世界坐标；脚本约定从 screen_x/screen_y 铺到虚拟桌面右下角。
+        // 只比较 w/h 会让负原点屏上的 rect(0,0) 漏掉左上半屏。
+        if rect.x > screen.x as f32
+            || rect.y > screen.y as f32
+            || rect.x + rect.w < (screen.x + screen.w) as f32
+            || rect.y + rect.h < (screen.y + screen.h) as f32
+        {
             return None;
         }
         Some(SpotlightKey {
@@ -89,17 +95,23 @@ impl Runtime {
         let pattern = Self::spotlight_pattern(&self.draw_list, self.screen);
         match (pattern, self.spot_prev) {
             (Some(new), Some(prev)) if new.color == prev.color => {
-                // 脏区 = 旧洞 ∪ 新洞 的外接矩形，外扩 2px 盖住抗锯齿边缘，
+                // 脏区 = 旧洞 ∪ 新洞的外接矩形，外扩 2px 盖住抗锯齿边缘，
                 // 再裁进覆盖层窗口（光标可能拖到屏幕外）。
                 const PAD: f32 = 2.0;
                 let x0 = (prev.cx - prev.r).min(new.cx - new.r) - PAD;
                 let y0 = (prev.cy - prev.r).min(new.cy - new.r) - PAD;
                 let x1 = (prev.cx + prev.r).max(new.cx + new.r) + PAD;
                 let y1 = (prev.cy + prev.r).max(new.cy + new.r) + PAD;
-                let x0 = x0.max(0.0);
-                let y0 = y0.max(0.0);
-                let x1 = x1.min(self.screen.w as f32);
-                let y1 = y1.min(self.screen.h as f32);
+                // 圆心与 DrawCmd 都是虚拟桌面**世界坐标**，partial_dirty 也按世界矩形
+                // 交给 to_device；裁剪边界因此必须带 screen.x/y，不能夹到 0..w。
+                let sx0 = self.screen.x as f32;
+                let sy0 = self.screen.y as f32;
+                let sx1 = (self.screen.x + self.screen.w) as f32;
+                let sy1 = (self.screen.y + self.screen.h) as f32;
+                let x0 = x0.max(sx0);
+                let y0 = y0.max(sy0);
+                let x1 = x1.min(sx1);
+                let y1 = y1.min(sy1);
                 if x1 <= x0 || y1 <= y0 {
                     // 完全出界（理论上到不了）：按整窗走，宁慢勿错。
                     self.spot_prev = Some(new);
@@ -115,7 +127,7 @@ impl Runtime {
                 // ① 清脏区（Clear：抹成透明，不是"用透明色盖"）。
                 dl.push(DrawCmd::Clear(rect));
                 // ② 重填暗罩。清过底后 SourceOver 落在透明上，结果与整窗路径
-                //    逐像素一致（整窗路径同样是"清屏 → 填暗罩"）。
+                // 逐像素一致（整窗路径同样是"清屏 → 填暗罩"）。
                 dl.push(DrawCmd::Fill {
                     shape: Shape::Rect { rect, radius: 0.0 },
                     paint: Paint::Solid(new.color, BlendMode::SourceOver),
@@ -153,12 +165,25 @@ mod spotlight_partial_tests {
 
     /// 一份标准聚光灯指令表（整屏暗罩 + 圆形挖洞），即 spotlight.lua 每帧的产物。
     fn spotlight_list(dim: Argb, cx: f32, cy: f32, r: f32, sw: f32, sh: f32) -> DrawList {
+        spotlight_list_at(dim, 0.0, 0.0, cx, cy, r, sw, sh)
+    }
+
+    fn spotlight_list_at(
+        dim: Argb,
+        rx: f32,
+        ry: f32,
+        cx: f32,
+        cy: f32,
+        r: f32,
+        sw: f32,
+        sh: f32,
+    ) -> DrawList {
         let mut dl = DrawList::new();
         dl.push(DrawCmd::Fill {
             shape: Shape::Rect {
                 rect: Rect {
-                    x: 0.0,
-                    y: 0.0,
+                    x: rx,
+                    y: ry,
                     w: sw,
                     h: sh,
                 },
@@ -268,6 +293,31 @@ mod spotlight_partial_tests {
         assert!(d.x + d.w >= 200.0 + 25.0 && d.y + d.h >= 40.0 + 25.0);
     }
 
+    /// 负原点副屏：暗罩与圆心都是世界坐标，脏区也必须是同一套世界矩形。
+    #[test]
+    fn negative_origin_dirty_rect_uses_world_bounds() {
+        let mut rt = rt_240x180();
+        rt.screen.x = -240;
+        rt.screen.y = -180;
+        let dim = Argb(0xAA000000);
+        rt.draw_list = spotlight_list_at(dim, -240.0, -180.0, -180.0, -90.0, 20.0, 240.0, 180.0);
+        rt.spot_prev = Some(SpotlightKey {
+            color: dim,
+            cx: -220.0,
+            cy: -90.0,
+            r: 20.0,
+        });
+        rt.detect_spotlight_partial();
+        let d = rt.partial_dirty.expect("负坐标光圈仍应命中增量");
+        assert!(d.x <= -240.0, "脏区左界必须能到虚拟桌面原点：{d:?}");
+        assert!(d.y <= -110.0 && d.y + d.h >= -70.0);
+        assert!(d.x + d.w >= -160.0);
+
+        // 暗罩从 (0,0) 而不是 screen.x/y 铺起时，不能误判为盖满负原点屏。
+        let incomplete = spotlight_list(dim, -180.0, -90.0, 20.0, 240.0, 180.0);
+        assert!(Runtime::spotlight_pattern(&incomplete, rt.screen).is_none());
+    }
+
     /// 任何其它内容混进指令表 → 拒绝增量，整窗重画，缓存作废。
     #[test]
     fn rejects_when_other_content_present() {
@@ -335,9 +385,9 @@ mod spotlight_partial_tests {
         );
     }
 
-    /// ★ 回归（2026-11-28，外部评估抓出）：官方 spotlight.lua 自声明
-    ///   `ctx:layer("base")`，两条指令全在 **pre 桶**——形态识别必须跨桶。
-    ///   旧写法只读 `cmds()`（normal 桶），补丁 032 的增量优化对真实脚本从未生效。
+    /// ★ 回归：官方 spotlight.lua 自声明
+    /// `ctx:layer("base")`，两条指令全在 **pre 桶**——形态识别必须跨桶。
+    /// 旧写法只读 `cmds()`（normal 桶），补丁 032 的增量优化对真实脚本从未生效。
     #[test]
     fn base_layer_script_commands_still_match_pattern() {
         let screen = ScreenRect {

@@ -3,19 +3,19 @@
 //! # 为什么复用这两块
 //!
 //! - 采集：[`AudioCapture`]（麦克风 + 系统声 loopback、48kHz/16-bit/立体声、逐样本
-//!   混音 + RNNoise 降噪）与录屏共用同一条路——"录音默认带麦"的直觉与录屏一致，
-//!   音源/降噪配置也直接沿用 `record.record_mic / record_speaker / mic_denoise`，
-//!   不另开一套配置口径（§3 拍板：不引第三方库，当前的就够）。
+//! 混音 + RNNoise 降噪）与录屏共用同一条路——"录音默认带麦"的直觉与录屏一致，
+//! 音源/降噪配置也直接沿用 `record.record_mic / record_speaker / mic_denoise`，
+//! 不另开一套配置口径。
 //! - 封装：MF 的 AAC 编码器 + MPEG4 Media Sink 与录屏音频轨同一套 OS 组件，
-//!   **零新增体积**。容器走 `MFCreateMPEG4MediaSink`（显式 sink）而不是按扩展名猜
-//!   （`MFCreateSinkWriterFromURL` 依赖扩展名映射，`.m4a` 是否命中是环境行为；
-//!   `mp4_trim` 的显式 sink 路线是本仓验证过的，照抄）。
+//! **零新增体积**。容器走 `MFCreateMPEG4MediaSink`（显式 sink）而不是按扩展名猜
+//! （`MFCreateSinkWriterFromURL` 依赖扩展名映射，`.m4a` 是否命中是环境行为；
+//! `mp4_trim` 的显式 sink 路线是本仓验证过的，照抄）。
 //!
 //! # 与录屏录制器的边界
 //!
 //! 录屏（`platform::recorder`）围着 DXGI 桌面复制转：单例、楔住检测、换格式。
 //! 纯录音没有桌面复制单例约束，所以运行时侧独立持有（`Runtime::audio_rec`），
-//! 但**交互与提示跟录屏完全同一套**（2026-11-16 用户口径：提示格式必须统一）——
+//! 但**交互与提示跟录屏完全同一套**（用户口径：提示格式必须统一）——
 //! 同一只 3 秒倒计时钟、同一张「即将开始 N」居中横幅（全功能唯一入口），归零才开录，再按即停。
 //!
 //! # 收尾模型
@@ -118,8 +118,12 @@ impl AudioRecorder {
                     },
                     None => Err("录音结果通道已被取走".into()),
                 };
-                if let Some(h) = handle {
-                    let _ = h.join();
+                // 超时/断线时不能先无限 join：否则 done 永远不执行，UI 连
+                // “收尾超时”都收不到。只在已经收到完成结果时回收句柄。
+                if res.is_ok() {
+                    if let Some(h) = handle {
+                        let _ = h.join();
+                    }
                 }
                 done(res);
             })
@@ -136,20 +140,25 @@ impl Drop for AudioRecorder {
     fn drop(&mut self) {
         // 兜底：忘了 finish 也要停（结果无人接，线程收完盘自行退出）。
         self.stop();
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
+        // ★ 不 join（AR1）：过去这里 `join()` 无限等，与 `finish_detached` 承诺的
+        // "UI 线程最多等 timeout"矛盾——录音线程真卡住时，AudioRecorder 被丢弃会
+        // 卡死 UI 线程。JoinHandle 随 self drop 即 detach，录音线程见 `stop` 置位后
+        // 自行 flush 收完盘，产物不丢；正常路径（finish_detached）已 take 走 handle，
+        // 这里 handle 通常是 None。
     }
 }
 
 /// 录音线程主体：采集 → MF AAC 编码 → 音频-only MP4（`.m4a`）。
 ///
-/// ★ 封装格式只有 m4a 一档（2026-11-16 用户拍板：WAV 选项撤销，"特地多一个选项
-///   根本没必要"——当天的 WAV 实验代码已整体回退，本注释留档防复添）。
+/// ★ 封装格式只有 m4a 一档（用户拍板：WAV 选项撤销，"特地多一个选项
+/// 根本没必要"——当天的 WAV 实验代码已整体回退，本注释留档防复添）。
 fn record_loop(
     opts: AudioRecOptions,
     stop: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(), String> {
+    // 本线程是新线程，使用 MF 前先初始化 COM；守卫先于所有 MF 对象声明，
+    // 保证最后 CoUninitialize。MfGuard 仍负责 MFStartup/MFShutdown。
+    let _com = crate::platform::mp4_trim::ComGuard::enter_mta();
     let _mf = MfGuard::start();
     let capture = start_capture(&opts)?;
 
@@ -280,27 +289,37 @@ unsafe fn write_pcm(
     samples: &[i16],
     start_frame: u64,
 ) -> Result<(), String> {
-    let byte_len = samples.len() * 2;
+    let byte_len = samples
+        .len()
+        .checked_mul(2)
+        .ok_or_else(|| "录音批次字节数溢出".to_string())?;
+    let byte_len_u32 =
+        u32::try_from(byte_len).map_err(|_| "单批录音超过 MF 缓冲区上限，拒绝写入".to_string())?;
     let buf: IMFMediaBuffer =
-        MFCreateMemoryBuffer(byte_len as u32).map_err(|e| format!("MFCreateMemoryBuffer: {e}"))?;
+        MFCreateMemoryBuffer(byte_len_u32).map_err(|e| format!("MFCreateMemoryBuffer: {e}"))?;
     {
         let mut p = std::ptr::null_mut::<u8>();
-        buf.Lock(&mut p, None, None)
+        let mut max_len = 0u32;
+        buf.Lock(&mut p, Some(&mut max_len), None)
             .map_err(|e| format!("buffer Lock: {e}"))?;
-        // SAFETY: p 由 Lock 给出且容量恰为 byte_len；samples 的 i16 内存按字节重解释
-        // 与拷贝（i16 无填充，等价于 platform::clipboard.rs 的逐行 memcpy 口径）。
+        if max_len < byte_len_u32 {
+            let _ = buf.Unlock();
+            return Err(format!("录音缓冲区容量不足：{max_len} < {byte_len_u32}"));
+        }
+        // SAFETY: p 由 Lock 给出且 max_len >= byte_len；samples 的 i16 内存按字节
+        // 重解释与拷贝，长度不超过目标容量。
         std::ptr::copy_nonoverlapping(samples.as_ptr().cast::<u8>(), p, byte_len);
         buf.Unlock().map_err(|e| format!("buffer Unlock: {e}"))?;
     }
-    buf.SetCurrentLength(byte_len as u32)
+    buf.SetCurrentLength(byte_len_u32)
         .map_err(|e| format!("SetCurrentLength: {e}"))?;
     let sample: IMFSample = MFCreateSample().map_err(|e| format!("MFCreateSample: {e}"))?;
     sample
         .AddBuffer(&buf)
         .map_err(|e| format!("AddBuffer: {e}"))?;
     // ★ 不能用 `10_000_000 / 48000 = 208` 这个截断值逐帧累加：每帧少 0.333 hns，
-    //   折算成 0.166% 的时长/音高偏差（10 分钟差约 1 秒，1 小时差约 6 秒）。
-    //   先乘后除保留精度（与 `recorder/mp4.rs` 的时间基写法一致）。
+    // 折算成 0.166% 的时长/音高偏差（10 分钟差约 1 秒，1 小时差约 6 秒）。
+    // 先乘后除保留精度（与 `recorder/mp4.rs` 的时间基写法一致）。
     let rate = SAMPLE_RATE as i64;
     let t0 = (start_frame as i64).saturating_mul(10_000_000) / rate;
     let frames = (samples.len() / CHANNELS as usize) as i64;
@@ -318,5 +337,5 @@ unsafe fn write_pcm(
 
 #[cfg(test)]
 mod tests {
-    // （封装格式只有 m4a 一档；WAV 实验代码连同其单测已于 2026-11-16 整体回退。）
+    // （封装格式只有 m4a 一档；WAV 实验代码连同其单测已于整体回退。）
 }

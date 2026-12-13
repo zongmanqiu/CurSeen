@@ -897,203 +897,40 @@ impl Canvas for SkiaCanvas<'_> {
         });
     }
 
+    /// 平滑采样（双线性）——默认行为，见 `draw_image_with`。
     fn draw_image(&mut self, img: &Image, dst: Rect, fit: Fit, radius: f32, opacity: f32) {
-        let _g = super::prof::scope(super::prof::IMAGE);
-        let opacity = opacity.clamp(0.0, 1.0);
-        if opacity <= 0.0 {
-            return;
-        }
-        // 逻辑 dst → 物理像素（与图形/裁剪同源的边界取整）；局部重绘减 offset 落入子 pixmap。
-        let pdst = dst
-            .offset(-self.offset.x, -self.offset.y)
-            .scaled(self.scale);
-        if pdst.is_empty() {
-            return;
-        }
-        let (iw, ih) = (img.width() as f32, img.height() as f32);
-        if iw <= 0.0 || ih <= 0.0 {
-            return;
-        }
-        let (pw, ph) = (pdst.w as f32, pdst.h as f32);
-        let (px, py) = (pdst.x as f32, pdst.y as f32);
+        self.draw_image_with(img, dst, fit, radius, opacity, FilterQuality::Bilinear, 0.0);
+    }
 
-        // 按 fit 求缩放因子与绘制原点（均在物理空间）。
-        let (sx, sy) = match fit {
-            Fit::Fill => (pw / iw, ph / ih),
-            Fit::Contain => {
-                let s = (pw / iw).min(ph / ih);
-                (s, s)
-            }
-            Fit::Cover => {
-                let s = (pw / iw).max(ph / ih);
-                (s, s)
-            }
-            // 1 图片像素 = 1 逻辑 dp → 物理为 ×scale。
-            Fit::None => (self.scale, self.scale),
-            // 1 图片像素 = 1 物理 px：恒等缩放 + 整数落点 → 纯 blit，无插值。
-            Fit::Physical => (1.0, 1.0),
-        };
-        let (mut sx, mut sy) = (sx, sy);
-        let (mut dw, mut dh) = (iw * sx, ih * sy);
-        // 物理尺寸与源图相差不足 1 像素时吸附为 1:1：DPI 感知的矢量图标经此走上纯
-        // blit 路径，不再被双线性重采样摊糊；`scaled()` 四边各自 round 带来的 ±1
-        // 误差也在此吸收（否则细描边会被 0.97 倍这种"几乎 1:1"的缩放糊掉）。
-        if (dw - iw).abs() < 1.0 && (dh - ih).abs() < 1.0 {
-            sx = 1.0;
-            sy = 1.0;
-            dw = iw;
-            dh = ih;
-        }
-        // 在 dst 框内居中（Cover/None 的溢出由裁剪 mask 收口）。落点取整到物理像素：
-        // 尺寸对上了但平移带半像素，双线性同样会把 1:1 的图糊掉。
-        // 半数往 +∞（见 Rect::scaled）：px/py 已减去局部帧原点，可能为负。
-        let tx = crate::geometry::round_half_up(px + (pw - dw) / 2.0) as f32;
-        let ty = crate::geometry::round_half_up(py + (ph - dh) / 2.0) as f32;
+    /// ★ CurSeen 补丁 100：最近邻采样入口。像素图（DDNet tee、程序化精灵）放大时
+    /// 保持硬边，不让双线性把 1px 描边摊成灰渐变。见 `PATCHES.md` 补丁 100。
+    fn draw_image_nearest(&mut self, img: &Image, dst: Rect, fit: Fit, radius: f32, opacity: f32) {
+        self.draw_image_with(img, dst, fit, radius, opacity, FilterQuality::Nearest, 0.0);
+    }
 
-        // ★ CurSeen 补丁 023：直角 + 1:1 + 无裁剪栈时，**不要那层整屏 Mask**。
-        //
-        // 原实现无条件构造 mask：`Mask::new(画布宽, 画布高)`（1920×1080 = 2 MB 分配 + 清零）
-        // → 把目标圆角矩形**填进 mask**（本来就要走一遍整屏抗锯齿路径填充）→ 再带 mask
-        // 采样混合。三趟整屏操作，而 mask 在下面这条分支里恒等于"目标矩形本身"：
-        //   · 直角（`radius <= 0`）⇒ 没有圆角要收口；
-        //   · 1:1（上一步的吸附已把 `sx/sy` 归一到 1）⇒ 双线性在整数落点上逐像素等于原像素；
-        //   · 裁剪栈 / 离屏层为空 ⇒ mask 不必与视口求交、目标就是主缓冲。
-        // 于是 mask 只剩"把 dst 矩形之外判掉"这一个作用——而 `draw_pixmap` 本来就把源图
-        // 限制在自己那 `iw×ih` 的范围内，不多画一个像素。
-        //
-        // 实测 1080p 整屏底图（CurSeen 叠层冻结帧）：18.7 ms → 5.4 ms（release 出货配置，
-        // 见 `PATCHES-CURSEEN.md` 补丁 023）。这条路径同时服务叠层底图、贴图窗大图、
-        // 悬浮标动画帧与面板图标——它们全都是"直角 + 1:1"。
-        //
-        // ★ 0.35 重放注：新增 `dw<=pw && dh<=ph` 守卫——上游 0.33 的 `Fit::Physical`
-        //   允许 dst 小于源图（居中裁剪溢出），那时快路径会把框外的像素画出去，必须
-        //   退回 mask 路径；全屏底图/贴图仍是等尺寸 1:1，不受影响。
-        // `quality` 用 `Nearest`：上面已经把这个分支限制在"1:1 且落点为整数"，此时每个目标
-        // 像素的采样点恰好落在源纹素正中心，最近邻取到的就是那颗纹素本身——与双线性**逐像素
-        // 相同**，但省掉了每像素 4 次取样 + 权重插值。整屏 1080p 底图实测 16.1 ms → 4.4 ms。
-        if radius <= 0.0
-            && sx == 1.0
-            && sy == 1.0
-            && dw <= pw
-            && dh <= ph
-            && self.clips.is_empty()
-            && self.layers.is_empty()
-        {
-            let fast = PixmapPaint {
-                opacity,
-                quality: FilterQuality::Nearest,
-                ..Default::default()
-            };
-            let img_ref = img.pixmap();
-            if let Some(mut t) = self.target_pixmap() {
-                t.draw_pixmap(
-                    tx as i32,
-                    ty as i32,
-                    img_ref.as_ref(),
-                    &fast,
-                    Transform::identity(),
-                    None,
-                );
-            }
-            return;
-        }
-
-        let transform = Transform::from_scale(sx, sy).post_translate(tx, ty);
-
-        // 裁剪 mask：dst 圆角矩形 ∩ 当前裁剪区。radius<=0 时退化为矩形。
-        //
-        // 注意这块 mask 仍是**整幅窗口**大小（tiny-skia 要求 mask 与目标同尺寸），
-        // 1920×1080 下每张图 2MB 的分配 + 清零。也就是说本函数整体仍是 O(窗口)，
-        // 下面消掉的只是「逐像素求交」那一项；真要根治得把图先画进 dst 大小的临时
-        // pixmap 再合成，或复用一块按帧复位的 mask。
-        let (mw, mh) = self.target_size();
-        let Some(mut mask) = Mask::new(mw, mh) else {
-            return;
-        };
-        let pr = (radius * self.scale).min(pw / 2.0).min(ph / 2.0).max(0.0);
-        let Some(path) = rounded_rect_path(px, py, pw, ph, pr) else {
-            return;
-        };
-        mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
-        // 与当前裁剪矩形求交（滚动视口等）；当前裁剪皆为矩形（见 `Clip` 的不变量）。
-        //
-        // **不能用 `Mask::intersect_path`**：那是整幅 mask 的操作，成本只与窗口大小有关、
-        // 与图片大小无关——1920×1080 下实测 2.2ms/次，占单张图片绘制的 83%，而真正的
-        // 像素搬运只要 0.36ms。一个图片 tab 里 17 张小图就是 37ms 白付，窗口拖得越大越卡。
-        //
-        // 这里利用一个性质把**这一项**降到 O(dst)：`fill_path` 之后 mask **只有 dst 那一块
-        // 非零**，其余恒为 0，而 0 与任何东西求交还是 0。于是只需在 dst 区域内把裁剪矩形
-        // 之外的像素清零；dst 整个落在裁剪区内时（最常见）更是一点都不用动。
-        //
-        // 「非零区 ⊆ dst」为何是硬保证、而不是碰巧：`rounded_rect_path` 的点集严格落在
-        // `[x,x+w]×[y,y+h]` 闭包内（四段直线加四段 cubic，控制点都是边界 ± r、± k，
-        // 贝塞尔的凸包性质保证曲线也不越界），**而 `px/py/pw/ph` 来自 `pdst` 这个 i32
-        // 矩形、恒为整数**——路径边界压在整数像素栅格上时，抗锯齿扫描线对格外像素的
-        // 覆盖率恒为 0，不存在「AA 边溢出一圈」。承重的是后半句：哪天有人把 `pdst` 改成
-        // 浮点、或给这条路径加 stroke，前提就静默失效，症状是图片边缘越界一像素盖在
-        // 容器边框上，没人会联想到这里。`image_ink_never_escapes_dst` 钉的就是这条。
-        //
-        // 顺带：旧的 `intersect_path` 那条路上，`Rect::from_xywh` 或 `finish()` 返回
-        // `None` 时会**静默地整个不裁剪**；新写法没有这两个逃逸口，更严。
-        if let Some(c) = self.clips.last() {
-            let cr = c
-                .rect
-                .offset(-self.offset.x, -self.offset.y)
-                .scaled(self.scale);
-            if cr.is_empty() {
-                return;
-            }
-            let (cx0, cy0) = (cr.x, cr.y);
-            let (cx1, cy1) = (cr.x + cr.w, cr.y + cr.h);
-            // mask 非零区域 = dst 矩形（圆角只会让它更小），钳进 mask 边界。
-            let bx0 = pdst.x.max(0);
-            let by0 = pdst.y.max(0);
-            let bx1 = (pdst.x + pdst.w).min(mw as i32);
-            let by1 = (pdst.y + pdst.h).min(mh as i32);
-            let fully_inside = cx0 <= bx0 && cy0 <= by0 && cx1 >= bx1 && cy1 >= by1;
-            // `bx1 > bx0 && by1 > by0` 不只是省事的短路：dst 完全落在缓冲之外时
-            // （`pdst.x` 超过 `mw`）会得到 `bx0 > bx1`，而 `i32::clamp` 在 min > max 时
-            // **panic**。少了这个守卫，下面那两行 clamp 会直接崩。
-            if !fully_inside && bx1 > bx0 && by1 > by0 {
-                let stride = mw as usize;
-                let data = mask.data_mut();
-                for y in by0..by1 {
-                    let row = y as usize * stride;
-                    if y < cy0 || y >= cy1 {
-                        // 整行都在裁剪区外。
-                        data[row + bx0 as usize..row + bx1 as usize].fill(0);
-                        continue;
-                    }
-                    // 行内左右两侧超出裁剪区的部分。
-                    let l = cx0.clamp(bx0, bx1);
-                    data[row + bx0 as usize..row + l as usize].fill(0);
-                    let r = cx1.clamp(bx0, bx1);
-                    data[row + r as usize..row + bx1 as usize].fill(0);
-                }
-            }
-            // 圆角裁剪：dst 碰到四角区时，dst 范围内再乘上裁剪 mask（仍是 O(dst)）。
-            if !c.rect_exact_in(dst) && bx1 > bx0 && by1 > by0 {
-                let stride = mw as usize;
-                let clip = c.mask.data();
-                let data = mask.data_mut();
-                for y in by0..by1 {
-                    let row = y as usize * stride;
-                    for i in row + bx0 as usize..row + bx1 as usize {
-                        data[i] = mul255(data[i] as u32, clip[i] as u32) as u8;
-                    }
-                }
-            }
-        }
-
-        let paint = PixmapPaint {
+    /// ★ CurSeen 补丁 101：旋转贴图（角度单位 = 圈，1.0 = 360°）。
+    /// 与 draw_image 共用整条 mask/裁剪/快路径逻辑，只在变换里多一次 post_rotate_at。
+    /// ★ 采样走 Bilinear（2026-12-12）：最近邻在旋转时把斜边描边变成阶梯（用户报
+    /// 跑步时脚描边锯齿）；DDNet 本体旋转 quad 就是 GL_LINEAR，游戏没有锯齿。
+    /// 非旋转的像素图仍走 `draw_image_nearest`（补丁 100）保硬边，"放大糊"不变。
+    fn draw_image_rotated(
+        &mut self,
+        img: &Image,
+        dst: Rect,
+        fit: Fit,
+        radius: f32,
+        opacity: f32,
+        angle_turns: f32,
+    ) {
+        self.draw_image_with(
+            img,
+            dst,
+            fit,
+            radius,
             opacity,
-            quality: FilterQuality::Bilinear,
-            ..Default::default()
-        };
-        let img_ref = img.pixmap();
-        if let Some(mut t) = self.target_pixmap() {
-            t.draw_pixmap(0, 0, img_ref.as_ref(), &paint, transform, Some(&mask));
-        }
+            FilterQuality::Bilinear,
+            angle_turns,
+        );
     }
 
     fn draw_text(
@@ -1385,6 +1222,249 @@ impl Canvas for SkiaCanvas<'_> {
 }
 
 impl SkiaCanvas<'_> {
+    /// ★ CurSeen 补丁 100：`draw_image` / `draw_image_nearest` 的共同实现，
+    /// 唯一的差别是 `quality`（双线性 / 最近邻）。
+    fn draw_image_with(
+        &mut self,
+        img: &Image,
+        dst: Rect,
+        fit: Fit,
+        radius: f32,
+        opacity: f32,
+        quality: FilterQuality,
+        angle_turns: f32,
+    ) {
+        let _g = super::prof::scope(super::prof::IMAGE);
+        let opacity = opacity.clamp(0.0, 1.0);
+        if opacity <= 0.0 {
+            return;
+        }
+        // 逻辑 dst → 物理像素（与图形/裁剪同源的边界取整）；局部重绘减 offset 落入子 pixmap。
+        let pdst = dst
+            .offset(-self.offset.x, -self.offset.y)
+            .scaled(self.scale);
+        if pdst.is_empty() {
+            return;
+        }
+        let (iw, ih) = (img.width() as f32, img.height() as f32);
+        if iw <= 0.0 || ih <= 0.0 {
+            return;
+        }
+        let (pw, ph) = (pdst.w as f32, pdst.h as f32);
+        let (px, py) = (pdst.x as f32, pdst.y as f32);
+
+        // 按 fit 求缩放因子与绘制原点（均在物理空间）。
+        let (sx, sy) = match fit {
+            Fit::Fill => (pw / iw, ph / ih),
+            Fit::Contain => {
+                let s = (pw / iw).min(ph / ih);
+                (s, s)
+            }
+            Fit::Cover => {
+                let s = (pw / iw).max(ph / ih);
+                (s, s)
+            }
+            // 1 图片像素 = 1 逻辑 dp → 物理为 ×scale。
+            Fit::None => (self.scale, self.scale),
+            // 1 图片像素 = 1 物理 px：恒等缩放 + 整数落点 → 纯 blit，无插值。
+            Fit::Physical => (1.0, 1.0),
+        };
+        let (mut sx, mut sy) = (sx, sy);
+        let (mut dw, mut dh) = (iw * sx, ih * sy);
+        // 物理尺寸与源图相差不足 1 像素时吸附为 1:1：DPI 感知的矢量图标经此走上纯
+        // blit 路径，不再被双线性重采样摊糊；`scaled()` 四边各自 round 带来的 ±1
+        // 误差也在此吸收（否则细描边会被 0.97 倍这种"几乎 1:1"的缩放糊掉）。
+        if (dw - iw).abs() < 1.0 && (dh - ih).abs() < 1.0 {
+            sx = 1.0;
+            sy = 1.0;
+            dw = iw;
+            dh = ih;
+        }
+        // 在 dst 框内居中（Cover/None 的溢出由裁剪 mask 收口）。落点取整到物理像素：
+        // 尺寸对上了但平移带半像素，双线性同样会把 1:1 的图糊掉。
+        // 半数往 +∞（见 Rect::scaled）：px/py 已减去局部帧原点，可能为负。
+        let tx = crate::geometry::round_half_up(px + (pw - dw) / 2.0) as f32;
+        let ty = crate::geometry::round_half_up(py + (ph - dh) / 2.0) as f32;
+
+        // ★ CurSeen 补丁 023：直角 + 1:1 + 无裁剪栈时，**不要那层整屏 Mask**。
+        //
+        // 原实现无条件构造 mask：`Mask::new(画布宽, 画布高)`（1920×1080 = 2 MB 分配 + 清零）
+        // → 把目标圆角矩形**填进 mask**（本来就要走一遍整屏抗锯齿路径填充）→ 再带 mask
+        // 采样混合。三趟整屏操作，而 mask 在下面这条分支里恒等于"目标矩形本身"：
+        //   · 直角（`radius <= 0`）⇒ 没有圆角要收口；
+        //   · 1:1（上一步的吸附已把 `sx/sy` 归一到 1）⇒ 双线性在整数落点上逐像素等于原像素；
+        //   · 裁剪栈 / 离屏层为空 ⇒ mask 不必与视口求交、目标就是主缓冲。
+        // 于是 mask 只剩"把 dst 矩形之外判掉"这一个作用——而 `draw_pixmap` 本来就把源图
+        // 限制在自己那 `iw×ih` 的范围内，不多画一个像素。
+        //
+        // 实测 1080p 整屏底图（CurSeen 叠层冻结帧）：18.7 ms → 5.4 ms（release 出货配置，
+        // 见 `PATCHES-CURSEEN.md` 补丁 023）。这条路径同时服务叠层底图、贴图窗大图、
+        // 悬浮标动画帧与面板图标——它们全都是"直角 + 1:1"。
+        //
+        // ★ 0.35 重放注：新增 `dw<=pw && dh<=ph` 守卫——上游 0.33 的 `Fit::Physical`
+        //   允许 dst 小于源图（居中裁剪溢出），那时快路径会把框外的像素画出去，必须
+        //   退回 mask 路径；全屏底图/贴图仍是等尺寸 1:1，不受影响。
+        // `quality` 用 `Nearest`：上面已经把这个分支限制在"1:1 且落点为整数"，此时每个目标
+        // 像素的采样点恰好落在源纹素正中心，最近邻取到的就是那颗纹素本身——与双线性**逐像素
+        // 相同**，但省掉了每像素 4 次取样 + 权重插值。整屏 1080p 底图实测 16.1 ms → 4.4 ms。
+        if radius <= 0.0
+            && angle_turns.abs() < 1e-6
+            && sx == 1.0
+            && sy == 1.0
+            && dw <= pw
+            && dh <= ph
+            && self.clips.is_empty()
+            && self.layers.is_empty()
+        {
+            let fast = PixmapPaint {
+                opacity,
+                quality: FilterQuality::Nearest,
+                ..Default::default()
+            };
+            let img_ref = img.pixmap();
+            if let Some(mut t) = self.target_pixmap() {
+                t.draw_pixmap(
+                    tx as i32,
+                    ty as i32,
+                    img_ref.as_ref(),
+                    &fast,
+                    Transform::identity(),
+                    None,
+                );
+            }
+            return;
+        }
+
+        // ★ CurSeen 补丁 101：绕目标矩形中心旋转（DDNet QuadsSetRotation 口径）。
+        // tiny-skia 的 post_rotate_at 收**度**，angle_turns 收**圈**，1 圈 = 360°。
+        let rotating = angle_turns.abs() >= 1e-6;
+        let (cx, cy) = (tx + pw / 2.0, ty + ph / 2.0);
+        let transform = if rotating {
+            Transform::from_scale(sx, sy)
+                .post_translate(tx, ty)
+                .post_rotate_at(angle_turns * 360.0, cx, cy)
+        } else {
+            Transform::from_scale(sx, sy).post_translate(tx, ty)
+        };
+        // 旋转后图像的墨迹不再落在轴对齐 dst 内：mask 必须扩到旋转包围盒，
+        // 否则转过的小角会把四角切掉。盒 = 以同一中心、把 dst 半宽高按 |cos|/|sin|
+        // 加权（旋转矩形 AABB 的标准公式）。只在 rotating 时生效，非旋转路径逐字节不变。
+        let (mbx, mby, mbw, mbh) = if rotating {
+            let a = angle_turns * std::f32::consts::PI * 2.0;
+            let (c, s) = (a.cos().abs(), a.sin().abs());
+            let ew = (pw / 2.0) * c + (ph / 2.0) * s;
+            let eh = (pw / 2.0) * s + (ph / 2.0) * c;
+            (cx - ew, cy - eh, ew * 2.0, eh * 2.0)
+        } else {
+            (px as f32, py as f32, pw, ph)
+        };
+
+        // 裁剪 mask：dst 圆角矩形 ∩ 当前裁剪区。radius<=0 时退化为矩形。
+        //
+        // 注意这块 mask 仍是**整幅窗口**大小（tiny-skia 要求 mask 与目标同尺寸），
+        // 1920×1080 下每张图 2MB 的分配 + 清零。也就是说本函数整体仍是 O(窗口)，
+        // 下面消掉的只是「逐像素求交」那一项；真要根治得把图先画进 dst 大小的临时
+        // pixmap 再合成，或复用一块按帧复位的 mask。
+        let (mw, mh) = self.target_size();
+        let Some(mut mask) = Mask::new(mw, mh) else {
+            return;
+        };
+        let pr = if rotating {
+            0.0
+        } else {
+            (radius * self.scale).min(pw / 2.0).min(ph / 2.0).max(0.0)
+        };
+        let Some(path) = rounded_rect_path(
+            mbx.round(),
+            mby.round(),
+            mbw.round(),
+            mbh.round(),
+            pr,
+        ) else {
+            return;
+        };
+        mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+        // 与当前裁剪矩形求交（滚动视口等）；当前裁剪皆为矩形（见 `Clip` 的不变量）。
+        //
+        // **不能用 `Mask::intersect_path`**：那是整幅 mask 的操作，成本只与窗口大小有关、
+        // 与图片大小无关——1920×1080 下实测 2.2ms/次，占单张图片绘制的 83%，而真正的
+        // 像素搬运只要 0.36ms。一个图片 tab 里 17 张小图就是 37ms 白付，窗口拖得越大越卡。
+        //
+        // 这里利用一个性质把**这一项**降到 O(dst)：`fill_path` 之后 mask **只有 dst 那一块
+        // 非零**，其余恒为 0，而 0 与任何东西求交还是 0。于是只需在 dst 区域内把裁剪矩形
+        // 之外的像素清零；dst 整个落在裁剪区内时（最常见）更是一点都不用动。
+        //
+        // 「非零区 ⊆ dst」为何是硬保证、而不是碰巧：`rounded_rect_path` 的点集严格落在
+        // `[x,x+w]×[y,y+h]` 闭包内（四段直线加四段 cubic，控制点都是边界 ± r、± k，
+        // 贝塞尔的凸包性质保证曲线也不越界），**而 `px/py/pw/ph` 来自 `pdst` 这个 i32
+        // 矩形、恒为整数**——路径边界压在整数像素栅格上时，抗锯齿扫描线对格外像素的
+        // 覆盖率恒为 0，不存在「AA 边溢出一圈」。承重的是后半句：哪天有人把 `pdst` 改成
+        // 浮点、或给这条路径加 stroke，前提就静默失效，症状是图片边缘越界一像素盖在
+        // 容器边框上，没人会联想到这里。`image_ink_never_escapes_dst` 钉的就是这条。
+        //
+        // 顺带：旧的 `intersect_path` 那条路上，`Rect::from_xywh` 或 `finish()` 返回
+        // `None` 时会**静默地整个不裁剪**；新写法没有这两个逃逸口，更严。
+        if let Some(c) = self.clips.last() {
+            let cr = c
+                .rect
+                .offset(-self.offset.x, -self.offset.y)
+                .scaled(self.scale);
+            if cr.is_empty() {
+                return;
+            }
+            let (cx0, cy0) = (cr.x, cr.y);
+            let (cx1, cy1) = (cr.x + cr.w, cr.y + cr.h);
+            // mask 非零区域 = dst 矩形（圆角只会让它更小），钳进 mask 边界。
+            let bx0 = (mbx.round() as i32).max(0);
+            let by0 = (mby.round() as i32).max(0);
+            let bx1 = ((mbx + mbw).round() as i32).min(mw as i32);
+            let by1 = ((mby + mbh).round() as i32).min(mh as i32);
+            let fully_inside = cx0 <= bx0 && cy0 <= by0 && cx1 >= bx1 && cy1 >= by1;
+            // `bx1 > bx0 && by1 > by0` 不只是省事的短路：dst 完全落在缓冲之外时
+            // （`pdst.x` 超过 `mw`）会得到 `bx0 > bx1`，而 `i32::clamp` 在 min > max 时
+            // **panic**。少了这个守卫，下面那两行 clamp 会直接崩。
+            if !fully_inside && bx1 > bx0 && by1 > by0 {
+                let stride = mw as usize;
+                let data = mask.data_mut();
+                for y in by0..by1 {
+                    let row = y as usize * stride;
+                    if y < cy0 || y >= cy1 {
+                        // 整行都在裁剪区外。
+                        data[row + bx0 as usize..row + bx1 as usize].fill(0);
+                        continue;
+                    }
+                    // 行内左右两侧超出裁剪区的部分。
+                    let l = cx0.clamp(bx0, bx1);
+                    data[row + bx0 as usize..row + l as usize].fill(0);
+                    let r = cx1.clamp(bx0, bx1);
+                    data[row + r as usize..row + bx1 as usize].fill(0);
+                }
+            }
+            // 圆角裁剪：dst 碰到四角区时，dst 范围内再乘上裁剪 mask（仍是 O(dst)）。
+            if !c.rect_exact_in(dst) && bx1 > bx0 && by1 > by0 {
+                let stride = mw as usize;
+                let clip = c.mask.data();
+                let data = mask.data_mut();
+                for y in by0..by1 {
+                    let row = y as usize * stride;
+                    for i in row + bx0 as usize..row + bx1 as usize {
+                        data[i] = mul255(data[i] as u32, clip[i] as u32) as u8;
+                    }
+                }
+            }
+        }
+
+        let paint = PixmapPaint {
+            opacity,
+            quality,
+            ..Default::default()
+        };
+        let img_ref = img.pixmap();
+        if let Some(mut t) = self.target_pixmap() {
+            t.draw_pixmap(0, 0, img_ref.as_ref(), &paint, transform, Some(&mask));
+        }
+    }
+
     /// 按逻辑矩形 `eff` 为当前绘制目标造一块裁剪 mask 并入栈（不再与栈顶求交）。
     /// `rounds` 非空时 mask 再与每个圆角矩形求交（抗锯齿）。
     fn push_clip(&mut self, eff: Rect, rounds: Vec<(Rect, crate::geometry::Corners)>) {

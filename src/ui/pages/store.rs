@@ -1,25 +1,25 @@
-//! 「官方资源下载」卡（入设置页，挂**脚本页第一张**； 按 RuPix「解码器 → 可下载」逐件复刻）。
+//! 「官方资源下载」卡（入设置页，挂**脚本页第一张**；照 RuPix「解码器 → 可下载」逐件复刻）。
 //!
 //! # 版式（对齐 RuPix `settings/decoders.rs::download_body`）
 //!
 //! ```text
-//! [ 搜索名称或说明                              ]   ← 40px 行，输入框吃满
+//! [ 搜索名称或说明 ] ← 40px 行，输入框吃满
 //! （空 8px）
-//! [ 3 个可下载                     ] Gitee  [刷新]   ← 红字状态 + 灰字来源 + 刷新
+//! [ 3 个可下载 ] Gitee [刷新] ← 红字状态 + 灰字来源 + 刷新
 //! （空 8px）
-//! 名称（吃剩余、单行省略）      v1.0.0   [!] [下载] ← 版本格 64、动作槽 60
+//! 名称（吃剩余、单行省略） v1.0.0 [!] [下载] ← 版本格 64、动作槽 60
 //! …
 //! （搜索无结果时）[（没有匹配的资源包）]
 //! ```
 //!
 //! ★ **动作只有三种外观**（RuPix 同款）：可装 = 蓝「下载」、可升级 = 橙「升级」、
-//!   无事可做 = 灰「下载」（`disabled`，仍占满 60px 动作槽，右缘不塌）。
-//!   下载中那一枚的按钮当场变百分比（`42%`），其它行不动。
+//! 无事可做 = 灰「下载」（`disabled`，仍占满 60px 动作槽，右缘不塌）。
+//! 下载中那一枚的按钮当场变百分比（`42%`），其它行不动。
 //! ★ **卸载只在「!」详情窗里**（用户口径：下载以后信息界面多一个卸载就行）——
-//!   行里没有第二个动作。
+//! 行里没有第二个动作。
 //! ★ 没有开关：下载来的脚本在脚本页各有自己的卡片与开关，这里只管"获取 / 移除"。
-//! ★ 2026-10-31：来源下拉搬去设置页「高级」卡——下载源是商店与本体更新共用的
-//!   全局设置，控件只该有一处；本模块保留控件正本 [`source_dropdown`]，商店卡不再摆它。
+//! ★ 来源下拉搬去设置页「高级」卡——下载源是商店与本体更新共用的
+//! 全局设置，控件只该有一处；本模块保留控件正本 [`source_dropdown`]，商店卡不再摆它。
 
 use windui::core::EventCtx;
 use windui::prelude::*;
@@ -176,78 +176,90 @@ pub fn build_store_card(
     let busy = store.busy;
     let search = signal(String::new());
 
-    // ① 搜索行（40px，输入框吃满）。
-    let search_row = Element::row()
-        .height(card::ROW_H)
-        .cross(Align::Center)
-        .padding_xy(16, 0)
-        .child(search_box(search).width_match().height(CONTROL_H));
-
-    // ② 状态行：红字摘要（长错误尾部截断）+ 灰字来源 + 刷新。来源切换在设置页「高级」卡。
-    let refresh = {
-        let sender = sender.clone();
-        move |_ctx: &mut EventCtx| {
-            if let Some(s) = &sender {
-                let _ = s.send(UiMsg::StoreAction(StoreAction::RefreshCatalog {
-                    source: source.get(),
-                }));
-            }
-        }
-    };
-    let status_row = Element::row()
-        .spacing(GAP)
-        .cross(Align::Center)
-        .height(card::ROW_H)
-        .padding_xy(16, 0)
-        .child(
-            Element::label_signal(store.status)
-                .font_size(tokens::FONT_MD)
-                .fg(to_color(tokens::TEXT_ACCENT))
-                .weight(1.0)
-                .max_lines(1)
-                .truncate(Truncate::End),
-        )
-        .child(source_hint(source))
-        .child(
-            btn("刷新")
-                .enabled_when(move || !busy.get())
-                .on_click(refresh),
-        );
-
-    // ③ 每一枚包一行（后台事件改信号 → 只重建这些行；搜索交给每行自己的可见性）。
-    let rows = Element::host_signal(rows_sig, move |row: StorePackRow| {
-        store_row(row, sender.clone(), source, download, search, busy)
-    });
-    // 搜不到时的空态：只在这一刻出现（不搜时的空白另有含义）。
-    let empty = Element::row()
-        .cross(Align::Center)
-        .height(card::ROW_H)
-        .padding_xy(16, 0)
-        .child(
-            Element::label("（没有匹配的资源包）")
-                .font_size(tokens::FONT_MD)
-                .fg(to_color(tokens::TEXT_SECONDARY)),
-        )
-        .visible_when(move || {
-            !search.get().trim().is_empty()
-                && !rows_sig
-                    .get()
-                    .iter()
-                    .any(|r| remote_matches(r, &search.get()))
-        });
-
     let (title, body, exp) = FeatureCard::new("官方资源下载", expanded)
-        .body(
-            Element::col()
-                .fill()
-                .spacing(0)
-                .child(search_row)
-                .child(Element::leaf().height(GAP))
-                .child(status_row)
-                .child(Element::leaf().height(GAP))
-                .child(rows)
-                .child(empty),
-        )
+        .body_fn({
+            // ★ 惰性正文：收起时搜索行 / 状态行 / 包列表 / 空态**整棵不建**（这张卡的
+            // 列表是整页最重的一块）。闭包要 `'static` ⇒ 只捕获可复制的句柄：信号是
+            // `Copy`、`StoreState` 与 `Sender` 是 `Clone`，闭包里各自 clone 一份即可。
+            // ★ 搜索框的信号是**同一个**（`search`）：收起再展开，搜索词还在。
+            let store_c = store.clone();
+            let sender_c = sender.clone();
+            move || {
+                // ① 搜索行（40px，输入框吃满）。
+                let search_row = Element::row()
+                    .height(card::ROW_H)
+                    .cross(Align::Center)
+                    .padding_xy(16, 0)
+                    .child(search_box(search).width_match().height(CONTROL_H));
+
+                // ② 状态行：红字摘要（长错误尾部截断）+ 灰字来源 + 刷新。来源切换在设置页「高级」卡。
+                // ★ `sender_c` 是外层 `Fn` 闭包捕获的变量，`move` 闭包不能直接把它搬走
+                // （E0507）⇒ 先在本次调用里 clone 出局部副本，再交给内层 `move` 闭包。
+                let sender_r = sender_c.clone();
+                let refresh = {
+                    let sender = sender_r.clone();
+                    move |_ctx: &mut EventCtx| {
+                        if let Some(s) = &sender {
+                            let _ = s.send(UiMsg::StoreAction(StoreAction::RefreshCatalog {
+                                source: source.get(),
+                            }));
+                        }
+                    }
+                };
+                let status_row = Element::row()
+                    .spacing(GAP)
+                    .cross(Align::Center)
+                    .height(card::ROW_H)
+                    .padding_xy(16, 0)
+                    .child(
+                        Element::label_signal(store_c.status)
+                            .font_size(tokens::FONT_MD)
+                            .fg(to_color(tokens::TEXT_ACCENT))
+                            .weight(1.0)
+                            .max_lines(1)
+                            .truncate(Truncate::End),
+                    )
+                    .child(source_hint(source))
+                    .child(
+                        btn("刷新")
+                            .enabled_when(move || !busy.get())
+                            .on_click(refresh),
+                    );
+
+                // ③ 每一枚包一行（后台事件改信号 → 只重建这些行；搜索交给每行自己的可见性）。
+                let sender_rows = sender_c.clone();
+                let rows = Element::host_signal(rows_sig, move |row: StorePackRow| {
+                    store_row(row, sender_rows.clone(), source, download, search, busy)
+                });
+                // 搜不到时的空态：只在这一刻出现（不搜时的空白另有含义）。
+                let empty = Element::row()
+                    .cross(Align::Center)
+                    .height(card::ROW_H)
+                    .padding_xy(16, 0)
+                    .child(
+                        Element::label("（没有匹配的资源包）")
+                            .font_size(tokens::FONT_MD)
+                            .fg(to_color(tokens::TEXT_SECONDARY)),
+                    )
+                    .visible_when(move || {
+                        !search.get().trim().is_empty()
+                            && !rows_sig
+                                .get()
+                                .iter()
+                                .any(|r| remote_matches(r, &search.get()))
+                    });
+
+                Element::col()
+                    .fill()
+                    .spacing(0)
+                    .child(search_row)
+                    .child(Element::leaf().height(GAP))
+                    .child(status_row)
+                    .child(Element::leaf().height(GAP))
+                    .child(rows)
+                    .child(empty)
+            }
+        })
         .build_title_row(col1_w, card::INDENT_CARD);
     Element::col()
         .child(title)

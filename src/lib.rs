@@ -1,7 +1,7 @@
 //! CurSeen 2.0 UI 库
 
 // ★ `#[implement]` 宏生成的代码引用绝对路径 `::windows_core::*`，
-//   因此 crate 根必须有这个别名（windows 0.62 的 `windows::core` 就是它）。
+// 因此 crate 根必须有这个别名（windows 0.62 的 `windows::core` 就是它）。
 extern crate windows_core;
 
 pub mod app;
@@ -53,19 +53,33 @@ pub fn run() {
     }
 
     // ★ 只有首实例才做这项补恢复：二次实例在首实例仍隐藏指针时看到标记，
-    //   若在这里恢复就会把正在使用的特效光标弄回来。
+    // 若在这里恢复就会把正在使用的特效光标弄回来。
     crate::platform::hide_cursor::restore_after_crash();
     // ★ 配置落盘的「父目录 fsync」实现在这里注入（`core` 不得碰 Win32，见
-    //   `core::config::DIR_SYNC` 的注释）。必须在**读配置之前**——`Config::load()`
-    //   里的迁移会立刻写盘，那次写盘同样该是耐久的。
+    // `core::config::DIR_SYNC` 的注释）。必须在**读配置之前**——`Config::load()`
+    // 里的迁移会立刻写盘，那次写盘同样该是耐久的。
     crate::core::config::set_dir_sync(crate::platform::win_util::sync_dir);
 
-    let mut config = Config::load().unwrap_or_default();
+    // ★ 配置保护：已有文件读取重试耗尽，或坏文件无法先备份时，`load()` 返回 Err。
+    // 这里必须置只读标志，避免内存中的出厂值在后续 save() 时覆盖尚未保护的原文件。
+    // 首次启动创建配置失败也会走到这里；只读是保守降级，宁可本次不落盘也不冒险覆盖。
+    let mut config = match Config::load() {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            log::error!("配置加载或坏文件备份失败，本次以只读模式启动，原配置不会被覆盖：{e}");
+            crate::core::config::set_config_read_only();
+            Config {
+                color_hex_v2: true,
+                resolution_order_v2: true,
+                ..Config::default()
+            }
+        }
+    };
     // 虚拟键盘 2.2 → 2.3：旧单文件方案的控件值迁到风格覆盖。
     let vk_root = crate::core::paths::asset_dir("VirtualKeyboards");
     let catalog = crate::modules::virtual_keyboard::registry::load_catalog(&vk_root);
     // ★ 资产诊断必须开口说话：坏文件、id 冲突过去只在面板里汇总成一句
-    //   "n 个资源未加载"（面板没开就彻底静默）。启动日志里给出具体文件名与原因。
+    // "n 个资源未加载"（面板没开就彻底静默）。启动日志里给出具体文件名与原因。
     for diag in &catalog.diagnostics {
         log::warn!(
             "虚拟键盘资产未加载：[{}] {} ← {}：{}",
@@ -103,7 +117,7 @@ pub fn run() {
     // 用 `WH_KEYBOARD_LL` / `WH_MOUSE_LL` 而不是轮询 `GetCursorPos`：轮询拿不到按键、
     // 拿不到点击，而且 4ms 一跳会持续唤醒 CPU（实测空闲 ~0.7%）。钩子是事件驱动，
     // 不产生任何空闲开销。
-    // ★ 鼠标钩子按需装卸（2026-10-24）：没有鼠标功能时它根本不该被系统调用。
+    // ★ 鼠标钩子按需装卸：没有鼠标功能时它根本不该被系统调用。
     let (event_tx, event_rx) = std::sync::mpsc::channel();
     let hook = match InputHook::start(event_tx) {
         Ok(h) => {

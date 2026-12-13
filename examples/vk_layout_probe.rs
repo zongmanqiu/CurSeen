@@ -33,11 +33,8 @@ fn main() {
         .join("vk_layout_probe");
     std::fs::create_dir_all(&out_dir).expect("建输出目录");
 
-    let pairs = [
-        ("mouse_1", "keymouse_dark"),
-        ("mouse_2", "keymouse_dark"),
-        ("mouse_3", "keymouse_dark"),
-    ];
+    // 鼠标造型只存布局器零件库，磁盘仅留 mouse_1 作渲染夹具。
+    let pairs = [("mouse_1", "keymouse_dark")];
 
     for (layout, style) in pairs {
         let mut cfg = Config::default();
@@ -241,19 +238,13 @@ fn zlib_compress(data: &[u8]) -> Vec<u8> {
             break;
         }
     }
-    let mut adler = 1u32;
     const P: u32 = 65521;
-    for &b in data {
-        adler = (adler + b as u32) % P;
-    }
-    // 上面 adler 需按 s1/s2 两条累加，重算：
     let mut s1 = 1u32;
     let mut s2 = 0u32;
     for &b in data {
         s1 = (s1 + b as u32) % P;
         s2 = (s2 + s1) % P;
     }
-    let _ = adler;
     out.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
     out
 }

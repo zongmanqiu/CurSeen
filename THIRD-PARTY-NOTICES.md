@@ -105,12 +105,22 @@ CurSeen 自身是单一许可证（AGPL-3.0），不存在这个问题。
 | `assets/VirtualKeyboards/styles/skin-ddnet/kitty_twintri.svg`（虚拟键盘「皮肤图」键帽底图：DDNet 皮肤 `kitty_twintri` 的矢量件） | CC0 | 作者 **Ravie**；皮肤页 <https://ddnet.org/skins/skin/kitty_twintri.png> |
 | `assets/VirtualKeyboards/styles/skin-ddnet/kirby_yoshi.svg`（虚拟键盘「皮肤图」键帽底图：DDNet 皮肤 `kirby_yoshi` 的矢量件） | CC BY | 作者 **Matrose l_I**；皮肤页 <https://ddnet.org/skins/skin/community/kirby_yoshi.png>；许可 URI <https://creativecommons.org/licenses/by/4.0/> |
 | `assets/VirtualKeyboards/styles/skin-ddnet/P_Panda_OneTwo.svg`（虚拟键盘「皮肤图」键帽底图：DDNet 皮肤 `P_Panda_OneTwo` 的矢量件） | CC BY | 作者 **宝娟我嗓zi**；皮肤页 <https://ddnet.org/skins/skin/community/P_Panda_OneTwo.png>；许可 URI <https://creativecommons.org/licenses/by/4.0/> |
+| `assets/KeyboardPet/skins/froghat.png`（键盘桌宠形象：DDNet 皮肤 `froghat` 的原始 256×128 图集） | CC0 | 作者 **Meyumie**；皮肤页 <https://ddnet.org/skins/skin/community/froghat.png> |
+| `assets/KeyboardPet/skins/generic.png`（键盘桌宠形象：DDNet 皮肤 `generic` 的原始 256×128 图集） | CC0 | 作者 **Themix**；皮肤页 <https://ddnet.org/skins/skin/community/generic.png> |
+| `assets/KeyboardPet/skins/kirby_yoshi.png`（键盘桌宠形象：DDNet 皮肤 `kirby_yoshi` 的原始 256×128 图集） | CC BY | 作者 **Matrose l_I**；皮肤页 <https://ddnet.org/skins/skin/community/kirby_yoshi.png>；许可 URI <https://creativecommons.org/licenses/by/4.0/> |
+| `assets/KeyboardPet/skins/P_Panda_OneTwo.png`（键盘桌宠形象：DDNet 皮肤 `P_Panda_OneTwo` 的原始 256×128 图集） | CC BY | 作者 **宝娟我嗓zi**；皮肤页 <https://ddnet.org/skins/skin/community/P_Panda_OneTwo.png>；许可 URI <https://creativecommons.org/licenses/by/4.0/> |
+| `assets/KeyboardPet/skins/twintri.png`（键盘桌宠形象：DDNet 皮肤 `kitty_twintri` 的高清图集） | CC0 | 作者 **Ravie**；皮肤页 <https://ddnet.org/skins/skin/kitty_twintri.png> |
+| `assets/KeyboardPet/skins/default.png`（键盘桌宠形象：DDNet 官方 `default` 图集） | zlib | 作者 **Magnus Auvinen**；随 DDNet 源码 `data/skins/default.png` 分发（`licenses/` 无单独文案，许可随 DDNet 客户端源码的 LICENSE） |
 
 > CC0 1.0 不要求署名，但本包仍随附其全文（`licenses/CC0-1.0.txt`）与来源声明——
 > 便于接收者核验素材出处。素材清单与格式说明见 `assets/Sounds/README.md`。
 >
 > 皮肤 5 件 SVG **各自**带 Dublin Core 署名元数据（`dc:creator` / `dc:rights` / `dc:source`，
 > 值是 DDNet 线上索引原样给的串），拷走单个文件署名也不会丢。
+>
+> 键盘桌宠的 4 件 DDNet 皮肤 PNG（`KeyboardPet/skins/{froghat,generic,kirby_yoshi,P_Panda_OneTwo}.png`）
+> 是**官方原图直接下载**的 256×128 图集，PNG 里没有可嵌的署名位——署名义务由本表承担
+> （CC BY 的两件必须随包保留作者与许可 URI，见 `assets/KeyboardPet/README.md` 的皮肤表）。
 >
 > 两套 ddnet 主题的素材都是**按许可挑进项目**的：地图只收许可明确的**游戏画面截图**
 > （不是地图源文件，仅用作键帽底图），皮肤只收 DDNet 官方皮肤库里 CC0 / CC BY 的矢量件；

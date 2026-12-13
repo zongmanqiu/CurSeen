@@ -4,29 +4,29 @@
 //!
 //! ```text
 //! <id>_<version>.zip
-//! └─ <id>/                ← v2：解压到 assets/lua/scripts/ 后就是稳定包文件夹
-//!    ├─ pack.json         { id, name, version, layout: 2, files: [...] }
-//!    ├─ *.lua             ← 脚本平铺在包根
-//!    ├─ <tool_dest>/…     ← 官方工具（如有）
-//!    └─ info/{LICENSE,README.md,HISTORY.md}
+//! └─ <id>/ ← v2：解压到 assets/lua/scripts/ 后就是稳定包文件夹
+//! ├─ pack.json { id, name, version, layout: 2, files: [...] }
+//! ├─ *.lua ← 脚本平铺在包根
+//! ├─ <tool_dest>/… ← 官方工具（如有）
+//! └─ info/{LICENSE,README.md,HISTORY.md}
 //! ```
 //!
 //! ★ 安装 = **整个文件夹替换**：`scripts/<id>/` 旧文件夹先挪进暂存区，新文件夹落到原位。
-//!   脚本 id（`scripts/<id>/x`）跨版本不变，用户参数/快捷键不会因为升级换目录而失联。
-//!   只支持这一种格式；旧 v1 包（zip 根放 `files/`）直接拒收。
+//! 脚本 id（`scripts/<id>/x`）跨版本不变，用户参数/快捷键不会因为升级换目录而失联。
+//! 只支持这一种格式；旧 v1 包（zip 根放 `files/`）直接拒收。
 //!
 //! # 安全面的三条（都在**动手之前**判）
 //!
 //! 1. 清单里的每个路径都是**相对包文件夹**的安全路径——`..`、绝对路径、盘符一律拒。
-//!    `unzip` 那层已经拦过路径逃逸，这里是第二道。
+//! `unzip` 那层已经拦过路径逃逸，这里是第二道。
 //! 2. 包内文件集合必须与 `pack.json` 的 `files` **完全一致**（多一个少一个都拒）：
-//!    否则"卸载"会漏删、"安装"会带进没登记的东西。
+//! 否则"卸载"会漏删、"安装"会带进没登记的东西。
 //! 3. 首次安装时目标文件夹已存在、且不是本包管理的 ⇒ 拒（那是用户自己的目录）；
-//!    全部检查通过后才开始搬文件夹，所以"拒"的时候目录一个字节都没动。
+//! 全部检查通过后才开始搬文件夹，所以"拒"的时候目录一个字节都没动。
 //!
 //! # 不做 sha256
 //!
-//! 用户口径（2026-10-28）："哈希值我感觉不用了，文件太多"——升级判断只看包名 + 版本号。
+//! 用户口径："哈希值我感觉不用了，文件太多"——升级判断只看包名 + 版本号。
 //! 完整性仍然有两道：下载层校验 `Content-Length`，解压层逐条目校验 **zip CRC**。
 //! sha256 能多挡的只有"HTTPS 之后仍被换包"，接受这个残余风险（官方双镜像 + HTTPS）。
 
@@ -182,16 +182,27 @@ pub fn valid_version(s: &str) -> bool {
             .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// `a` 是否比 `b` 新。
+/// 比较两个十进制版本段：先去前导零、再按位数与字典序比较，避免超长段
+/// `parse::<u64>()` 溢出后被静默当成 0。
+fn cmp_version_part(a: &str, b: &str) -> std::cmp::Ordering {
+    let a = a.trim_start_matches('0');
+    let b = b.trim_start_matches('0');
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+/// `a` 是否比 `b` 新。非法段按 0 处理（调用方应先用 [`valid_version`] 拒绝）。
 pub fn version_newer(a: &str, b: &str) -> bool {
-    let pa: Vec<u64> = a.split('.').filter_map(|p| p.parse().ok()).collect();
-    let pb: Vec<u64> = b.split('.').filter_map(|p| p.parse().ok()).collect();
+    let pa: Vec<&str> = a.split('.').collect();
+    let pb: Vec<&str> = b.split('.').collect();
     let n = pa.len().max(pb.len());
     for i in 0..n {
-        let x = pa.get(i).copied().unwrap_or(0);
-        let y = pb.get(i).copied().unwrap_or(0);
-        if x != y {
-            return x > y;
+        let x = pa.get(i).copied().unwrap_or("0");
+        let y = pb.get(i).copied().unwrap_or("0");
+        if cmp_version_part(x, y) == std::cmp::Ordering::Greater {
+            return true;
+        }
+        if cmp_version_part(x, y) == std::cmp::Ordering::Less {
+            return false;
         }
     }
     false
@@ -296,7 +307,7 @@ fn safe_record_rel(rel: &str) -> Option<PathBuf> {
 /// 读已装的包：只认**包目录里的记录**。
 ///
 /// ★ 不再有全局记录目录——"装了什么"就写在装它的那个目录里，
-///   与 RuPix 把 metadata.json 放进解码器目录同一思路。
+/// 与 RuPix 把 metadata.json 放进解码器目录同一思路。
 pub fn installed_packs(assets_root: &Path) -> Vec<InstalledPack> {
     let mut out = Vec::new();
     let base = assets_root.join("scripts");
@@ -309,10 +320,22 @@ pub fn installed_packs(assets_root: &Path) -> Vec<InstalledPack> {
             let rec = path.join(RECORD_NAME);
             if let Ok(text) = std::fs::read_to_string(&rec) {
                 match PackManifest::parse(&text) {
-                    Ok(manifest) => out.push(InstalledPack {
-                        manifest,
-                        record: Some(rec),
-                    }),
+                    Ok(manifest)
+                        if path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|name| name == manifest.id) =>
+                    {
+                        out.push(InstalledPack {
+                            manifest,
+                            record: Some(rec),
+                        })
+                    }
+                    Ok(manifest) => log::warn!(
+                        "跳过已装包记录 {}：目录名与 id「{}」不一致",
+                        rec.display(),
+                        manifest.id
+                    ),
                     Err(err) => log::warn!("跳过已装包记录 {}：{err}", rec.display()),
                 }
             }
@@ -456,9 +479,9 @@ fn install_v2_folder(staging: &Path, assets_root: &Path) -> Result<InstallReport
         })
         .unwrap_or_default();
     // ★ `listed` 在上方"pack.json 预检"里已逐条过过 `safe_package_rel`（不过即整单拒绝），
-    //   这里直接复用那份已验证集合拼装目标路径——不再二次清洗，也就没有 unwrap 的位置。
-    //   （旧写法对同一批路径再跑一次 `safe_package_rel(rel).unwrap()`，单看这一行像
-    //   "清单混进非法路径就 panic"，实际不可达，但隐式契约不该靠读者翻 60 行上文。）
+    // 这里直接复用那份已验证集合拼装目标路径——不再二次清洗，也就没有 unwrap 的位置。
+    // （旧写法对同一批路径再跑一次 `safe_package_rel(rel).unwrap()`，单看这一行像
+    // "清单混进非法路径就 panic"，实际不可达，但隐式契约不该靠读者翻 60 行上文。）
     let mut new_set = BTreeSet::new();
     for p in &listed {
         new_set.insert(Path::new("scripts").join(&manifest.id).join(p));
@@ -561,16 +584,31 @@ pub fn uninstall(id: &str, assets_root: &Path) -> Result<usize, String> {
         return Err(format!("没有「{id}」的安装记录（可能是手动放进来的脚本）"));
     };
     let mut removed = 0usize;
+    let mut failed = Vec::new();
     for rel in &pack.manifest.files {
         let Some(p) = safe_record_rel(rel) else {
             log::warn!("卸载 {id}：跳过不合法路径 {rel}");
             continue;
         };
+        // 记录必须绑定本包目录，避免损坏/篡改的 pack.json 借卸载删掉别的包。
+        if p.components().nth(1).and_then(|c| c.as_os_str().to_str()) != Some(id) {
+            failed.push(format!("{rel}（不属于包 {id}）"));
+            continue;
+        }
         let target = assets_root.join(&p);
-        if std::fs::remove_file(&target).is_ok() {
-            removed += 1;
+        match std::fs::remove_file(&target) {
+            Ok(()) => removed += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => failed.push(format!("{rel}：{e}")),
         }
         prune_empty_dirs(target.parent(), assets_root);
+    }
+    if !failed.is_empty() {
+        // 保留安装记录：文件被占用/权限不足时用户还能重试，不能报告“已卸载”后丢失入口。
+        return Err(format!(
+            "部分文件未能删除，安装记录已保留：{}",
+            failed.join("；")
+        ));
     }
     if let Some(rec) = &pack.record {
         let _ = std::fs::remove_file(rec);
@@ -641,7 +679,7 @@ mod tests {
     /// 官方特效包 / 工具脚本包 / AI 包在真实 v2 契约下安装 → 逐一卸载 →
     /// 只删记录里登记的文件、安装记录一并消失、用户与出厂脚本一个不动、
     /// 包目录自底向上清空。GUI 两段式确认已有 ui/pages/store.rs 的测试锁，
-    /// 本条锁的是文件系统那半（§6 验收的磁盘残留核对）。
+    /// 本条锁的是文件系统那半。
     #[test]
     fn uninstall_removes_only_recorded_files_across_three_pack_shapes() {
         let root = tmpdir("uninstall3");
@@ -772,6 +810,13 @@ mod tests {
         assert!(!version_newer("1.2", "1.2.0"), "缺段按 0");
         assert!(version_newer("1.2.1", "1.2"));
         assert!(!version_newer("0.9", "1.0"));
+        let huge = "999999999999999999999999999999";
+        assert!(
+            version_newer(format!("2.{huge}").as_str(), "2.1"),
+            "超长数字段不能溢出后当 0"
+        );
+        assert!(!version_newer("2.1", format!("2.{huge}").as_str()));
+        assert!(!version_newer("2.0001", "2.1"), "前导零按数值比较");
     }
 
     /// v2 包 = 整个包文件夹替换；同目录下别的脚本（用户脚本/内置音效）一个不许动。

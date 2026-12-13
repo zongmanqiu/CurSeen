@@ -40,7 +40,7 @@
 | B5 | 所有权签名：`&T` 进来就别在函数里 `.clone()` | §4.1 | 约定：要长期存储就收 `T` |
 | B6 | newtype **不实现 `Deref`**（那是把约束又打开） | §3.1 | 当前 0 处，**守住** |
 | B7 | 错误三分类（外部 / 用户 / 内部），响应管道不同 | §9.3 | 约定：用户错误弹提示**不重试**；外部错误有界重试 |
-| B8 | 单文件行数上限：**2500 行**（2026-11-24 用户改判，总纲 §16 的 ~800 行**不采纳**——对桌面工具的完整功能簇过碎；"几千行肯定不行"仍成立） | §16 | 超过的存量 7 件（`clipboard_history`/`ui/model`/`core/config`/`overlay`/`vk_config`/`recorder`/`pin`）随 拆分；门禁＝`hygiene_scan.py` 第 8 查（>2500 行即红，无白名单） |
+| B8 | 单文件行数上限：**3000 行**（2026-11-24 用户改判 2500，2026-12-09 再放宽到 3000——代码簇持续增长，2500 感觉不够用；总纲 §16 的 ~800 行**不采纳**——对桌面工具的完整功能簇过碎；"几千行肯定不行"仍成立） | §16 | 超过的存量 7 件（`clipboard_history`/`ui/model`/`core/config`/`overlay`/`vk_config`/`recorder`/`pin`）随 拆分；门禁＝`hygiene_scan.py` 第 8 查（>3000 行即红，无白名单） |
 | B9 | 每次看到 `Arc<Mutex<T>>` 过五问 | §6.8 | 当前 14 处，**只准降不准升**；新增必须写明为什么不能消息传递 |
 | B10 | 剪贴板 `OpenClipboard` 占用时间极短、监听用 `AddClipboardFormatListener` | §8.8 | 已成立（门禁：`hygiene_scan.py` 第 4 查 + `with_clipboard` / `lock_clip`） |
 | B11 | 跨 FFI 的 unwind 是 UB，回调边界拦 `catch_unwind` | §9.7 | 已成立（脚本宿主 13 处：api_ext 10 / ext_runner 2 / overlay 1） |

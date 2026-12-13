@@ -28,6 +28,8 @@ pub(crate) fn drawing_only() -> Runtime {
     let mut cfg = Config::default();
     cfg.drawing.enabled = true;
     cfg.key_display.enabled = false;
+    // ★ 出厂默认整体开桌宠后（2026-12-11），"全关"语义要显式关掉它。
+    cfg.keyboard_pet.enabled = false;
     let mut rt = Runtime::new(cfg);
     rt.set_screen(ScreenRect {
         x: 0,
@@ -84,6 +86,12 @@ pub(crate) fn mouse_up(x: i32, y: i32) -> InputEvent {
 pub(crate) struct RecordingCanvas {
     pub actual_dpi: f32,
     pub fill_circles: Vec<(f32, f32, f32)>, // (cx, cy, r)，逻辑像素
+    /// `draw_image` 调用次数（平滑采样路径）。
+    pub images: usize,
+    /// `draw_image_nearest` 调用次数（像素图路径，见 `DrawList::pixel_image`）。
+    pub nearest_images: usize,
+    /// `draw_image_rotated` 调用次数（补丁 101，旋转贴图）。
+    pub rotated_images: usize,
 }
 
 impl RecordingCanvas {
@@ -91,6 +99,9 @@ impl RecordingCanvas {
         Self {
             actual_dpi,
             fill_circles: Vec::new(),
+            images: 0,
+            nearest_images: 0,
+            rotated_images: 0,
         }
     }
 }
@@ -153,6 +164,28 @@ impl windui::render::Canvas for RecordingCanvas {
         _r: f32,
         _o: f32,
     ) {
+        self.images += 1;
+    }
+    fn draw_image_nearest(
+        &mut self,
+        _img: &windui::render::image::Image,
+        _dst: windui::geometry::Rect,
+        _fit: windui::render::image::Fit,
+        _r: f32,
+        _o: f32,
+    ) {
+        self.nearest_images += 1;
+    }
+    fn draw_image_rotated(
+        &mut self,
+        _img: &windui::render::image::Image,
+        _dst: windui::geometry::Rect,
+        _fit: windui::render::image::Fit,
+        _r: f32,
+        _o: f32,
+        _angle_turns: f32,
+    ) {
+        self.rotated_images += 1;
     }
     fn draw_text(
         &mut self,

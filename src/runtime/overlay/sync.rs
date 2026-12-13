@@ -1,5 +1,3 @@
-// 本文件由 从 overlay.rs 纯移动拆出（零行为改动）。
-
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -16,10 +14,10 @@ use super::*;
 ///
 /// 判据（都在 `Runtime` 上，这里只做决策不重写逻辑）：
 /// - [`GifRegion`](MouseMode::GifRegion)：`gif_interaction_enabled()` 且没有我们的
-///   独立顶层窗压在上面。优先级最高——录屏选区框内要穿透操作被录应用，而 8 手柄与
-///   边框带得收得到鼠标，只能靠 NCHITTEST 选点。
+/// 独立顶层窗压在上面。优先级最高——录屏选区框内要穿透操作被录应用，而 8 手柄与
+/// 边框带得收得到鼠标，只能靠 NCHITTEST 选点。
 /// - [`Interactive`](MouseMode::Interactive)：`LayerSession::click_through` 判"关闭"
-///   （标注 / 截图区域选择中），整窗收鼠标。
+/// （标注 / 截图区域选择中），整窗收鼠标。
 /// - [`Transparent`](MouseMode::Transparent)：其余一切，照旧置 `WS_EX_TRANSPARENT`。
 ///
 /// 只在模式真正翻转时调一次 `ctx.set_click_through`（鼠标事件约 1000 条/秒，稳定态
@@ -27,23 +25,23 @@ use super::*;
 /// （否则下一帧前用户看不到可拖的手柄）。
 /// 三态决策的**纯函数**（可测）：给定 Runtime 状态，此刻覆盖层该是哪种鼠标模式。
 ///
-/// 抽出来的理由：2026-10-01 的"长截图就绪态拖不动"正是决策埋在 `sync_mouse_mode`
+/// 抽出来的理由：的"长截图就绪态拖不动"正是决策埋在 `sync_mouse_mode`
 /// （要 `EventCtx`，测不了）里漏掉的——回归锁 `mouse_mode_covers_every_draggable_stream`
 /// 直接钉住"每一条可拖流都必须落在 `GifRegion`"。
 pub(crate) fn mouse_mode_for(rt: &Runtime) -> MouseMode {
     // ★ 合并判据（GIF 选框交互 **或** 长截图就绪态选框）：只认"此刻有可拖选区挂着"。
-    //   2026-10-01 实测翻车：只写 `gif_interaction_enabled()` 时，长截图就绪态落到
-    //   `Transparent`，窗口带着 `WS_EX_TRANSPARENT`——OS 把鼠标直接给下层窗口，
-    //   NCHITTEST 闭包**根本不会被问**，`zone_at_rt`/拖拽路由全成摆设（用户口径：
-    //   "选框结束后无法调整"）。与 2026-09-20 GIF 的翻车是同一个病：门在窗口级穿透，
-    //   不在事件路由。
+    // 实测翻车：只写 `gif_interaction_enabled()` 时，长截图就绪态落到
+    // `Transparent`，窗口带着 `WS_EX_TRANSPARENT`——OS 把鼠标直接给下层窗口，
+    // NCHITTEST 闭包**根本不会被问**，`zone_at_rt`/拖拽路由全成摆设（用户口径：
+    // "选框结束后无法调整"）。与 GIF 的翻车是同一个病：门在窗口级穿透，
+    // 不在事件路由。
     if rt.drag_interaction_enabled() {
         // ★ 不再叠 `!overlay_yields_to_our_windows()`。
-        //   控制面板默认开机就开，若把"面板开着"挡在外面，NCHITTEST 永远
-        //   收不到 → 手柄/边框悬停光标不变、也拖不动（2026-09-20 实测翻车）。框内/框外
-        //   的穿透本来就由 `on_nchit` 钩子逐点回 HTTRANSPARENT 保证，面板开不开不影响
-        //   "边框可拖 + 框内穿透"；录制中断由 `gif_interaction_enabled()` 里的
-        //   `!gif_armed()` 到位。
+        // 控制面板默认开机就开，若把"面板开着"挡在外面，NCHITTEST 永远
+        // 收不到 → 手柄/边框悬停光标不变、也拖不动（实测翻车）。框内/框外
+        // 的穿透本来就由 `on_nchit` 钩子逐点回 HTTRANSPARENT 保证，面板开不开不影响
+        // "边框可拖 + 框内穿透"；录制中断由 `gif_interaction_enabled()` 里的
+        // `!gif_armed()` 到位。
         MouseMode::GifRegion
     } else if !rt.layer().click_through(rt.overlay_yields_to_our_windows()) {
         // `LayerSession::click_through` 为 false = 标注 / 截图区域选择正占着鼠标。
@@ -86,12 +84,12 @@ pub(crate) fn sync_mouse_mode(
 /// # 为什么判据是"选框在不在"，而不是一条一次性的开窗请求
 ///
 /// 控件条的**语义**就是"选框的附属物"：选框在，它才该在。用一次性请求会漏掉两种情形，
-/// 两种都在 2026-09-20 的实测里出现过：
+/// 两种都在的实测里出现过：
 ///
 /// 1. 请求只在**有 UI 消息**时被读走，而确认选框那条路径（区域窗直接调
-///    `Runtime::confirm_snap`）不产生 UI 消息 → 控件条有时不出现；
+/// `Runtime::confirm_snap`）不产生 UI 消息 → 控件条有时不出现；
 /// 2. `gif_sel` 被快捷键清掉时窗口不会跟着关 → 屏幕上留着一排**点了没反应**的按钮
-///    （`toggle_gif_from_bar` 看到 `gif_sel` 为空就静默返回）。
+/// （`toggle_gif_from_bar` 看到 `gif_sel` 为空就静默返回）。
 ///
 /// 改成状态驱动之后，两个调用点（通道回调 + 250ms 对账）都只是"对账"，重复调用无副作用。
 ///
@@ -105,9 +103,9 @@ pub(crate) fn sync_gif_bar(
     open_rec: &Cell<bool>,
     open_scroll: &Cell<bool>,
 ) {
-    // ★ 两条流的控件条是**两个独立窗口**（2026-10-09 双条共存，用户要求 GIF 选框与
-    //   长截图选框可以同时挂着、各自的按钮条都要在）：各对各的账，一条的状态不影响
-    //   另一条。窗口的开/关由各模式自己的标题寻址（`bar_title`）。
+    // ★ 两条流的控件条是**两个独立窗口**（双条共存，用户要求 GIF 选框与
+    // 长截图选框可以同时挂着、各自的按钮条都要在）：各对各的账，一条的状态不影响
+    // 另一条。窗口的开/关由各模式自己的标题寻址（`bar_title`）。
 
     // ── 录制条（GIF / 选区 MP4） ──
     let want_rec = rt.borrow().gif_selection().is_some();
@@ -115,7 +113,7 @@ pub(crate) fn sync_gif_bar(
         open_rec.set(want_rec);
         if want_rec {
             // ★ 先 drop 借用再开窗：开窗会再 `borrow_mut()`（Rust 2021 的经典坑，
-            //   本项目已在 `pin_req` / `take_rec_toast` 两处踩过并写成注释）。
+            // 本项目已在 `pin_req` / `take_rec_toast` 两处踩过并写成注释）。
             layer::gif_bar::open(ctx, rt, layer::gif_bar::BarMode::Rec);
         } else {
             log::info!("GIF 控件条收起");
@@ -143,7 +141,7 @@ pub(crate) fn sync_gif_bar(
 /// 条不在正确位置/尺寸就 `SetWindowPos` 追过去。
 ///
 /// ★ 幂等：`bar_rect` 不变时一次 API 都不调（`FindWindowW` 也省了）。只在选框移动/
-///   缩放导致目标矩形变化时才发一次重定位。
+/// 缩放导致目标矩形变化时才发一次重定位。
 pub fn sync_gif_bar_geometry(
     rt: &Rc<RefCell<Runtime>>,
     last_rec: &Cell<(i32, i32, i32, i32)>,
@@ -222,23 +220,43 @@ pub(crate) fn sync_bar_geometry(
 /// 而裁剪快捷键**跟"刚录的那段"毫无关系**，收掉边框只会让用户莫名其妙地丢掉刚框好的区域。
 ///
 /// ★ `close_gif_bar()` 会再 `borrow_mut()`（它还要推消息），所以这次借用必须先结束 ——
-///   与 `take_pin_request` / `take_rec_toast` 两处是同一个坑（Rust 2021 的 `if let`
-///   临时量活到语句末尾）。
+/// 与 `take_pin_request` / `take_rec_toast` 两处是同一个坑（Rust 2021 的 `if let`
+/// 临时量活到语句末尾）。
 pub(crate) fn open_gif_trim(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, what: TrimRequest) {
+    // `.single` 会丢弃“再开一份”的内容请求。已开着时不再构造一个新 core 并假装成功，
+    // 而是明确告诉用户在现有窗口里打开目标文件；重复快捷键仍只聚焦旧窗、保留编辑进度。
+    let (kind, explicit_path) = match &what {
+        TrimRequest::Blank(k) => (*k, None),
+        TrimRequest::Last(k) => (*k, None),
+        TrimRequest::Path(k, p) => (*k, Some(p.clone())),
+    };
+    let already = rt.borrow().trim_kind_open(kind)
+        || match kind {
+            TrimKind::Gif => layer::gif_trim::window_exists(),
+            TrimKind::Mp4 => layer::mp4_trim::window_exists(),
+        };
+    if already {
+        if explicit_path.is_some() || matches!(what, TrimRequest::Last(_)) {
+            rt.borrow_mut()
+                .show_notify("裁剪窗已打开；请在该窗「打开…」中选择另一份文件");
+        }
+        rt.borrow_mut().note_gif_trim_opened();
+        return;
+    }
     // ★ 登记**必须挂在"窗真的开出来了"这一支上**。`last_gif` 读不出来（或那份文件坏掉）
-    //   时 `open()` 返回 `false` 且**一个窗都没建** —— 那时登记就把状态置成了"开着"，
-    //   于是覆盖层**永久**保持穿透、标注输入**永久**挂起（要等用户开一次再关一次裁剪窗
-    //   才能恢复）。与 `close_gif_trim` 成对是这条纪律的全部内容。
+    // 时 `open()` 返回 `false` 且**一个窗都没建** —— 那时登记就把状态置成了"开着"，
+    // 于是覆盖层**永久**保持穿透、标注输入**永久**挂起（要等用户开一次再关一次裁剪窗
+    // 才能恢复）。与 `close_gif_trim` 成对是这条纪律的全部内容。
     match what {
         TrimRequest::Blank(kind) => match kind {
             TrimKind::Gif => {
                 layer::gif_trim::open_blank(ctx, rt);
-                rt.borrow_mut().note_gif_trim_opened();
+                rt.borrow_mut().note_trim_opened(TrimKind::Gif);
             }
             TrimKind::Mp4 => {
                 // `open_blank` 可能不开窗（没录过只提示），所以按返回值登记。
                 if layer::mp4_trim::open_blank(ctx, rt) {
-                    rt.borrow_mut().note_gif_trim_opened();
+                    rt.borrow_mut().note_trim_opened(TrimKind::Mp4);
                 }
             }
         },
@@ -249,7 +267,7 @@ pub(crate) fn open_gif_trim(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, what:
                 };
                 rt.borrow_mut().close_gif_bar();
                 if layer::gif_trim::open(ctx, rt, path) {
-                    rt.borrow_mut().note_gif_trim_opened();
+                    rt.borrow_mut().note_trim_opened(TrimKind::Gif);
                 } else {
                     rt.borrow_mut().show_notify("这个 GIF 打不开，无法裁剪");
                 }
@@ -261,7 +279,7 @@ pub(crate) fn open_gif_trim(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, what:
                 // 与 GIF 同一条语义：从控件条剪刀进来 = "这段录完了，去编辑"，收掉选框。
                 rt.borrow_mut().close_gif_bar();
                 if layer::mp4_trim::open(ctx, rt, path) {
-                    rt.borrow_mut().note_gif_trim_opened();
+                    rt.borrow_mut().note_trim_opened(TrimKind::Mp4);
                 } else {
                     rt.borrow_mut().show_notify("这个 MP4 打不开，无法裁剪");
                 }
@@ -272,14 +290,14 @@ pub(crate) fn open_gif_trim(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, what:
             // （快捷键这条路跟"刚录的那段"毫无关系）。
             TrimKind::Gif => {
                 if layer::gif_trim::open(ctx, rt, path) {
-                    rt.borrow_mut().note_gif_trim_opened();
+                    rt.borrow_mut().note_trim_opened(TrimKind::Gif);
                 } else {
                     rt.borrow_mut().show_notify("这个 GIF 打不开，无法裁剪");
                 }
             }
             TrimKind::Mp4 => {
                 if layer::mp4_trim::open(ctx, rt, path) {
-                    rt.borrow_mut().note_gif_trim_opened();
+                    rt.borrow_mut().note_trim_opened(TrimKind::Mp4);
                 } else {
                     rt.borrow_mut().show_notify("这个 MP4 打不开，无法裁剪");
                 }

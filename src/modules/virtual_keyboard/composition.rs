@@ -64,10 +64,12 @@ pub fn compose(catalog: &VkCatalog, settings: &VirtualKeyboardSettings) -> VkCom
     } else {
         // 布局的旧 `outline` 字段已废弃：颜色完全归 style 管（包括 fill），
         // 布局只提供位置/大小/形状/文字，不再干预填色。
-        let style_id = settings.style.clone();
+        let requested_style = settings.style.clone();
         let style_entry = catalog
-            .style(&style_id)
+            .style(&requested_style)
             .or_else(|| catalog.style("curseen_default"));
+        // 回退后必须使用实际生效的 ID 读取覆盖/图片目录，不能继续拿缺失 ID。
+        let style_id = style_entry.map(|s| s.id.clone()).unwrap_or(requested_style);
         let style = style_entry.map(|s| s.body.clone()).unwrap_or_default();
         let dir = style_entry.and_then(|s| source_dir(&s.source));
         (style, style_id, None, dir)
@@ -201,9 +203,9 @@ pub fn roles_of(_catalog: &VkCatalog, composition: &VkComposition) -> Vec<String
 fn role_rank(role: &str) -> u8 {
     // 面板顺序按用户认得的类别走：按键(父) → 各输入类 → 功能键(含其叶子) → 鼠标恒最后。
     // ★ `key` 必须显式排在前面：它落进 `_ => 100` 时会跑到 mouse 后面，
-    //   用户就看到「鼠标卡在功能键和按键中间」这种莫名其妙的卡片顺序。
+    // 用户就看到「鼠标卡在功能键和按键中间」这种莫名其妙的卡片顺序。
     // ★ 叶子角色（`key.function.escape` 等）要按最长已知前缀取 rank，否则也会落到
-    //   100 而跑到 mouse 后面。
+    // 100 而跑到 mouse 后面。
     if role == "key" {
         return 0;
     }
@@ -304,7 +306,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// ★ 2026-11-22：独立 indicator 让纯 poly 布局也带方向提示，且覆盖 widget 默认值。
+    /// ★ 独立 indicator 让纯 poly 布局也带方向提示，且覆盖 widget 默认值。
     #[test]
     fn standalone_indicator_overrides_widget_and_supports_none() {
         let dir = temp_dir("indicator");

@@ -199,7 +199,7 @@
 | `ctx.mods` | 修饰键表 `{ ctrl, alt, shift, win }`（bool） | `keysound` 角色 |
 | `ctx.key` | 键名字符串（与击键回显同源，如 `"A"` / `"F5"` / `"Space"`） | `keysound` 角色 |
 | `ctx.repeated` | 是否长按自动重复（bool） | `keysound` 角色 |
-| `ctx.dt` | 距上次按键时长（整数毫秒，**当前恒 0**，占位） | `keysound` 角色 |
+| `ctx.dt` | 距上次 KeyDown 的时长（整数毫秒；本次进程首个按键为 0） | `keysound` 角色 |
 
 > `run` 模型脚本**不**刷新 §2 的全局 `host` / `cursor_*` / `elapsed` 等，需要环境信息时
 > 改用 `ctx.role` 或自行维护。

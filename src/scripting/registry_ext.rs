@@ -3,27 +3,26 @@
 //! 与老 `registry.rs`（拖尾/悬浮标特效）同机制，但服务**统一 Lua 框架**：
 //! - **只扫 `assets/lua/`**（递归，支持子目录整理），scanner 把每个文件的相对路径当 id；
 //! - 每个脚本声明：`name`（默认文件名）、`description`、`role`（单值：`image`/`effect`/
-//!   `keysound`/`composite`）、`menu`（image 专用右键子项）、`schema()`（参数声明）。
+//! `keysound`/`composite`）、`menu`（image 专用右键子项）、`schema()`（参数声明）。
 //!
-//! ★ `composite`（2026-09-26）：复合脚本，API 全开放（事件 + 绘制 + 声音），由
-//!   `modules::trail::companion` 常驻宿主运行，运行列表存 `config.lua_ext.composite_active`。
+//! ★ `composite`：复合脚本，API 全开放（事件 + 绘制 + 声音），由
+//! `modules::trail::companion` 常驻宿主运行，运行列表存 `config.lua_ext.composite_active`。
 //!
-//! # role 兼容策略（2026-09-27 起：`scripts/` 下 role 退化为可选）
+//! # role 兼容策略（`scripts/` 下 role 退化为可选）
 //!
 //! `role` 影响开关语义与归宿页，但**不再决定"是否出现"**：
 //! - 声明了 `menu` 的脚本若无 `role` 自动归 `image`（贴图动作语义本就靠 `menu` 表达）；
 //! - **`scripts/` 目录下**无 `role` 的脚本缺省归 `composite`（脚本页可运行卡片）——
-//!   用户把任何特效脚本直接复制进来都能开关运行；
+//! 用户把任何特效脚本直接复制进来都能开关运行；
 //! - **三个特效目录**（`MouseTrail/` `HoverDot/` `ClickFx/`）下无 `role` 的脚本缺省归
-//!   `effect`——目录即挂载点，特效脚本复制到任何目录都不失效；
+//! `effect`——目录即挂载点，特效脚本复制到任何目录都不失效；
 //! - 只有落在上述目录之外、又无 `menu` 又无 `role` 的散件才**告警后跳过**。
 //!
-//! ★★ **归属由目录决定，不在脚本里声明**（2026-09-28 定稿）：`MouseTrail/` `HoverDot/`
+//! ★★ **归属由目录决定，不在脚本里声明**（定稿）：`MouseTrail/` `HoverDot/`
 //! `ClickFx/` 三个目录 = 三个挂载点，**同一份脚本复制到哪个目录，就在哪个下拉里生效**。
 //! 别再往 Manifest 里加"声明挂载点"的字段——加了也不会有人读，只会误导脚本作者。
 //!
-//! # `requires`：外置文件缺了就不出现在菜单里（2026-10-28）
-//!
+//! # `requires`：外置文件缺了就不出现在菜单里
 //! 上面那条禁令针对的是"没人读的所有权声明"。`requires` 不一样，它有**两个**读者
 //! （[`LuaExtRegistry::menu_items`] 的可见性过滤与 `Runtime::lua_ext_menu_items` 那条唯一的
 //! 过滤判据）：脚本声明"我要用哪些外置文件"（相对脚本目录），缺任何一个就不进贴图右键的
@@ -72,9 +71,9 @@ impl ExtSchema {
     ///
     /// 两条刻意的口径：
     /// · 路径解析走 [`super::fs_api::resolve`]——绝对路径 / `..` 一律算"不满足"而不是"顺着
-    ///   路径去找"，与 `ctx.fs`、`ext:proc` 同一条判据，别在这里另写一套相对目录的算法；
+    /// 路径去找"，与 `ctx.fs`、`ext:proc` 同一条判据，别在这里另写一套相对目录的算法；
     /// · **没声明 `requires` 的脚本永远算满足**（不声明 = 不依赖，不能因为字段新加就把
-    ///   所有老脚本从菜单里抹掉）。
+    /// 所有老脚本从菜单里抹掉）。
     pub fn available(&self) -> bool {
         self.requires.iter().all(|rel| {
             super::fs_api::resolve(&self.dir, rel)
@@ -157,20 +156,20 @@ impl LuaExtRegistry {
                             // 老图片脚本：只有 menu 没 role → 贴图动作语义。
                             "image".to_string()
                         } else if id.starts_with("scripts/") {
-                            // ★ `scripts/` 目录下的脚本 role **退化为可选**（2026-09-27）：
-                            //   归属由目录决定，`scripts/` 就是"脚本页可运行卡片"，
-                            //   缺省当 `composite`（常驻运行、API 全开放）。用户把任何
-                            //   特效脚本直接复制进来都应该能开关运行，而不是被扫描器
-                            //   静默丢弃——"看得见、跑不动"里更糟的"连看都看不见"。
+                            // ★ `scripts/` 目录下的脚本 role **退化为可选**：
+                            // 归属由目录决定，`scripts/` 就是"脚本页可运行卡片"，
+                            // 缺省当 `composite`（常驻运行、API 全开放）。用户把任何
+                            // 特效脚本直接复制进来都应该能开关运行，而不是被扫描器
+                            // 静默丢弃——"看得见、跑不动"里更糟的"连看都看不见"。
                             "composite".to_string()
                         } else if id.starts_with("MouseTrail/")
                             || id.starts_with("HoverDot/")
                             || id.starts_with("ClickFx/")
                         {
-                            // ★ 三个特效目录同理（2026-09-28）：目录即挂载点，缺 role
-                            //   的散件缺省当 `effect`——「脚本复制到任何地方都不失效」
-                            //   的最后一块。此前这里会告警后跳过，用户把特效脚本从
-                            //   `scripts/` 拷回 `MouseTrail/` 就直接失效（真机取证抓到）。
+                            // ★ 三个特效目录同理：目录即挂载点，缺 role
+                            // 的散件缺省当 `effect`——「脚本复制到任何地方都不失效」
+                            // 的最后一块。此前这里会告警后跳过，用户把特效脚本从
+                            // `scripts/` 拷回 `MouseTrail/` 就直接失效（真机取证抓到）。
                             "effect".to_string()
                         } else {
                             log::warn!(
@@ -284,11 +283,11 @@ mod tests {
     ///
     /// 三格都有独立判据，分开断言：
     /// · 没声明 `requires` 的脚本永远算满足——不能因为宿主新加了一个字段就把所有老脚本
-    ///   从菜单里抹掉（那才是这次改动最可怕的失效方式）；
+    /// 从菜单里抹掉（那才是这次改动最可怕的失效方式）；
     /// · 缺文件 ⇒ 不满足；把文件放回去 ⇒ 重新扫一次立刻满足（宿主每次右键都重扫，
-    ///   用户放完文件不该要求重启）；
+    /// 用户放完文件不该要求重启）；
     /// · 扫描阶段**不丢弃**：`menu_items()` 照样列它，可见性是消费者的判据
-    ///   （脚本页那列复选框要用 `list()`，东西消失用户就再也找不到）。
+    /// （脚本页那列复选框要用 `list()`，东西消失用户就再也找不到）。
     #[test]
     fn requires_gates_visibility_without_dropping_the_entry() {
         let body = "name = \"取数\"\nrole = \"image\"\nmenu = \"跑一下\"\n\
@@ -344,7 +343,7 @@ mod tests {
             "../outside.exe",
         ] {
             // ★ 反斜杠要按 **Lua 的写法**转义：`\W` `\S` 这些不是合法 Lua 转义序列，
-            //   原样塞进脚本会让整份文件加载失败——那样测到的是"脚本没扫到"，不是判据本身。
+            // 原样塞进脚本会让整份文件加载失败——那样测到的是"脚本没扫到"，不是判据本身。
             let lua_str = rel.replace('\\', "\\\\");
             let body = format!("role = \"image\"\nmenu = \"M\"\nrequires = {{ \"{lua_str}\" }}\n");
             let reg = registry_with_files(&[("esc.lua", &body)]);
@@ -426,8 +425,8 @@ mod tests {
 
     #[test]
     fn scripts_dir_defaults_missing_role_to_composite() {
-        // ★ `scripts/` 下 role 退化为可选（2026-09-27）：用户把任何脚本（含特效脚本
-        //   副本）复制进来都必须能出现在脚本页并可开关运行，而不是被扫描器静默丢弃。
+        // ★ `scripts/` 下 role 退化为可选：用户把任何脚本（含特效脚本
+        // 副本）复制进来都必须能出现在脚本页并可开关运行，而不是被扫描器静默丢弃。
         let reg = registry_with_files(&[(
             "scripts/copied.lua",
             "name = \"复制的特效\"\nfunction draw() end\n",
@@ -439,9 +438,9 @@ mod tests {
         assert_eq!(reg.role_of("composite").len(), 1);
     }
 
-    /// ★ 挂载点 = 目录，不是脚本里的声明（2026-09-28 用户口径："鼠标类脚本互相随便放
-    ///   文件夹都有效"）。同一份脚本复制到四个目录 → 四个独立条目，各自进各自的下拉。
-    ///   脚本里**不存在**任何声明归属的字段——别再加，加了也没人读。
+    /// ★ 挂载点 = 目录，不是脚本里的声明（用户口径："鼠标类脚本互相随便放
+    /// 文件夹都有效"）。同一份脚本复制到四个目录 → 四个独立条目，各自进各自的下拉。
+    /// 脚本里**不存在**任何声明归属的字段——别再加，加了也没人读。
     #[test]
     fn mounting_point_is_the_directory_not_a_declaration() {
         let reg = registry_with_files(&[

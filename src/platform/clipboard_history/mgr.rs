@@ -1,13 +1,11 @@
-// 本文件由 从 clipboard_history.rs 纯移动拆出（零行为改动）。
+//! `ClipboardMgr`：历史条目、去重与容量淘汰、JSONL 落盘、缩略图与图标缓存。
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::*;
 
 // 兄弟子模块同属本模块命名空间，glob 互引（未用不告警）。
 use super::api::*;
@@ -16,9 +14,9 @@ use super::*;
 
 impl ClipboardMgr {
     pub(crate) fn new() -> Self {
-        // ★ 数据目录 = `temp/clipboard`（2026-09-29 用户口径："既然 temp 默认不删，
-        //   剪贴板文件还是移回 temp，全放外面太麻烦"）。上一版曾搬到 `<exe>/clipboard/`，
-        //   这里做一次**反向迁移**把数据搬回来，用户历史不丢。
+        // ★ 数据目录 = `temp/clipboard`（用户口径："既然 temp 默认不删，
+        // 剪贴板文件还是移回 temp，全放外面太麻烦"）。上一版曾搬到 `<exe>/clipboard/`，
+        // 这里做一次**反向迁移**把数据搬回来，用户历史不丢。
         let dir = module_temp_dir("clipboard");
         let stray = crate::core::paths::data_dir().join("clipboard");
         if stray.is_dir() {
@@ -49,8 +47,8 @@ impl ClipboardMgr {
         let texts_dir = dir.join("texts");
         let _ = std::fs::create_dir_all(&texts_dir);
         // ★ 全尺寸图片原件目录（`images/`）：`thumbs/` 之外单独放一处，一个是给眼睛看的
-        //   降采样副本、一个是给粘贴用的原件，两者同名（内容哈希）但不相干，分目录便于
-        //   各自清点，也让"这两个目录里的东西都是我们自己写的"在磁盘上一眼可辨。
+        // 降采样副本、一个是给粘贴用的原件，两者同名（内容哈希）但不相干，分目录便于
+        // 各自清点，也让"这两个目录里的东西都是我们自己写的"在磁盘上一眼可辨。
         let images_dir = dir.join("images");
         let _ = std::fs::create_dir_all(&images_dir);
         let self_fmt = unsafe {
@@ -58,9 +56,9 @@ impl ClipboardMgr {
                 wide(crate::platform::screenshot::SELF_SHIELD_FORMAT).as_ptr(),
             ))
         };
-        // ★ opt-out 标记（2026-10-02 用户拍板）：密码管理器（KeePass/1Password 等）复制时
-        //   会额外放一个"请勿记录我"的标记格式，Windows 自带剪贴板历史也尊重它。我们只认
-        //   信号、不读内容——这与"扫内容猜密码"（已永久否决）是两回事。注册名大小写不敏感。
+        // ★ opt-out 标记（用户拍板）：密码管理器（KeePass/1Password 等）复制时
+        // 会额外放一个"请勿记录我"的标记格式，Windows 自带剪贴板历史也尊重它。我们只认
+        // 信号、不读内容——这与"扫内容猜密码"（已永久否决）是两回事。注册名大小写不敏感。
         let optout_fmts: [u32; 2] = [
             unsafe {
                 RegisterClipboardFormatW(PCWSTR(
@@ -71,14 +69,14 @@ impl ClipboardMgr {
         ];
         let (font, font_sm, sym_font) =
             unsafe { (make_ui_font(16), make_ui_font(14), make_sym_font(17)) };
-        // panel.json：**已废除**（2026-09-29 用户口径，窗口记忆并入 config.json 的
-        //   `clipboard.panel`）。旧文件的迁移见 `migrate_legacy_panel_state`（lib.rs 启动
-        //   时调用）；这里只留安全的空初值，真实值经 `apply_config` 首次送达。
+        // panel.json：**已废除**（用户口径，窗口记忆并入 config.json 的
+        // `clipboard.panel`）。旧文件的迁移见 `migrate_legacy_panel_state`（lib.rs 启动
+        // 时调用）；这里只留安全的空初值，真实值经 `apply_config` 首次送达。
         let (pos_saved, pinned) = (None, false);
-        // ★ 浅灰主题（2026-09-24 用户定案）。色值全在文件末尾那组常量里，画刷只是一层
-        //   包装——改主题改常量即可，别在这儿写字面量。
+        // ★ 浅灰主题（用户定案）。色值全在文件末尾那组常量里，画刷只是一层
+        // 包装——改主题改常量即可，别在这儿写字面量。
         // ★ 四档必须**拉得开**：旧版 hover 与 bg 只差 13/255，鼠标划过几乎看不出变化
-        //   （用户直接报"没有 hover 变色"）；现在底 240 → 行 250 → 悬停 226 → 选中 200。
+        // （用户直接报"没有 hover 变色"）；现在底 240 → 行 250 → 悬停 226 → 选中 200。
         let btn_hover = mix(C_BG, C_TEXT, BTN_HOVER_MIX);
         let (
             bg_brush,
@@ -108,8 +106,8 @@ impl ClipboardMgr {
             )
         };
         // ★ 缩略图解码：面板线程只**懒加载可见行**的图片（见 `ensure_visible_thumbs`）。
-        //   通道在构造期建好、worker 独立线程常驻；worker 经 `CMD_HWND` 静态量取命令窗
-        //   句柄回传唤醒（命令窗创建晚于本闭包，但任务只在面板可见后才投递，届时已就绪）。
+        // 通道在构造期建好、worker 独立线程常驻；worker 经 `CMD_HWND` 静态量取命令窗
+        // 句柄回传唤醒（命令窗创建晚于本闭包，但任务只在面板可见后才投递，届时已就绪）。
         let (job_tx, job_rx) = mpsc::channel::<CapJob>();
         let (thumb_tx, thumb_rx) = mpsc::channel::<CapMsg>();
         let worker_dir = images_dir.clone();
@@ -124,8 +122,8 @@ impl ClipboardMgr {
                 // 原件目录占用账：起手先数一次，覆盖"上次运行就已经很大"的情况。
                 let mut budget = ImgBudget::new(&worker_dir);
                 // ★ COM 与 WIC 工厂都先于循环建好：`CoCreateInstance` 每 decode 一次都重做是纯浪费，
-                //   而 WIC 工厂本身线程内复用是安全的。**先声明的后 drop**，所以 `_com` 写在最前
-                //   —— 保证 WIC 工厂在 `CoUninitialize` 之前先析构。
+                // 而 WIC 工厂本身线程内复用是安全的。**先声明的后 drop**，所以 `_com` 写在最前
+                // —— 保证 WIC 工厂在 `CoUninitialize` 之前先析构。
                 let _com = ComGuard::new();
                 let wic: Option<IWICImagingFactory> = unsafe {
                     CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()
@@ -139,8 +137,8 @@ impl ClipboardMgr {
                         } => {
                             // 解码失败（文件丢了）也回传空 `Shot` 占位，避免面板对这条反复重试。
                             let shot = shot_from_png(&path).unwrap_or_default();
-                            // ★ 图标落盘（§4.3）：worker 有 WIC/COM，顺手把 ≤24px
-                            //   图标写成小 PNG——下次会话/重启后滚动零 720px 解码。
+                            // ★ 图标落盘：worker 有 WIC/COM，顺手把 ≤24px
+                            // 图标写成小 PNG——下次会话/重启后滚动零 720px 解码。
                             let icon = if shot.w > 0 && shot.h > 0 {
                                 if let Some(ip) = &icon_path {
                                     let icon = downscale_to_icon(&shot, ICON_W);
@@ -182,6 +180,12 @@ impl ClipboardMgr {
                         CapJob::FileThumb { id, path, dir } => {
                             CapMsg::FileThumb(id, capture_file_thumb_bg(wic.as_ref(), &path, &dir))
                         }
+                        CapJob::TextCapture {
+                            kind,
+                            text,
+                            html,
+                            dir,
+                        } => CapMsg::TextCaptured(capture_text_bg(kind, text, html, &dir)),
                     };
                     let _ = thumb_tx.send(msg);
                     if let Some(a) = CMD_HWND.get() {
@@ -262,19 +266,19 @@ impl ClipboardMgr {
         let (entries, next_id) = read_jsonl_sorted(&self.jsonl);
         self.entries = entries;
         self.next_id = next_id;
-        // ★ 缩略图**不在这里解码**（2026-09-29 用户报"首次打开转圈好几秒"）：
-        //   历史里每张图片缩略图都是一次 PNG 解码，几百条图片历史若一次性全解 =
-        //   卡死数秒。只载元数据，像素由 `ensure_visible_thumbs` 懒加载——只解当前
-        //   **可见行**，经 worker 线程解码后 `WM_APP_THUMB_WAKE` 回传刷面板。
+        // ★ 缩略图**不在这里解码**（用户报"首次打开转圈好几秒"）：
+        // 历史里每张图片缩略图都是一次 PNG 解码，几百条图片历史若一次性全解 =
+        // 卡死数秒。只载元数据，像素由 `ensure_visible_thumbs` 懒加载——只解当前
+        // **可见行**，经 worker 线程解码后 `WM_APP_THUMB_WAKE` 回传刷面板。
         // 载入即同步贴图镜像：重启后按贴图键就能翻到上次运行留下的图文（这正是用户
         // 报的"重启后只能重复同一段文字"的正面修复）。
         sync_pin_mirror(&self.entries);
     }
 
-    /// ★ 历史文件脏标记（§4.6）：删除/收藏/淘汰/重排类变更不立刻全表重写，
-    ///   记脏 + 开防抖计时器；窗口内后续变更直接合并（沿用最早到期时间）。窗口到
-    ///   点 / 关板 / 窗销毁三处收口落盘。例外：面板还没建（无窗口可挂计时器）时
-    ///   立即重写——这条路径只在监控刚启用时走一次，不在性能热路上。
+    /// ★ 历史文件脏标记：删除/收藏/淘汰/重排类变更不立刻全表重写，
+    /// 记脏 + 开防抖计时器；窗口内后续变更直接合并（沿用最早到期时间）。窗口到
+    /// 点 / 关板 / 窗销毁三处收口落盘。例外：面板还没建（无窗口可挂计时器）时
+    /// 立即重写——这条路径只在监控刚启用时走一次，不在性能热路上。
     pub(crate) fn note_rewrite(&mut self) {
         if self.rewrite_pending {
             return; // 已有待落盘的：继续合并，不重排到期时间（风暴只落一次盘）。
@@ -307,36 +311,51 @@ impl ClipboardMgr {
         }
     }
 
-    /// 原子重写 JSONL（临时文件 → rename）。★ §4.6：**流式写**（BufWriter 逐条
+    /// 原子重写 JSONL（临时文件 → rename）。★ **流式写**（BufWriter 逐条
     /// `to_writer`），不再先把全表拼成一个大 String——万条历史的保存瞬时内存尖峰
     /// 从 ~全表字节（~3MB 级分配）降到 ~一行；调用点只剩防抖收口，不再每次变更都跑。
     pub(crate) fn persist(&mut self) {
-        self.rewrite_pending = false;
-        self.rewrite_due = None;
         let tmp = self.dir.join("history.jsonl.tmp");
         match write_jsonl_streaming(&tmp, &self.entries) {
-            Ok(()) => {
-                let _ = std::fs::rename(&tmp, &self.jsonl);
+            Ok(()) => match std::fs::rename(&tmp, &self.jsonl) {
+                Ok(()) => {
+                    // 只有真正落盘成功才清脏标记（CL1）：过去 rename 失败被 `let _ =`
+                    // 吞掉，而脏标记在入口就已清成 false，本次变更永久丢失（内存里还在，
+                    // 下次退出若没有新变更就不再 persist）。失败就留着待下次重试。
+                    self.rewrite_pending = false;
+                    self.rewrite_due = None;
+                }
+                Err(e) => {
+                    log::warn!("剪贴板历史替换失败（保留脏标记待重试）: {e}");
+                    self.rewrite_pending = true;
+                    self.rewrite_due =
+                        Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+                }
+            },
+            Err(e) => {
+                log::warn!("剪贴板历史重写失败（保留脏标记待重试）: {e}");
+                self.rewrite_pending = true;
+                self.rewrite_due =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
             }
-            Err(e) => log::warn!("剪贴板历史重写失败: {e}"),
         }
     }
 
     pub(crate) fn refresh_panel(&mut self) {
         // ★ 可见索引只在这里算一次（#2）：draw / 滚动 / 命中 / 懒加载全读
-        //   `vis_cache`——成本随历史线性涨的点（搜索态每条 to_lowercase）从每帧 4 次
-        //   降到每刷新 1 次。
+        // `vis_cache`——成本随历史线性涨的点（搜索态每条 to_lowercase）从每帧 4 次
+        // 降到每刷新 1 次。
         let vis = visible(&self.entries, self.tab, &self.query);
         self.vis_cache = Some((self.tab, self.query.clone(), vis.clone()));
         // ★ 懒加载收口：每次重绘前确保**可见行**的图片已投递 worker 解码。幂等
-        //   （已解码 `thumbs` / 已投递 `in_flight` 跳过），滚动 / 切页 / 搜索后新进入
-        //   视野的行会在这里被补解——首开只解屏幕上那 ~20 行，面板始终即时响应。
+        // （已解码 `thumbs` / 已投递 `in_flight` 跳过），滚动 / 切页 / 搜索后新进入
+        // 视野的行会在这里被补解——首开只解屏幕上那 ~20 行，面板始终即时响应。
         self.ensure_visible_thumbs(&vis);
         self.recheck_visible_files(&vis);
         unsafe {
             if IsWindowVisible(self.panel).as_bool() {
                 // ★ `erase = false`：`WM_ERASEBKGND` 由 `panel_proc` 直接吞掉（返回 1），
-                //   绘制走双缓冲——"先擦一遍再画一遍"那一趟中间态是闪烁的一半来源。
+                // 绘制走双缓冲——"先擦一遍再画一遍"那一趟中间态是闪烁的一半来源。
                 let _ = InvalidateRect(Some(self.panel), None, false);
             }
         }
@@ -345,11 +364,11 @@ impl ClipboardMgr {
     /// 只把**当前可见行**的图片缩略图投递给 worker 解码（懒加载）。
     ///
     /// ★ 彻底修复「首开转圈」：历史可能有成百上千条图片，若一次性全解码，哪怕在 worker
-    ///   线程，成百上千次 `PostMessageW` + 重绘也会把面板线程饿到抽不动消息（光标转圈）。
-    ///   只解屏幕上那 ~20 行，滚动 / 切页 / 搜索时再补解新进入视野的行；已解码或已投递
-    ///   的绝不重复。同类工具有的把缩略图在**捕获时**就生成好小尺寸
-    ///   RGBA 存进条目，打开历史只直接 blit——我们落盘的是整图 PNG，故改用"按需懒解码
-    ///   可见行"达到同样"打开零解码等待"的效果。
+    /// 线程，成百上千次 `PostMessageW` + 重绘也会把面板线程饿到抽不动消息（光标转圈）。
+    /// 只解屏幕上那 ~20 行，滚动 / 切页 / 搜索时再补解新进入视野的行；已解码或已投递
+    /// 的绝不重复。同类工具有的把缩略图在**捕获时**就生成好小尺寸
+    /// RGBA 存进条目，打开历史只直接 blit——我们落盘的是整图 PNG，故改用"按需懒解码
+    /// 可见行"达到同样"打开零解码等待"的效果。
     pub(crate) fn ensure_visible_thumbs(&mut self, vis: &[usize]) {
         let rows = visible_rows() as usize;
         let end = (self.scroll + rows).min(vis.len());
@@ -362,18 +381,18 @@ impl ClipboardMgr {
                 (e.id, e.hash, e.thumb.clone())
             };
             // ★ 判据是"这条有没有缩略图"而不是"是不是 Kind::Image"：复制单个图片文件时
-            //   也会给它补一张预览，那种条目挂在 `Kind::File` 下——用 kind 当门会静默漏掉。
+            // 也会给它补一张预览，那种条目挂在 `Kind::File` 下——用 kind 当门会静默漏掉。
             let Some(p) = thumb_rel.as_deref() else {
                 continue;
             };
             if self.in_flight.contains(&id) {
                 continue;
             }
-            // ★ 图标快路径（§4.3）：列表只需要 ≤24px 图标——
-            //   ① 内存里已有 → 什么都不用做；
-            //   ② 图标已落盘（上次会话写过）→ 让 worker 解那张 ~1-2KB 的小 PNG，
-            //      不再碰 720px（面板线程没有 COM，解码必须在 worker）；
-            //   ③ 都没有 → 才解 720px 缩略图，worker 顺手把图标写盘（下次走②）。
+            // ★ 图标快路径：列表只需要 ≤24px 图标——
+            // ① 内存里已有 → 什么都不用做；
+            // ② 图标已落盘（上次会话写过）→ 让 worker 解那张 ~1-2KB 的小 PNG，
+            // 不再碰 720px（面板线程没有 COM，解码必须在 worker）；
+            // ③ 都没有 → 才解 720px 缩略图，worker 顺手把图标写盘（下次走②）。
             if self.thumb_icons.contains_key(&id) {
                 continue;
             }
@@ -404,9 +423,9 @@ impl ClipboardMgr {
     /// 懒校验**可见的 File 行**：外部引用是否还在原处，结果写进运行态 `missing`。
     ///
     /// ★ 刻意不做的事：不监听文件系统、不后台轮询全表。失效发现得晚一点没关系
-    ///   （反正粘贴那一刻还有一道权威校验兜底），为它常驻一个 ReadDirectoryChangesW
-    ///   或定时 stat 全表，与"空载零成本"的产品底线不成比例。这里只在列表刷新时
-    ///   对可见的 ~20 行各问一次 `exists()`——微秒级，且不发生在绘制帧里。
+    /// （反正粘贴那一刻还有一道权威校验兜底），为它常驻一个 ReadDirectoryChangesW
+    /// 或定时 stat 全表，与"空载零成本"的产品底线不成比例。这里只在列表刷新时
+    /// 对可见的 ~20 行各问一次 `exists()`——微秒级，且不发生在绘制帧里。
     pub(crate) fn recheck_visible_files(&mut self, vis: &[usize]) {
         let rows = visible_rows() as usize;
         let end = (self.scroll + rows).min(vis.len());
@@ -435,8 +454,8 @@ impl ClipboardMgr {
     /// 只重画**列表那一块**（含右边滚动条那一列）。
     ///
     /// ★ 用户第 1 点"鼠标一动就闪"的主因之一：hover 一变就整窗 `InvalidateRect`，顶栏
-    ///   （含原生 EDIT 搜索框）和页签条跟着一起重画，看上去就是整片在抖。hover 只影响
-    ///   列表 → 只脏列表。
+    /// （含原生 EDIT 搜索框）和页签条跟着一起重画，看上去就是整片在抖。hover 只影响
+    /// 列表 → 只脏列表。
     pub(crate) fn invalidate_list(&self) {
         unsafe {
             if IsWindowVisible(self.panel).as_bool() {
@@ -468,7 +487,7 @@ impl ClipboardMgr {
 
     /// 写入一条新内容（去重上浮 + 容量淘汰）。
     // ★ clippy::too_many_arguments：一条剪贴项的全部字段（类型/文本/文件/缩略图/宽高/
-    //   截图/富文本），9 个参数在唯一写入口一次给齐；拆 struct 反而多一道包装。
+    // 截图/富文本），9 个参数在唯一写入口一次给齐；拆 struct 反而多一道包装。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn push(
         &mut self,
@@ -483,9 +502,9 @@ impl ClipboardMgr {
         html: Option<String>,
     ) {
         // ★ hash 掺入 `full`（全文落盘路径，路径名本身含全文内容哈希）：超限文本的
-        //   `text` 只剩预览，不同全文若共用同一段前 400 字节，预览相同——不掺入的话
-        //   会被误判成同一条而丢更新。`html` 同理（路径名含 CF_HTML 内容哈希：
-        //   同文字不同排版的两次复制必须各成一条，否则富文本会被纯文本覆盖）。
+        // `text` 只剩预览，不同全文若共用同一段前 400 字节，预览相同——不掺入的话
+        // 会被误判成同一条而丢更新。`html` 同理（路径名含 CF_HTML 内容哈希：
+        // 同文字不同排版的两次复制必须各成一条，否则富文本会被纯文本覆盖）。
         let hash = compute_sig(kind, &text, &files, w, h, shot.as_ref())
             ^ full_hash(&full)
             ^ full_hash(&html);
@@ -494,7 +513,7 @@ impl ClipboardMgr {
             e.ts = now_secs();
             self.entries.insert(0, e);
             sync_pin_mirror(&self.entries);
-            // 重排/改 ts：记脏防抖（§4.6），不再每次全表重写。
+            // 重排/改 ts：记脏防抖，不再每次全表重写。
             self.note_rewrite();
             self.refresh_panel();
             return;
@@ -517,18 +536,18 @@ impl ClipboardMgr {
             missing: false,
         };
         self.entries.insert(0, entry);
-        // ★ （2026-11-16 用户报"剪贴板一开内存很大"）：这里原先把刚捕获的缩略图像素
-        //   无条件塞进 `thumbs` 常驻缓存。探针实测：本会话捕获 100 张 800–2200px 的图 =
-        //   私有内存 +112MB，关面板、静置 2 分钟都不回落（同 100 条从盘重载只有 30MB）；
-        //   「不限量」档位下 1000 条就是 ~1.4GB——这正是用户看到的"别的剪贴板软件不会这样"。
-        //   缩略图已在盘上（`thumb` 相对路径），面板展示与悬停预览都有"盘上兜底"懒加载
-        //   （见 `thumbnail_of` 的盘上分支 / `ensure_visible_thumbs`），行可见时毫秒级补解；
-        //   缓存改由 `hide_panel` 统一清空，只在面板开着期间持有可见行的像素。
+        // ★ （用户报"剪贴板一开内存很大"）：这里原先把刚捕获的缩略图像素
+        // 无条件塞进 `thumbs` 常驻缓存。探针实测：本会话捕获 100 张 800–2200px 的图 =
+        // 私有内存 +112MB，关面板、静置 2 分钟都不回落（同 100 条从盘重载只有 30MB）；
+        // 「不限量」档位下 1000 条就是 ~1.4GB——这正是用户看到的"别的剪贴板软件不会这样"。
+        // 缩略图已在盘上（`thumb` 相对路径），面板展示与悬停预览都有"盘上兜底"懒加载
+        // （见 `thumbnail_of` 的盘上分支 / `ensure_visible_thumbs`），行可见时毫秒级补解；
+        // 缓存改由 `hide_panel` 统一清空，只在面板开着期间持有可见行的像素。
         let evicted = self.evict();
         // ★ 淘汰也要反映进贴图镜像（`evict` 只动 `entries`），所以同步放在它之后。
         sync_pin_mirror(&self.entries);
-        // ★ §4.6：新条目 **O(1) 追加一行**（万条历史下连续复制不再每条全表 IO）；
-        //   追写失败退回全量重写兑底；有淘汰时文件里残留陈旧行，记脏标记防抖落盘。
+        // ★ 新条目 **O(1) 追加一行**（万条历史下连续复制不再每条全表 IO）；
+        // 追写失败退回全量重写兑底；有淘汰时文件里残留陈旧行，记脏标记防抖落盘。
         if append_jsonl_line(&self.jsonl, &self.entries[0]).is_err() {
             self.persist();
         } else if evicted {
@@ -540,7 +559,7 @@ impl ClipboardMgr {
     /// 超出容量：删除最旧的非收藏条目。
     ///
     /// ★ 用户档「不限」= `usize::MAX`（见 `core/config` 的 `CLIP_ENTRIES_VALUES`），
-    /// 淘汰判据 `len() > max` 恒不成立 → **真·不淘汰**（2026-09-29 用户口径：
+    /// 淘汰判据 `len() > max` 恒不成立 → **真·不淘汰**（用户口径：
     /// "要允许真无限"，此前加的 10_000 硬上限按该口径拆除）。每条文本本身有
     /// `MAX_TEXT_BYTES` 上限、缩略图有尺寸上限，单条体积有界；条目数的增长由
     /// 用户自己负责（收藏在「收藏」页，不受淘汰影响）。
@@ -564,13 +583,25 @@ impl ClipboardMgr {
                 // 的条目**只有 `thumb` 没有 `full`**，不补这一刀，被淘汰的那种预览图会
                 // 永久堆在 `thumbs/` 里（`clear`/`delete_entry` 两条路径早就两个都清了）。
                 if let Some(rel) = &e.full {
-                    let _ = std::fs::remove_file(from_app_relative(rel));
+                    if !self
+                        .entries
+                        .iter()
+                        .any(|o| o.full.as_deref() == Some(rel.as_str()))
+                    {
+                        let _ = std::fs::remove_file(from_app_relative(rel));
+                    }
                 }
                 if let Some(rel) = &e.html {
                     let _ = std::fs::remove_file(from_app_relative(rel));
                 }
                 if let Some(rel) = &e.thumb {
-                    let _ = std::fs::remove_file(from_app_relative(rel));
+                    if !self
+                        .entries
+                        .iter()
+                        .any(|o| o.thumb.as_deref() == Some(rel.as_str()))
+                    {
+                        let _ = std::fs::remove_file(from_app_relative(rel));
+                    }
                 }
             } else {
                 break; // 全是收藏，不再淘汰。
@@ -619,7 +650,7 @@ impl ClipboardMgr {
                 return;
             }
             // ★ 源程序 opt-out：密码管理器等复制时放"请勿记录我"标记，尊重之。
-            //   与自写屏蔽同一待遇——直接 return，不进重试判定（不是"读不到"，是"不要"）。
+            // 与自写屏蔽同一待遇——直接 return，不进重试判定（不是"读不到"，是"不要"）。
             if optout_requested(&self.optout_fmts, &|f| {
                 IsClipboardFormatAvailable(f).is_ok()
             }) {
@@ -653,8 +684,8 @@ impl ClipboardMgr {
                         files
                     };
                     // ★ 条目**先照旧入账**，预览图交给 worker 补：解码一张上千像素的图片
-                    //   不该在消息泵线程上跑（2026-09-29 用户报"悬停转圈好几秒"就是这么来的）。
-                    //   这样即使 worker 慢，列表也已经有一条完整的记录可用。
+                    // 不该在消息泵线程上跑（用户报"悬停转圈好几秒"就是这么来的）。
+                    // 这样即使 worker 慢，列表也已经有一条完整的记录可用。
                     self.push(
                         Kind::File,
                         String::new(),
@@ -672,14 +703,24 @@ impl ClipboardMgr {
             }
             if crate::platform::clipboard::image_available() {
                 // ★ 8 = CF_DIB。重活（DIB→RGBA 解码 + 缩略 + PNG 编码 + 写盘）全在
-                //   worker 线程（`capture_image_bg`），面板线程只投递——消息泵不停转，
-                //   悬停不再转圈（2026-09-29 用户报）。入账在 `run` 消息循环收到
-                //   `CapMsg::Captured` 后走同一个 `push`（哈希去重语义不变）。
-                let _ = self.job_tx.send(CapJob::Capture {
-                    self_fmt: self.self_fmt,
-                    dir: self.thumbs_dir.clone(),
-                    full_dir: Some(self.images_dir.clone()),
-                });
+                // worker 线程（`capture_image_bg`），面板线程只投递——消息泵不停转，
+                // 悬停不再转圈（用户报）。入账在 `run` 消息循环收到
+                // `CapMsg::Captured` 后走同一个 `push`（哈希去重语义不变）。
+                // ★ 投递失败（worker 起不来/已退出）**不许静默**：图片解码依赖 worker
+                // 的 WIC 工厂，泵线程没有 COM 就地补不了，但至少留一条错误日志——
+                // 否则用户看到的是"复制了图片、历史里没有"，日志里一个字都没有
+                // （与文本路径的静默丢同一类，复核补；文本那边已就地兜底）。
+                if self
+                    .job_tx
+                    .send(CapJob::Capture {
+                        self_fmt: self.self_fmt,
+                        dir: self.thumbs_dir.clone(),
+                        full_dir: Some(self.images_dir.clone()),
+                    })
+                    .is_err()
+                {
+                    log::error!("剪贴板历史: 缩略图 worker 不在，本次图片捕获未入账（内容已丢失）");
+                }
                 return (true, true);
             }
             if IsClipboardFormatAvailable(13).is_ok() {
@@ -693,49 +734,60 @@ impl ClipboardMgr {
                     } else {
                         Kind::Text
                     };
-                    // ★ 超限大文本落盘（2026-09-29 用户口径）：全文写到
-                    //   `texts/<内容哈希>.txt`，条目只留 `TEXT_PREVIEW_BYTES` 预览
-                    //   —— 内存里不再抱着一整篇大文本。旧实现直接截断到 100KB，
-                    //   全文后半段无声丢失，还埋着 `&text[..n]` 撞字符边界的 panic。
-                    let (body, full) = if text.len() > MAX_TEXT_BYTES {
-                        let name =
-                            format!("{:016x}.txt", compute_sig(kind, &text, &[], 0, 0, None));
-                        let path = self.texts_dir.join(&name);
-                        match std::fs::write(&path, &text) {
-                            Ok(_) => (
-                                format!(
-                                    "{}\n…（全文已存文件，共 {} 字节）",
-                                    safe_prefix(&text, TEXT_PREVIEW_BYTES),
-                                    text.len()
-                                ),
-                                Some(to_app_relative(&path)),
-                            ),
-                            Err(_) => (safe_prefix(&text, MAX_TEXT_BYTES).to_string(), None),
-                        }
-                    } else {
-                        (text, None)
-                    };
+                    // ★ 超限大文本落盘（用户口径）：全文写到
+                    // `texts/<内容哈希>.txt`，条目只留 `TEXT_PREVIEW_BYTES` 预览
+                    // —— 内存里不再抱着一整篇大文本。旧实现直接截断到 100KB，
+                    // 全文后半段无声丢失，还埋着 `&text[..n]` 撞字符边界的 panic。
+                    // ★ 大文本写盘下放（照 `capture_image_bg` 同构）：全文落盘与
+                    // html 落盘都搬进 worker（原先两次 `fs::write` 同步跑在消息泵
+                    // 线程，一次上 MB 的复制会把面板泵卡住一个写盘周期）。这里只
+                    // 投递 `CapJob::TextCapture`——投递即视为 handled（与图片路径
+                    // 同一口径）；入账在收到 `CapMsg::TextCaptured` 后走同一个
+                    // `push`（哈希去重语义不变，判据在 worker 侧逐行对齐旧路径）。
                     // ★ 富文本保真（CF_HTML）：浏览器/Office 复制时剪贴板上同时有
-                    //   "HTML Format"，原样字节落盘（零解析零失真，见 `clipboard_html`
-                    //   模块头）。纯文本源（记事本）没有这个格式，read() 即 None，零开销。
-                    //   超限不存（粘贴回落纯文本）；落盘路径掺进条目哈希（见 `push`）。
+                    // "HTML Format"，原样字节落盘（零解析零失真，见 `clipboard_html`
+                    // 模块头）。纯文本源（记事本）没有这个格式，read() 即 None，零开销。
+                    // 超限不存（粘贴回落纯文本）；落盘路径掺进条目哈希（见 `push`）。
+                    // ★ 读取留在泵线程（剪贴板访问语义），字节随任务一并下放、
+                    // 不设暂存队列：一条任务带齐 text + html。
                     let html = crate::platform::clipboard_html::read().filter(|b| {
                         crate::platform::clipboard_html::plausible(b)
                             && b.len() <= crate::platform::clipboard_html::MAX_HTML_BYTES
                     });
-                    let html_rel = html.and_then(|blob| {
-                        let name = format!("{:016x}.html", {
-                            use std::hash::{Hash, Hasher};
-                            let mut hs = DefaultHasher::new();
-                            blob.hash(&mut hs);
-                            hs.finish()
-                        });
-                        let path = self.texts_dir.join(&name);
-                        std::fs::write(&path, &blob)
-                            .ok()
-                            .map(|_| to_app_relative(&path))
-                    });
-                    self.push(kind, body, Vec::new(), None, 0, 0, None, full, html_rel);
+                    let texts_dir = self.texts_dir.clone();
+                    match self.job_tx.send(CapJob::TextCapture {
+                        kind,
+                        text,
+                        html,
+                        dir: texts_dir,
+                    }) {
+                        Ok(()) => {}
+                        // ★ 兜底：worker 不在了（`new()` 里 spawn 失败已记 error）——
+                        // 下放是"别卡消息泵"的优化，不是"可以让内容消失"的理由。
+                        // 这里退回下放前的同步行为：就地写盘 + 就地入账。
+                        Err(e) => {
+                            if let CapJob::TextCapture {
+                                kind,
+                                text,
+                                html,
+                                dir,
+                            } = e.0
+                            {
+                                let t = capture_text_bg(kind, text, html, &dir);
+                                self.push(
+                                    t.kind,
+                                    t.body,
+                                    Vec::new(),
+                                    None,
+                                    0,
+                                    0,
+                                    None,
+                                    t.full,
+                                    t.html_rel,
+                                );
+                            }
+                        }
+                    }
                     return (true, true);
                 }
             }
@@ -748,8 +800,8 @@ impl ClipboardMgr {
         let max_changed = cfg.max_entries != self.cfg.max_entries;
         let was_enabled = self.cfg.enabled;
         // ★ 面板窗口记忆：只在**首次**送达（`self.cfg.panel` 还是空）时采纳。之后不再
-        //   回灌——面板线程自己的（更新的）置顶/位置态不允许被一次迟到的 set_config
-        //   覆盖回旧值；运行时侧的最新值走 pending 槽位（见 `take_pending_panel_state`）。
+        // 回灌——面板线程自己的（更新的）置顶/位置态不允许被一次迟到的 set_config
+        // 覆盖回旧值；运行时侧的最新值走 pending 槽位（见 `take_pending_panel_state`）。
         if self.cfg.panel.is_none() {
             if let Some(g) = cfg.panel {
                 self.pos_saved = Some((g.x, g.y));
@@ -758,7 +810,7 @@ impl ClipboardMgr {
         }
         self.cfg = cfg;
         // ★ 从关到开的瞬间补采当前系统剪贴板一条（与 `show_panel` 同一动机：
-        //   模块关着期间复制的内容，开启时把"当前这一条"接进来）。
+        // 模块关着期间复制的内容，开启时把"当前这一条"接进来）。
         if cfg.enabled && !was_enabled {
             self.capture();
         }
@@ -772,8 +824,8 @@ impl ClipboardMgr {
     }
 
     pub(crate) fn clear(&mut self) {
-        // ★ 收藏（★）不被清空（2026-09-29 用户口径）：收藏是用户主动标记的长期保留
-        //   内容，"清空"清的是临时复制流。收藏条目与其缩略图、全文文件原样保留。
+        // ★ 收藏（★）不被清空（用户口径）：收藏是用户主动标记的长期保留
+        // 内容，"清空"清的是临时复制流。收藏条目与其缩略图、全文文件原样保留。
         let fav_ids: std::collections::HashSet<u64> = self
             .entries
             .iter()
@@ -781,16 +833,16 @@ impl ClipboardMgr {
             .map(|e| e.id)
             .collect();
         // ★ 保留集合按**文件名**判定，而不是从文件名倒推条目 id：缩略图与原件都按**内容
-        //   哈希**命名（`"images/{hash}.png"` / `"thumbs/{hash}.png"`），十六进制名里只要
-        //   出现 `a–f`，`file_stem().parse::<u64>()` 就失败，旧实现据此判"不保留"，于是
-        //   连收藏条目的图也被删掉——而它旁边那条注释偏偏写着"收藏的原样保留"。
-        //   同名即同图：`thumb` 与 `full` 共用同一个哈希，因此一个文件名对这对文件同时生效。
+        // 哈希**命名（`"images/{hash}.png"` / `"thumbs/{hash}.png"`），十六进制名里只要
+        // 出现 `a–f`，`file_stem().parse::<u64>()` 就失败，旧实现据此判"不保留"，于是
+        // 连收藏条目的图也被删掉——而它旁边那条注释偏偏写着"收藏的原样保留"。
+        // 同名即同图：`thumb` 与 `full` 共用同一个哈希，因此一个文件名对这对文件同时生效。
         let keep: std::collections::HashSet<String> = self
             .entries
             .iter()
             .filter(|e| fav_ids.contains(&e.id))
             // ★ 必须把 `html` 也算进保留集：富文本的 CF_HTML 原件落在 `texts/<hash>.html`，
-            //   漏掉它会让"清空历史"把收藏条目的富文本文件一起删掉，再粘贴只剩纯文本。
+            // 漏掉它会让"清空历史"把收藏条目的富文本文件一起删掉，再粘贴只剩纯文本。
             .flat_map(|e| {
                 [e.thumb.as_ref(), e.full.as_ref(), e.html.as_ref()]
                     .into_iter()
@@ -809,8 +861,8 @@ impl ClipboardMgr {
             .retain(|id| self.thumb_icons.contains_key(id));
         self.thumbs_order.retain(|id| self.thumbs.contains_key(id));
         // 三个目录一起理：`thumbs/` `texts/` `images/`。旧逻辑只扫 `thumbs/`，非收藏条目
-        //   一被清空，它的全文文件就永久留在盘上；新增的 `images/` 也会重蹈这处泄漏。
-        //   顺带把"条目已不在、文件还留在盘上"的孤儿一并清掉。
+        // 一被清空，它的全文文件就永久留在盘上；新增的 `images/` 也会重蹈这处泄漏。
+        // 顺带把"条目已不在、文件还留在盘上"的孤儿一并清掉。
         for d in [
             &self.thumbs_dir,
             &self.texts_dir,
@@ -830,7 +882,7 @@ impl ClipboardMgr {
                 }
             }
         }
-        // 清空属于大变更：记脏防抖（§4.6），2 秒内连删带清只落一次盘。
+        // 清空属于大变更：记脏防抖，2 秒内连删带清只落一次盘。
         self.note_rewrite();
         self.selected = 0;
         self.scroll = 0;
@@ -850,10 +902,10 @@ impl ClipboardMgr {
             Some((x, y)) => (x, y),
             None => return,
         };
-        // ★ 窗口记忆并入 config.json（2026-09-29 用户口径）：不再写 panel.json，改投
-        //   全局槽位，由帧循环取走并 `Config::save()`——config.json 保持单写者。
-        //   代价：面板挪动/置顶后若程序一直 park（零帧）又直接退出，这次记忆会丢
-        //   （下次回退到更早的位置）——概率与代价都可接受，换来配置单文件。
+        // ★ 窗口记忆并入 config.json（用户口径）：不再写 panel.json，改投
+        // 全局槽位，由帧循环取走并 `Config::save()`——config.json 保持单写者。
+        // 代价：面板挪动/置顶后若程序一直 park（零帧）又直接退出，这次记忆会丢
+        // （下次回退到更早的位置）——概率与代价都可接受，换来配置单文件。
         queue_panel_state(crate::core::config::ClipPanelGeom {
             x,
             y,
@@ -862,13 +914,13 @@ impl ClipboardMgr {
     }
 
     pub(crate) fn show_panel(&mut self) {
-        // ★ 打开面板时补采当前系统剪贴板（2026-09-29 用户需求）。系统剪贴板只有
-        //   "当前一条"可读（没有可回溯的历史），所以能补的是开启瞬间的这一条：
-        //   内容与最新条目相同则只是上浮刷新，不同则补录——面板关着期间复制的内容
-        //   由此进入历史。`capture()` 自带自写屏蔽，不会把我们自己刚才的粘贴当新捕获。
-        // ★ 2026-09-29 修复「打开即转圈」：不在 show_panel 里同步跑 capture()（会
-        //   同步解码当前剪贴板图片、把面板线程卡住），改投 `CMD_CAPTURE` 回消息循环
-        //   异步执行——面板先即时显隐，capture 随后在消息泵里跑，光标不再转圈。
+        // ★ 打开面板时补采当前系统剪贴板（用户需求）。系统剪贴板只有
+        // "当前一条"可读（没有可回溯的历史），所以能补的是开启瞬间的这一条：
+        // 内容与最新条目相同则只是上浮刷新，不同则补录——面板关着期间复制的内容
+        // 由此进入历史。`capture()` 自带自写屏蔽，不会把我们自己刚才的粘贴当新捕获。
+        // ★ 修复「打开即转圈」：不在 show_panel 里同步跑 capture()（会
+        // 同步解码当前剪贴板图片、把面板线程卡住），改投 `CMD_CAPTURE` 回消息循环
+        // 异步执行——面板先即时显隐，capture 随后在消息泵里跑，光标不再转圈。
         if let Some(a) = CMD_HWND.get() {
             let h = HWND(a.load(Ordering::Relaxed) as *mut c_void);
             let _ =
@@ -884,11 +936,11 @@ impl ClipboardMgr {
         self.scroll = 0;
         self.hover = None;
         // ★ 收起态高度**必须**参与位置与夹取（旧版夹取写死 `PANEL_H`，收起态一打开
-        //   就会被往上顶一截——收起时高度只有 `COLLAPSED_H`）。
+        // 就会被往上顶一截——收起时高度只有 `COLLAPSED_H`）。
         let h = if self.collapsed { COLLAPSED_H } else { PANEL_H };
         // 位置记忆：优先用上次的（[`Self::save_panel_state`] 落进 `panel.json`）；
-        //   没有（首次 / 配置被删）→ **居中**（用户口径 2026-09-27，旧版是跟着光标 +12，
-        //   手不在屏幕上时开出来完全找不到窗口）。
+        // 没有（首次 / 配置被删）→ **居中**（用户口径：旧版是跟着光标 +12，
+        // 手不在屏幕上时开出来完全找不到窗口）。
         let (mut x, mut y) = match self.pos_saved {
             Some((x, y)) => (x, y),
             None => {
@@ -899,7 +951,9 @@ impl ClipboardMgr {
                 )
             }
         };
-        let wr = work_rect_at(x.max(0), y.max(0));
+        // 查询显示器必须用原始坐标：负原点副屏上把 x/y 截到 0 会选中主屏，
+        // 随后 clamp 又把窗口从副屏拽回主屏。
+        let wr = work_rect_at(x, y);
         if x + PANEL_W > wr.right {
             x = wr.right - PANEL_W;
         }
@@ -928,12 +982,12 @@ impl ClipboardMgr {
             );
             ShowWindow(self.panel, SW_SHOW);
             PANEL_VISIBLE.store(true, Ordering::Relaxed);
-            // ★ 首开激活兜底（2026-10-07 晚定案）：SetForegroundWindow 在「explorer
-            //   启动 + 自提权重启」链路上首次调用会被前台锁**静默拒绝**（F4 热键不算
-            //   "用户刚给过输入"），面板悬在未激活态——系统把它当"还在启动的进程"，
-            //   鼠标悬停在面板上就一直显示启动转圈（实测悬停 30s+；点一下标题栏真激活
-            //   即消失）。这里照 do_paste 的同款手法：切不动就注入一次无害 Alt 抬落
-            //   （向系统证明"用户刚操作过"，换取前台切换许可）再切一次，并落日志。
+            // ★ 首开激活兜底（定案）：SetForegroundWindow 在「explorer
+            // 启动 + 自提权重启」链路上首次调用会被前台锁**静默拒绝**（F4 热键不算
+            // "用户刚给过输入"），面板悬在未激活态——系统把它当"还在启动的进程"，
+            // 鼠标悬停在面板上就一直显示启动转圈（实测悬停 30s+；点一下标题栏真激活
+            // 即消失）。这里照 do_paste 的同款手法：切不动就注入一次无害 Alt 抬落
+            // （向系统证明"用户刚操作过"，换取前台切换许可）再切一次，并落日志。
             let _ = SetForegroundWindow(self.panel);
             if GetForegroundWindow() != self.panel {
                 send_alt_tap();
@@ -944,7 +998,7 @@ impl ClipboardMgr {
                 GetForegroundWindow() == self.panel
             );
             // ★ 清除「应用启动中」锁存：激活（SetForegroundWindow）不解锁，只有真实
-            //   输入事件才解锁（用户手点标题栏即消圈实证）。每进程只做一次。
+            // 输入事件才解锁（用户手点标题栏即消圈实证）。每进程只做一次。
             static LATCH_CLEAR: std::sync::atomic::AtomicBool =
                 std::sync::atomic::AtomicBool::new(false);
             if !LATCH_CLEAR.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -961,7 +1015,7 @@ impl ClipboardMgr {
 
     /// 缩略图缓存的**唯一写入入口**（带 LRU 上限）。
     ///
-    /// # 为什么要有上限（2026-11-16 用户实测口径）
+    /// # 为什么要有上限（用户实测口径）
     ///
     /// "打开剪贴板，拖垂直滚动条滑块一拉到底，运行内存就上升"——每滚过一屏，
     /// 新可见行的缩略图就被解码进 `thumbs`，面板开着期间只进不出：600 条 × ~1.1MB
@@ -970,14 +1024,14 @@ impl ClipboardMgr {
     pub(crate) fn thumb_cache_put(&mut self, id: u64, shot: Shot, icon: Shot) {
         self.thumbs_order.retain(|&x| x != id);
         self.thumbs_order.push_back(id);
-        // 图标走同一个 LRU 入口（2026-11-16 外审补：两处各写一份必然漂移）。
+        // 图标走同一个 LRU 入口（两处各写一份必然漂移）。
         self.icon_cache_put(id, icon);
         self.thumbs.insert(id, shot);
         while self.thumbs.len() > THUMB_CACHE_CAP {
             match self.thumbs_order.pop_front() {
                 Some(old) => {
                     self.thumbs.remove(&old);
-                    // 图标表与缩略图表同生共死（§4.3）：挤缩略图时图标一起走。
+                    // 图标表与缩略图表同生共死：挤缩略图时图标一起走。
                     self.thumb_icons.remove(&old);
                 }
                 None => break,
@@ -987,10 +1041,10 @@ impl ClipboardMgr {
 
     /// 图标位图缓存的**唯一写入入口**（带 LRU 上限）。
     ///
-    /// ★ 2026-11-16 外审揪出：消息泵里 `CapMsg::Icon`（图标快路径回传）原本直接
-    ///   `thumb_icons.insert`——不进 `icons_order`、不受 [`THUMB_ICON_CAP`] 约束，
-    ///   万条历史滚一遍图标表无界（~23MB），§4.5 的"有界"承诺落空。所有图标写入
-    ///   都必须走这里；挤出的随时可从盘上 1–2KB 小图重解（亚毫秒），无 CPU 顾虑。
+    /// ★ 揪出：消息泵里 `CapMsg::Icon`（图标快路径回传）原本直接
+    /// `thumb_icons.insert`——不进 `icons_order`、不受 [`THUMB_ICON_CAP`] 约束，
+    /// 万条历史滚一遍图标表无界（~23MB），的"有界"承诺落空。所有图标写入
+    /// 都必须走这里；挤出的随时可从盘上 1–2KB 小图重解（亚毫秒），无 CPU 顾虑。
     pub(crate) fn icon_cache_put(&mut self, id: u64, icon: Shot) {
         self.thumb_icons.insert(id, icon);
         self.icons_order.retain(|&x| x != id);
@@ -1009,8 +1063,8 @@ impl ClipboardMgr {
         self.save_panel_state();
         self.hide_preview();
         // ★ 缩略图缓存只在面板开着时有意义（可见行才需要像素）。关板即清——
-        //   这是"关闭剪贴板要回收内存"的用户口径在数据面上的落点；下次开板由
-        //   `ensure_visible_thumbs` 按可见行毫秒级补解，转圈嫌疑由 worker 通道兜住。
+        // 这是"关闭剪贴板要回收内存"的用户口径在数据面上的落点；下次开板由
+        // `ensure_visible_thumbs` 按可见行毫秒级补解，转圈嫌疑由 worker 通道兜住。
         self.thumbs.clear();
         self.thumb_icons.clear();
         self.icons_order.clear();
@@ -1026,7 +1080,7 @@ impl ClipboardMgr {
             KillTimer(Some(self.panel), PASTE_SEND_TIMER);
             KillTimer(Some(self.panel), REWRITE_TIMER);
         }
-        // 关板 = 自然检查点：待重写的历史立即落盘（§4.6），不让删除/收藏跨会话漂。
+        // 关板 = 自然检查点：待重写的历史立即落盘，不让删除/收藏跨会话漂。
         self.flush_rewrite(true);
     }
 
@@ -1080,10 +1134,23 @@ impl ClipboardMgr {
         // 图标落盘那份也随条目走（hash 命名，与 thumb 同名）。
         let _ = std::fs::remove_file(self.icon_png_path(e.hash));
         if let Some(rel) = &e.thumb {
-            let _ = std::fs::remove_file(from_app_relative(rel));
+            // 相同像素的文件条目可能共享同一个缩略图路径；还有别的条目引用时不能删。
+            let still_used = self
+                .entries
+                .iter()
+                .any(|other| other.thumb.as_deref() == Some(rel.as_str()));
+            if !still_used {
+                let _ = std::fs::remove_file(from_app_relative(rel));
+            }
         }
         if let Some(rel) = &e.full {
-            let _ = std::fs::remove_file(from_app_relative(rel));
+            let still_used = self
+                .entries
+                .iter()
+                .any(|other| other.full.as_deref() == Some(rel.as_str()));
+            if !still_used {
+                let _ = std::fs::remove_file(from_app_relative(rel));
+            }
         }
         if let Some(rel) = &e.html {
             let _ = std::fs::remove_file(from_app_relative(rel));
@@ -1165,8 +1232,8 @@ impl ClipboardMgr {
             return Some(s.clone());
         }
         // ★ 盘上兜底：重启后该行还没滚进过视野时，内存缩略图尚未懒加载——直接解
-        //   `thumbs/<hash>.png`。旧实现在这里返回 None，"粘贴"这个唯一交像素的动作
-        //   会因为没人看过列表而整个落空（点一下没反应，用户无从知道为什么）。
+        // `thumbs/<hash>.png`。旧实现在这里返回 None，"粘贴"这个唯一交像素的动作
+        // 会因为没人看过列表而整个落空（点一下没反应，用户无从知道为什么）。
         entry
             .thumb
             .as_ref()
@@ -1186,9 +1253,9 @@ impl ClipboardMgr {
         match entry.kind {
             Kind::File => {
                 // ★ 粘贴那一刻是权威校验：缓存可能已过期（U 盘刚插回来 / 刚被删）。
-                //   只写存活的路径——往剪贴板里放一条明知指向不存在的 CF_HDROP，只会
-                //   让目标程序弹一个更莫名其妙的"找不到项目"；全失效则干脆不写、不收
-                //   面板（收了用户就看不到行上的标记和告知了），让顶栏告知条说明原因。
+                // 只写存活的路径——往剪贴板里放一条明知指向不存在的 CF_HDROP，只会
+                // 让目标程序弹一个更莫名其妙的"找不到项目"；全失效则干脆不写、不收
+                // 面板（收了用户就看不到行上的标记和告知了），让顶栏告知条说明原因。
                 let survivors: Vec<String> = entry
                     .files
                     .iter()
@@ -1202,18 +1269,21 @@ impl ClipboardMgr {
                     self.show_top_notice(TopNotice::SrcMissing);
                     return;
                 }
-                unsafe { write_files(&survivors) };
+                if !unsafe { write_files(&survivors) } {
+                    self.show_top_notice(TopNotice::PasteFailed);
+                    return;
+                }
             }
             Kind::Image => {
                 if let Some(shot) = self.paste_shot(&entry) {
-                    // ★ 图片也当文件交出去（2026-11-10 用户口径）：从别的软件（RStudio/
-                    //   浏览器…）复制的图，板上原本只有像素，粘进只认文件的目标（桌面/
-                    //   资源管理器/网页上传框）就是"无法上传"。原件已按内容哈希落盘
-                    //   （`images/`，老条目退 `thumbs/`——窄图那份本就是全尺寸像素），
-                    //   写回时同时放 CF_HDROP 文件引用：认位图的宿主照旧拿 CF_DIB，
-                    //   认文件的宿主直接拿文件。引用前做存在性校验（与文件条目同一道
-                    //   权威校验），不在就退纯像素，绝不往板上放坏引用。写回自带
-                    //   自写屏蔽与 DropEffect=复制（见 `to_clipboard_with_files`）。
+                    // ★ 图片也当文件交出去（用户口径）：从别的软件（RStudio/
+                    // 浏览器…）复制的图，板上原本只有像素，粘进只认文件的目标（桌面/
+                    // 资源管理器/网页上传框）就是"无法上传"。原件已按内容哈希落盘
+                    // （`images/`，老条目退 `thumbs/`——窄图那份本就是全尺寸像素），
+                    // 写回时同时放 CF_HDROP 文件引用：认位图的宿主照旧拿 CF_DIB，
+                    // 认文件的宿主直接拿文件。引用前做存在性校验（与文件条目同一道
+                    // 权威校验），不在就退纯像素，绝不往板上放坏引用。写回自带
+                    // 自写屏蔽与 DropEffect=复制（见 `to_clipboard_with_files`）。
                     let files: Vec<String> = image_entry_file_rel(&entry)
                         .map(|rel| from_app_relative(&rel))
                         .filter(|p| p.is_file())
@@ -1222,12 +1292,14 @@ impl ClipboardMgr {
                         .collect();
                     if let Err(e) = to_clipboard_with_files(&shot, &files) {
                         log::warn!("剪贴板: 粘贴写回图片失败：{e}");
+                        self.show_top_notice(TopNotice::PasteFailed);
+                        return;
                     }
                 } else {
                     // ★ 取不到像素就**不能**继续走下面的"收起面板 + 补 Ctrl+V"：
-                    //   板上还是上一次的内容，目标窗口会粘出一张完全无关的图（甚至敏感内容），
-                    //   而用户看到的是"点了这条没反应/粘错了"。与 File 分支同款：
-                    //   标记来源缺失、顶栏告知、直接返回，不碰剪贴板也不发键。
+                    // 板上还是上一次的内容，目标窗口会粘出一张完全无关的图（甚至敏感内容），
+                    // 而用户看到的是"点了这条没反应/粘错了"。与 File 分支同款：
+                    // 标记来源缺失、顶栏告知、直接返回，不碰剪贴板也不发键。
                     if let Some(e) = self.entries.get_mut(idx) {
                         e.missing = true;
                     }
@@ -1236,26 +1308,41 @@ impl ClipboardMgr {
                 }
             }
             // ★ 超限大文本：条目里只有预览，粘贴时从 `texts/<hash>.txt` 读全文。
-            //   富文本（CF_HTML）条目：同时把落盘的原样字节写回 "HTML Format" ——
-            //   目标程序认 HTML 就粘富文本，不认就回落纯文本（双格式是保真前提）。
+            // 富文本（CF_HTML）条目：同时把落盘的原样字节写回 "HTML Format" ——
+            // 目标程序认 HTML 就粘富文本，不认就回落纯文本（双格式是保真前提）。
             _ => {
                 let body = match &entry.full {
-                    Some(rel) => std::fs::read_to_string(from_app_relative(rel))
-                        .unwrap_or_else(|_| entry.text.clone()),
+                    Some(rel) => match std::fs::read_to_string(from_app_relative(rel)) {
+                        Ok(text) => text,
+                        Err(e) => {
+                            log::warn!("剪贴板：全文文件读取失败，已中止粘贴：{e}");
+                            self.show_top_notice(TopNotice::PasteFailed);
+                            return;
+                        }
+                    },
                     None => entry.text.clone(),
                 };
-                let html = entry
-                    .html
-                    .as_ref()
-                    .and_then(|rel| std::fs::read(from_app_relative(rel)).ok());
-                unsafe {
-                    crate::platform::clipboard_html::write_text_and_html(&body, html.as_deref())
+                let html = match &entry.html {
+                    Some(rel) => match std::fs::read(from_app_relative(rel)) {
+                        Ok(bytes) => Some(bytes),
+                        Err(e) => {
+                            log::warn!("剪贴板：HTML 全文读取失败，改用纯文本：{e}");
+                            None
+                        }
+                    },
+                    None => None,
                 };
+                if !unsafe {
+                    crate::platform::clipboard_html::write_text_and_html(&body, html.as_deref())
+                } {
+                    self.show_top_notice(TopNotice::PasteFailed);
+                    return;
+                }
             }
         }
-        // ★ 面板处于「置顶」（pinned）时不自动收起（2026-09-29 用户口径）：置顶意味着
-        //   "我要连续取用"，粘贴后消失是反的；收起只走手动关闭 / Esc / 快捷键。
-        //   未置顶保持原行为：粘贴即收，不打断打字流。
+        // ★ 面板处于「置顶」（pinned）时不自动收起（用户口径）：置顶意味着
+        // "我要连续取用"，粘贴后消失是反的；收起只走手动关闭 / Esc / 快捷键。
+        // 未置顶保持原行为：粘贴即收，不打断打字流。
         if !self.pinned {
             self.hide_panel();
         }
@@ -1273,7 +1360,7 @@ impl ClipboardMgr {
             let target = self.last_foreground;
             if !target.is_invalid() && IsWindow(Some(target)).as_bool() {
                 // ── ① 前台切换 ──
-                // 前台锁（2026-09-29 探针实证 temp/probe/do_paste_probe.py）：面板「置顶」
+                // 前台锁（探针实证 temp/probe/do_paste_probe.py）：面板「置顶」
                 // 后不再先隐藏，本进程窗口仍是前台，直接 `SetForegroundWindow(目标)` 会被
                 // 系统**静默拒绝**（返回成功但 `GetForegroundWindow` 不变）。解法：先直切；
                 // 真没切成，注入一次无害的 Alt 按下+抬起（向系统证明"用户刚操作过"，
@@ -1281,7 +1368,7 @@ impl ClipboardMgr {
                 // 归还前台才侥幸没暴露。
                 if GetForegroundWindow() != target {
                     // ★ 取证：记下是谁在「写回剪贴板 → do_paste」这 ~170ms 里抢了前台
-                    //   （嫌疑：TIM 自己的剪贴板助手气泡 / 我们面板被激活）。
+                    // （嫌疑：TIM 自己的剪贴板助手气泡 / 我们面板被激活）。
                     let thief = GetForegroundWindow();
                     let mut cls = [0u16; 64];
                     let cls_len = GetClassNameW(thief, &mut cls);
@@ -1304,10 +1391,10 @@ impl ClipboardMgr {
                     );
                 }
                 // ★ 切完前台**就停**：QQ NT（Electron/Qt 系）这类应用要等自己消化完
-                //   WM_ACTIVATE、把内部焦点挂回输入框，键才落得进去（2026-10-07 日志实证：
-                //   切前台 ok、立刻 SetFocus+SendInput 相差 1ms ⇒ QQ 落空且报错误音；
-                //   textus 同场景只 sleep 50ms 不碰焦点 ⇒ 通吃）。发键走
-                //   [`PASTE_SEND_TIMER`] 二段（见 `do_paste_send`），绝不在消息泵上 sleep。
+                // WM_ACTIVATE、把内部焦点挂回输入框，键才落得进去（日志实证：
+                // 切前台 ok、立刻 SetFocus+SendInput 相差 1ms ⇒ QQ 落空且报错误音；
+                // textus 同场景只 sleep 50ms 不碰焦点 ⇒ 通吃）。发键走
+                // [`PASTE_SEND_TIMER`] 二段（见 `do_paste_send`），绝不在消息泵上 sleep。
                 SetTimer(
                     Some(self.panel),
                     PASTE_SEND_TIMER,
@@ -1316,8 +1403,9 @@ impl ClipboardMgr {
                 );
                 return;
             }
-            // 目标已失效：键发给当前前台碰运气（与旧版一致）。
-            send_ctrl_v();
+            // 目标已失效：不能把所选内容盲目粘进后来获得焦点的无关窗口。
+            log::warn!("剪贴板: 原粘贴目标已失效，已取消 Ctrl+V");
+            send_alt_tap();
         }
     }
 
@@ -1339,12 +1427,11 @@ impl ClipboardMgr {
                 fg = GetForegroundWindow();
             }
             if target.is_invalid() || !IsWindow(Some(target)).as_bool() || fg != target {
-                log::info!("剪贴板: do_paste_send 目标失效或前台漂移（fg≠target），直接发键");
-                send_ctrl_v();
+                log::warn!("剪贴板: do_paste_send 目标失效或前台漂移（fg≠target），取消 Ctrl+V");
                 return;
             }
             // ── 发键：完全照抄 textus（src/paste.rs simulate_paste）──
-            // 2026-10-07 QQ 实测结论：60ms 后 QQ 的控件焦点依然不在 Win32 意义的
+            // QQ 实测结论：60ms 后 QQ 的控件焦点依然不在 Win32 意义的
             // "目标窗内"（CEF/Qt 内部焦点模型，GetGUIThreadInfo 看不懂），我们的
             // AttachThreadInput+SetFocus 手术救不了它、WM_PASTE 直发更摸不到它；
             // textus 对 QQ 通吃的全部秘密 = 什么都不做，只逐键发 Ctrl+V。
@@ -1360,10 +1447,11 @@ impl ClipboardMgr {
                 .name("clip-paste-send".into())
                 .spawn(move || {
                     // ★ 发键前等「前台==目标且连续稳定」：写回剪贴板后 TIM 的剪贴板助手
-                    //   气泡会弹出抢前台/焦点（2026-10-07 驱动实验实证），固定 60ms 是赌
-                    //   运气。轮询至 fg==target 连续稳定 PASTE_STABLE_HOLD_MS 且总等待≥
-                    //   PASTE_STABLE_MIN_MS 再发；期间被抢就切回（80ms 节流）；
-                    //   PASTE_SEND_DEADLINE_MS 兜底，超时按现状直接发。
+                    // 气泡会弹出抢前台/焦点（驱动实验实证），固定 60ms 是赌
+                    // 运气。轮询至 fg==target 连续稳定 PASTE_STABLE_HOLD_MS 且总等待≥
+                    // PASTE_STABLE_MIN_MS 再发；期间被抢就切回（80ms 节流）；
+                    // PASTE_SEND_DEADLINE_MS 兜底：超时仍不是目标前台就取消，
+                    // 绝不把剪贴板内容发进用户后来切换到的无关窗口。
                     let target = HWND(target_raw as *mut core::ffi::c_void);
                     let start = std::time::Instant::now();
                     let deadline =
@@ -1411,7 +1499,14 @@ impl ClipboardMgr {
                         start.elapsed().as_millis(),
                         switches
                     );
-                    send_paste_keys_textus();
+                    if !target.is_invalid()
+                        && IsWindow(Some(target)).as_bool()
+                        && GetForegroundWindow() == target
+                    {
+                        send_paste_keys_textus();
+                    } else {
+                        log::warn!("剪贴板: 等待结束时前台仍不是目标，已取消 Ctrl+V");
+                    }
                 });
             if let Err(e) = spawned {
                 log::error!("剪贴板: 发键线程启动失败: {e}");
@@ -1421,7 +1516,7 @@ impl ClipboardMgr {
 
     /// 把某条**重新写回剪贴板**（= 成为剪贴板第一条），不粘贴、不收面板。
     ///
-    /// 2026-09-28 用户要求：每条记录多一颗"↑"按钮 —— 点了之后这条内容重新成为剪贴板
+    /// 用户要求：每条记录多一颗"↑"按钮 —— 点了之后这条内容重新成为剪贴板
     /// 当前内容，但不动光标焦点、不往任何窗口里粘贴。
     ///
     /// 写回走 `write_text` / `write_files` / `to_clipboard`，它们都会打自写屏蔽
@@ -1445,7 +1540,7 @@ impl ClipboardMgr {
         match entry.kind {
             Kind::File => {
                 // ★ 同 paste_selected：全失效就不写回（不往剪贴板放坏引用），只标行 +
-                //   顶栏告知；有存活的则照常，但只写存活的那部分。
+                // 顶栏告知；有存活的则照常，但只写存活的那部分。
                 let survivors: Vec<String> = entry
                     .files
                     .iter()
@@ -1459,7 +1554,10 @@ impl ClipboardMgr {
                     self.show_top_notice(TopNotice::SrcMissing);
                     return;
                 }
-                unsafe { write_files(&survivors) };
+                if !unsafe { write_files(&survivors) } {
+                    self.show_top_notice(TopNotice::PasteFailed);
+                    return;
+                }
             }
             Kind::Image => {
                 if let Some(shot) = self.paste_shot(&entry) {
@@ -1471,8 +1569,8 @@ impl ClipboardMgr {
                         (shot.w as usize) * (shot.h as usize) * 4
                     );
                     // ★ 与 paste_selected 同款双格式（写回自带自写屏蔽与拖放语义，见
-                    //   `to_clipboard_with_files`）："复制"按钮交出去的东西同样要能被
-                    //   桌面/上传框当文件用。
+                    // `to_clipboard_with_files`）："复制"按钮交出去的东西同样要能被
+                    // 桌面/上传框当文件用。
                     let files: Vec<String> = image_entry_file_rel(&entry)
                         .map(|rel| from_app_relative(&rel))
                         .filter(|p| p.is_file())
@@ -1481,17 +1579,37 @@ impl ClipboardMgr {
                         .collect();
                     if let Err(e) = to_clipboard_with_files(&shot, &files) {
                         log::warn!("剪贴板: recopy 写回图片失败：{e}");
+                        self.show_top_notice(TopNotice::PasteFailed);
+                        return;
                     }
+                } else {
+                    self.show_top_notice(TopNotice::SrcMissing);
+                    return;
                 }
             }
-            // ★ 超限大文本：从全文文件读回（同 `paste_selected`）。
+            // ★ 超限大文本：从全文文件读回（同 `paste_selected`），并保留 CF_HTML。
             _ => {
                 let body = match &entry.full {
-                    Some(rel) => std::fs::read_to_string(from_app_relative(rel))
-                        .unwrap_or_else(|_| entry.text.clone()),
+                    Some(rel) => match std::fs::read_to_string(from_app_relative(rel)) {
+                        Ok(text) => text,
+                        Err(e) => {
+                            log::warn!("剪贴板：全文文件读取失败，已中止复制置顶：{e}");
+                            self.show_top_notice(TopNotice::PasteFailed);
+                            return;
+                        }
+                    },
                     None => entry.text.clone(),
                 };
-                unsafe { write_text(&body) };
+                let html = entry
+                    .html
+                    .as_ref()
+                    .and_then(|rel| std::fs::read(from_app_relative(rel)).ok());
+                if !unsafe {
+                    crate::platform::clipboard_html::write_text_and_html(&body, html.as_deref())
+                } {
+                    self.show_top_notice(TopNotice::PasteFailed);
+                    return;
+                }
             }
         }
         log::info!("剪贴板: recopy 写回完成");
@@ -1501,7 +1619,7 @@ impl ClipboardMgr {
             self.entries.insert(0, e);
             // 「重新复制」= 上浮到最新：贴图顺序与面板顺序必须一致，镜像跟着重排。
             sync_pin_mirror(&self.entries);
-            // 重排：记脏防抖（§4.6），不再每次全表重写。
+            // 重排：记脏防抖，不再每次全表重写。
             self.note_rewrite();
             self.refresh_panel();
         }
@@ -1605,9 +1723,9 @@ impl ClipboardMgr {
         if next != self.hover {
             self.hover = next;
             // ★ hover 变了必须自己触发重绘：`WM_MOUSEMOVE` 不会让窗口变脏，不刷新的话
-            //   "鼠标划过变色"根本不会出现在屏幕上（旧版正是只有选中态能看到变化）。
+            // "鼠标划过变色"根本不会出现在屏幕上（旧版正是只有选中态能看到变化）。
             // ★ 另外旧版在"移出列表"的两个分支里只把 `hover` 清成 `None` 就 `return`，
-            //   **没有重绘**——高亮会赖在屏幕上直到下一次别的重绘，也像在闪。
+            // **没有重绘**——高亮会赖在屏幕上直到下一次别的重绘，也像在闪。
             self.invalidate_list();
         }
         if next_act != self.hover_act {
@@ -1626,7 +1744,7 @@ impl ClipboardMgr {
         let had_btn = self.hover_btn.take();
         let had_act = self.hover_act.take();
         // ★ 鼠标移出面板也要把"悬停高亮 / 按钮底纹"抹掉：`WM_MOUSELEAVE` 同样不会让窗口
-        //   变脏，不重绘这两处高亮会一直留在屏上（看着就像随机闪了一下）。
+        // 变脏，不重绘这两处高亮会一直留在屏上（看着就像随机闪了一下）。
         if had.is_some() {
             self.invalidate_list();
         }
@@ -1651,15 +1769,15 @@ impl ClipboardMgr {
         let shot = self.thumbs.get(&entry.id).cloned();
         self.preview_entry = Some(entry.clone());
         self.preview_shot = shot;
-        // ★ 悬停预览的按需补解（2026-11-16 外审揪出的回归）：图标落盘（§4.4）后，
-        //   列表行只持有 ≤24px 图标，`ensure_visible_thumbs` 对"图标已在"的行直接跳过、
-        //   不再解 720px —— 而本函数原先只读 `thumbs`，取不到就是空窗（2.1.5 里这些行
-        //   会解 720px，预览正常）。这里补上发送端：预览需要大图而没有时，投一个
-        //   解码任务（icon_path 照传，worker 顺手把缺失的盘上小图补齐）；回传侧
-        //   `refresh_preview_if_showing` 正好接住回挂。
-        // ★ 不拿 in_flight 挡（外审二轮指出的竞态）：里面可能只是同 id 的 Icon 小图
-        //   任务在途 —— 悬停要的是 720px，两任务互不冲突；为去重把悬停挡掉（要移出
-        //   重进才补得上）得不偿失。预览同一时刻只挂一行，任务量天然有界。
+        // ★ 悬停预览的按需补解：图标落盘后，
+        // 列表行只持有 ≤24px 图标，`ensure_visible_thumbs` 对"图标已在"的行直接跳过、
+        // 不再解 720px —— 而本函数原先只读 `thumbs`，取不到就是空窗（早期里这些行
+        // 会解 720px，预览正常）。这里补上发送端：预览需要大图而没有时，投一个
+        // 解码任务（icon_path 照传，worker 顺手把缺失的盘上小图补齐）；回传侧
+        // `refresh_preview_if_showing` 正好接住回挂。
+        // ★ 不拿 in_flight 挡（二轮指出的竞态）：里面可能只是同 id 的 Icon 小图
+        // 任务在途 —— 悬停要的是 720px，两任务互不冲突；为去重把悬停挡掉（要移出
+        // 重进才补得上）得不偿失。预览同一时刻只挂一行，任务量天然有界。
         if self.preview_shot.is_none() {
             if let (Some(rel), Some(e)) = (entry.thumb.as_deref(), self.preview_entry.as_ref()) {
                 let path = from_app_relative(rel);
@@ -1706,7 +1824,7 @@ impl ClipboardMgr {
         }
     }
 
-    /// 图标落盘路径（Ditto 式持久化， §4.3）：`thumbs/icons/<hash>.png`（~1-2KB）。
+    /// 图标落盘路径：`thumbs/icons/<hash>.png`（~1-2KB）。
     /// key 用条目 **hash** 而不是 id：id 是会话内的，重启就变；hash 跟着内容走。
     pub(crate) fn icon_png_path(&self, hash: u64) -> std::path::PathBuf {
         self.thumbs_dir
@@ -1911,7 +2029,7 @@ impl ClipboardMgr {
         for i in [2, 1, 0] {
             let r = btn(i);
             // ★ 悬停底纹（用户第 2 点）：便签是"底色朝前景提 18%"的深色版，浅色主题
-            //   下反过来按下压 14%（`C_BTN_HOVER`），同一套 [`mix`] 换个方向而已。
+            // 下反过来按下压 14%（`C_BTN_HOVER`），同一套 [`mix`] 换个方向而已。
             if self.hover_btn == Some(i) {
                 FillRect(hdc, &r, self.btn_hover_brush);
             }
@@ -1946,7 +2064,7 @@ impl ClipboardMgr {
         let shown = self.cached_vis().len();
         SelectObject(hdc, HGDIOBJ(self.font_sm.0));
         // ★ 存储告知条临时借用计数这条空位，到点自动还回去；不为此新增任何布局条——
-        //   `LIST_TOP` 牵着滚动与命中测试十几处引用，为一条偶现的告知去动它不值得。
+        // `LIST_TOP` 牵着滚动与命中测试十几处引用，为一条偶现的告知去动它不值得。
         let warn = self.top_notice.as_ref().map(notice_text);
         let col = if warn.is_some() {
             C_WARN_TEXT
@@ -1996,7 +2114,7 @@ impl ClipboardMgr {
 
         // ── 记录列表 ──
         // ★ 读刷新漏斗算好的缓存（#2）：draw 本身 &self，不能重算；面板可见前
-        //   refresh_panel 必已跑过，缓存必在（兑底空表）。
+        // refresh_panel 必已跑过，缓存必在（兑底空表）。
         let fallback: Vec<usize> = Vec::new();
         let vis: &Vec<usize> = self.vis_cache.as_ref().map(|c| &c.2).unwrap_or(&fallback);
         let rows = visible_rows();
@@ -2036,9 +2154,9 @@ impl ClipboardMgr {
             let iy = row.top + (ROW_H - ICON_W) / 2;
             let folder = entry_is_folder(e);
             // ★ 只看"这条有没有可用的缩略图"，不用 `Kind::Image` 当门：单个图片文件
-            //   补做的预览挂在 `Kind::File` 下，按 kind 判的话它永远显示不出来。
-            // ★ 先看**图标位图**（≤24px，入场时预缩好， 性能）：每帧只读 ~2.3KB；
-            //   没有才退回 ≤720px 缩略图的老路（读 ~1.5MB/行/帧，拖动时就是 CPU 大头）。
+            // 补做的预览挂在 `Kind::File` 下，按 kind 判的话它永远显示不出来。
+            // ★ 先看**图标位图**（≤24px，入场时预缩好，性能）：每帧只读 ~2.3KB；
+            // 没有才退回 ≤720px 缩略图的老路（读 ~1.5MB/行/帧，拖动时就是 CPU 大头）。
             let drew_thumb = match self.thumb_icons.get(&e.id) {
                 Some(icon) if icon.w > 0 && icon.h > 0 => {
                     // 图标位图已经是适配过格子的尺寸（downscale_to_icon 双边适配），
@@ -2123,7 +2241,7 @@ impl ClipboardMgr {
             );
             // 第二行：内容 / 文件名（★ 就两行，没有"N 字符"那第三行）
             // ★ 源文件不在原处：文件名转暖橙——第一行（meta）已说明原因，这里只换色不加字，
-            //   行高与布局一概不动。
+            // 行高与布局一概不动。
             SelectObject(hdc, HGDIOBJ(self.font.0));
             if e.missing {
                 SetTextColor(hdc, RGB(C_WARN_TEXT.0, C_WARN_TEXT.1, C_WARN_TEXT.2));
@@ -2144,11 +2262,11 @@ impl ClipboardMgr {
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
             // 删除 🗑 / 收藏 ★ / 复制置顶 📌
-            // ★ 2026-09-28 用户两点：① 图标太淡看不清 → C_ACT 加深；② 悬停要有底纹。
-            //    底纹 = 命中按钮先铺一层 `btn_hover_brush`（与顶栏按钮同一档混色）。
+            // ★ 用户两点：① 图标太淡看不清 → C_ACT 加深；② 悬停要有底纹。
+            // 底纹 = 命中按钮先铺一层 `btn_hover_brush`（与顶栏按钮同一档混色）。
             // ③ 置顶就是**向上箭头**（用户要的图形），但要抗锯齿：手绘 GDI `Polygon`
-            //   零抗锯齿（用户报"全是锯齿"），字体字形在 17px 上又太细。最终方案是
-            //   4×4 超采样自绘箭头，见 [`draw_arrow_up`]。
+            // 零抗锯齿（用户报"全是锯齿"），字体字形在 17px 上又太细。最终方案是
+            // 4×4 超采样自绘箭头，见 [`draw_arrow_up`]。
             let hover_act = self.hover_act.filter(|(g, _)| *g == gi).map(|(_, a)| a);
             if hover_act == Some(0) {
                 FillRect(hdc, &recopy, self.btn_hover_brush);
@@ -2169,8 +2287,8 @@ impl ClipboardMgr {
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
             // ★ 复制置顶 = **向上箭头**（用户点名要的图形）。底色必须按"这颗按钮此刻
-            //   有没有被悬停"取：悬停时铺的是 `btn_hover_brush` 那一档，箭头边缘要按
-            //   **那一档**混，否则会看到一圈错色描边。
+            // 有没有被悬停"取：悬停时铺的是 `btn_hover_brush` 那一档，箭头边缘要按
+            // **那一档**混，否则会看到一圈错色描边。
             let bg = if hover_act == Some(0) {
                 mix(C_BG, C_TEXT, BTN_HOVER_MIX)
             } else if is_sel {

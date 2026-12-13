@@ -1,4 +1,4 @@
-//! 复合脚本宿主：`role = "composite"` 的脚本，**API 全开放**（2026-09-26 用户口径）。
+//! 复合脚本宿主：`role = "composite"` 的脚本，**API 全开放**（用户口径）。
 //!
 //! # 定位
 //!
@@ -27,13 +27,13 @@
 //! # 帧 / 生命周期
 //!
 //! - 只有 `draw` 真的产出指令才续帧（与特效同规则，空闲 0% CPU）；要持续动画就在
-//!   `draw` 里画东西。`on_key`/`on_mouse_down` 想驱动的淡出动画同理：在 `draw` 里画。
+//! `draw` 里画东西。`on_key`/`on_mouse_down` 想驱动的淡出动画同理：在 `draw` 里画。
 //! - ★ 上表**一个回调都没声明**的脚本（只写 `schema()` + `run()`，例如 `scripts/AI/ai_chat`
-//!   —— 它开的是自己的原生窗）被当作**一次性 / 开窗脚本**：它不占覆盖层的帧，覆盖层
-//!   该休眠就休眠（整屏缓冲 1080p ≈ 8 MB + 60fps 整屏重绘，2026-09-30 内存归因）。
-//!   判据见 [`CompanionHost::any_needs_frame`]。
+//! —— 它开的是自己的原生窗）被当作**一次性 / 开窗脚本**：它不占覆盖层的帧，覆盖层
+//! 该休眠就休眠（整屏缓冲 1080p ≈ 8 MB + 60fps 整屏重绘，内存归因）。
+//! 判据见 [`CompanionHost::any_needs_frame`]。
 //! - 参数变化（面板改滑条）经 [`CompanionHost::sync`] 重放；脚本文件改动经
-//!   [`Companion::ensure_fresh`] 按 (mtime, 字节数) 热重建（与 `EngineCache` 同判据）。
+//! [`Companion::ensure_fresh`] 按 (mtime, 字节数) 热重建（与 `EngineCache` 同判据）。
 //! - 脚本缺失/损坏 → 实例引擎置 `None`，回调静默跳过（每因告警一次），不拖垮其它实例。
 
 use std::collections::HashMap;
@@ -54,9 +54,9 @@ const HOST: &str = "panel";
 
 /// 覆盖层的**生命周期回调**：声明了其中**任意一个** = 这个脚本要吃覆盖层的帧。
 ///
-/// ★ 反向用途（2026-09-30 内存归因）：一个都没声明的脚本（只写 `schema()` + `run()`，
-///   例如 `scripts/AI/ai_chat` —— 它开自己的原生窗，一个像素都不画在覆盖层上）不该让
-///   覆盖层保持唤醒。唤醒 = 整屏缓冲常驻（1080p 约 8 MB 私有工作集）+ 60fps 整屏重绘。
+/// ★ 反向用途（内存归因）：一个都没声明的脚本（只写 `schema()` + `run()`，
+/// 例如 `scripts/AI/ai_chat` —— 它开自己的原生窗，一个像素都不画在覆盖层上）不该让
+/// 覆盖层保持唤醒。唤醒 = 整屏缓冲常驻（1080p 约 8 MB 私有工作集）+ 60fps 整屏重绘。
 const OVERLAY_CALLBACKS: [&str; 6] = ["init", "on_move", "on_mouse_down", "on_key", "step", "draw"];
 
 /// 脚本是否声明了任一覆盖层回调（决定它要不要覆盖层出帧）。
@@ -92,7 +92,7 @@ pub struct Companion {
     /// "坏脚本只告警一次"标记（重建成功后复位）。
     fault_logged: bool,
     /// ★ 真实墙钟毫秒（脚本全局 `wall_ms`）。四类宿主一致注入——此前只有悬浮标注入，
-    ///   用墙钟做静止检测 / 超时淡出的脚本换个目录就失灵。
+    /// 用墙钟做静止检测 / 超时淡出的脚本换个目录就失灵。
     wall_ms: f64,
     /// 最近一次已知指针位置（契约统一后与拖尾/悬浮标/点击同字段）。
     cursor: (f32, f32),
@@ -133,7 +133,7 @@ impl Companion {
             let hide = e.get_hide_cursor();
             inject_play_sound(e.lua())?;
             // ★ init 可选（复合脚本可以只写 on_move/draw）——`call_init` 对缺失的
-            //   全局会报错，这里先探再调。显式标注返回 ()：never type fallback 警告。
+            // 全局会报错，这里先探再调。显式标注返回 ()：never type fallback 警告。
             if let Ok(mlua::Value::Function(f)) = e.lua().globals().get::<mlua::Value>("init") {
                 f.call::<()>(())?;
             }
@@ -215,7 +215,7 @@ impl Companion {
         self.engine = fresh.engine;
         self.hide_cursor = fresh.hide_cursor;
         // ★ 热重载可能**改写了脚本能力**（原本只开窗的脚本加了 draw）：这条必须跟着更新，
-        //   否则改完之后覆盖层按旧印象继续休眠 / 继续空转。
+        // 否则改完之后覆盖层按旧印象继续休眠 / 继续空转。
         self.needs_frame = fresh.needs_frame;
         self.wants_wheel = fresh.wants_wheel;
         self.active = false;
@@ -291,7 +291,7 @@ impl Companion {
         self.with_engine(move |e, params| {
             e.update_env(cur, org, t, screen, HOST)?;
             // ★ 墙钟跟着环境一起注入（四类宿主一致）：用 `wall_ms` 做静止检测 /
-            //   超时淡出的脚本在 `scripts/` 下也拿得到真值。
+            // 超时淡出的脚本在 `scripts/` 下也拿得到真值。
             e.set_wall_ms(wall)?;
             e.set_pointer_state(vx, vy, speed, heading, down, &button)?;
             e.call_on_move(x, y, t, params)
@@ -415,7 +415,7 @@ impl Companion {
         let _ = engine.call_draw(&self.params);
         api_draw::clear_draw_target();
         // ★ 与 LuaEffect 同款：用 `len_all()`（跨层计数），脚本声明 base/top 层时
-        //   指令落在别的桶，只查 cmds() 会把垫底/顶层的特效误判成"没画"。
+        // 指令落在别的桶，只查 cmds() 会把垫底/顶层的特效误判成"没画"。
         self.active = list.len_all() > before;
     }
 }
@@ -461,8 +461,8 @@ impl CompanionHost {
     /// 是否有任一实例**真的要吃覆盖层的帧**。
     ///
     /// ★ 保守优先：宿主还没对账过（或实例数还落后于启用列表）时一律返回 true ——
-    ///   宁可白醒几帧，也不能让"刚勾上的复合脚本因为覆盖层休眠而永远拿不到帧"
-    ///   （`frame()` 只在 `paint()` 里跑，park 态下连对账的机会都没有）。
+    /// 宁可白醒几帧，也不能让"刚勾上的复合脚本因为覆盖层休眠而永远拿不到帧"
+    /// （`frame()` 只在 `paint()` 里跑，park 态下连对账的机会都没有）。
     pub fn any_needs_frame(&self) -> bool {
         if !self.synced_once || self.instances.len() < self.synced {
             return true;
@@ -658,7 +658,7 @@ mod tests {
     fn host_with(files: &[(&str, &str)], active: &[&str]) -> (PathBuf, CompanionHost) {
         // 目录名带每次调用的唯一序号：旧版按"文件内容哈希"派生，两个用相同脚本集的
         // 测试在 `cargo test` 默认并行下会拿到同一个目录并互相 remove_dir_all，
-        // 表现为"脚本应加载成功"这类随机假阴性（2026-11-28 实测）。
+        // 表现为"脚本应加载成功"这类随机假阴性（实测）。
         static HOST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = HOST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir =
@@ -749,9 +749,9 @@ mod tests {
 
     #[test]
     fn one_shot_script_declares_no_overlay_callback_and_does_not_need_frames() {
-        // ★ 内存门禁（2026-09-30）：只写 `schema` + `run` 的一次性 / 开窗脚本（AI 对话）
-        //   若被当成"要吃帧"，覆盖层会为它整屏缓冲常驻 + 60fps 整屏重绘，而它一个像素
-        //   都没画。对账前（未同步）必须保守取 true，否则"刚勾上的脚本"永远醒不过来。
+        // ★ 内存门禁：只写 `schema` + `run` 的一次性 / 开窗脚本（AI 对话）
+        // 若被当成"要吃帧"，覆盖层会为它整屏缓冲常驻 + 60fps 整屏重绘，而它一个像素
+        // 都没画。对账前（未同步）必须保守取 true，否则"刚勾上的脚本"永远醒不过来。
         let one_shot =
             "name = \"AI 写脚本\"\nfunction schema() return {} end\nfunction run(ctx, params) end\n";
         let (_d, h) = host_with(&[("scripts/window", one_shot)], &["scripts/window"]);
@@ -803,7 +803,7 @@ end
         assert!(h.is_animating(), "脚本每帧都画 = 持续续帧（动画型）");
     }
 
-    /// ★ 2026-09-27 用户口径（"每个文件夹都放了 fireflies，scripts/ 下没效果"）：
+    /// ★ 用户口径（"每个文件夹都放了 fireflies，scripts/ 下没效果"）：
     /// `role="effect"` 的特效脚本直接复制进 `scripts/` 也要能当常驻卡片运行——
     /// companion 宿主对特效回调（on_move/step/draw）全套驱动，role 不该是闸门。
     #[test]

@@ -6,6 +6,7 @@ mod gif;
 pub(crate) mod host_state;
 mod input;
 pub mod layer;
+pub mod mem_stats;
 pub mod lua_tool;
 pub mod overlay;
 mod panel;
@@ -57,6 +58,7 @@ use crate::modules::drawing::notify::Notify;
 use crate::modules::drawing::DrawingModule;
 use crate::modules::key_display::KeyDisplayModule;
 use crate::modules::key_sound::KeySoundModule;
+use crate::modules::keyboard_pet::KeyboardPetModule;
 use crate::modules::magnifier::fullscreen::FullscreenMagnifier;
 use crate::modules::magnifier::pip::PipMagnifier;
 use crate::modules::sticky_note::StickyNoteModule;
@@ -85,6 +87,15 @@ use windui::prelude::Sender;
 /// 面板改动后多久落一次盘（毫秒）。拖滑块时每帧都会改，防抖避免高频写文件。
 const PANEL_SAVE_DEBOUNCE_MS: u64 = 600;
 
+/// `apply_to` 的节流间隔（毫秒）：面板开着时它每帧要读 148 次 Signal（每次深克隆），
+/// 与"用户有没有在动"无关。人手调设置的频率远低于 60Hz，20Hz 足够——比整函数
+/// 版本表方案少维护一份 200 项的信号清单。
+/// 关面板时 `close_panel` 无条件补一次 apply，最后改动不丢。
+const PANEL_APPLY_INTERVAL_MS: u64 = 50;
+
+/// 脚本热键名单缓存载荷（[`Runtime::script_hotkeys_with_state`] 的 `Rc` 共享视图）。
+type ScriptHotkeyList = std::rc::Rc<Vec<(String, String, bool)>>;
+
 /// ★ 输入门（补丁 012）：**是否有任何模块消费鼠标输入**。
 ///
 /// 判据是"谁要消费整股鼠标流（MouseMove）"，不是"要不要出帧"：只有拖尾
@@ -102,7 +113,23 @@ const PANEL_SAVE_DEBOUNCE_MS: u64 = 600;
 /// 线程的 [`Runtime::sync_input_gate`]（`frame()` 每帧对账 + 启动时先同步初值）。
 pub static MOUSE_INPUT_NEEDED: AtomicBool = AtomicBool::new(false);
 
-/// ★ 虚拟键盘的**鼠标按下/抬起**门（2026-09-26 新增）。
+/// ★ 移动采样门（复核补）：**是否有模块逐点消费 MouseMove 的中间坐标**。
+///
+/// 与 [`MOUSE_INPUT_NEEDED`] 的区别：后者只要有任何模块（虚拟键盘捕获 / GIF 选框 /
+/// 拖尾 / 书写）要鼠标就放行整股流；而真正**逐点吃坐标**的只有拖尾采样
+/// （`Runtime::feed` → `trail.push_sample`）与屏幕书写（`drawing.tick` 逐条落笔）。
+/// 键帽高亮、方向指示器、GIF 选框只要最新坐标，合并中间点不影响其行为。
+///
+/// ★ 为什么必须单独有它：桥接线程的合并发生在 `feed` **上游**（`spawn_input_bridge`
+/// 的 `coalesce_moves`），拖尾的 `SampleQueue` 在下游——上游合并会削掉弧线/笔迹的
+/// 中间点，把曲线切成折线（复核：上一轮"SampleQueue 独收、不丢轨迹"的
+/// 前提是错的）。置真时桥接**不合并**移动流，代价是 1000 条/秒的通道唤醒——
+/// 这正是拖尾/标注开启时的既定口径（见 `MOUSE_INPUT_NEEDED` 注释"放行整股流的代价"）。
+///
+/// 读端在桥接线程（`coalesce_policy`），写端在 [`Runtime::sync_input_gate`]。
+pub static MOVE_SAMPLES_NEEDED: AtomicBool = AtomicBool::new(false);
+
+/// ★ 虚拟键盘的**鼠标按下/抬起**门（新增）。
 ///
 /// 为什么它不能并进 [`MOUSE_INPUT_NEEDED`]：那道门管的是**所有**鼠标事件，而
 /// `mouse_input_needed()` 里虚拟键盘只在「启用且**未勾鼠标穿透**」时才算数 ——
@@ -110,7 +137,7 @@ pub static MOUSE_INPUT_NEEDED: AtomicBool = AtomicBool::new(false);
 ///
 /// 但"鼠标穿透"只决定**点键帽要不要注入真实按键**，跟"键帽要不要亮"是两件事：
 /// 后者唯一的输入就是 `MouseDown`/`MouseUp`。焊在一起的下场是 —— 勾着穿透的方案
-/// （WASD 游戏板出厂即勾，2026-09-26 用户报"鼠标点击之后居然没有反应"）其鼠标
+/// （WASD 游戏板出厂即勾，用户报"鼠标点击之后居然没有反应"）其鼠标
 /// 事件被桥接线程整条丢弃，鼠标键帽永远不亮，而键盘键一切正常（键盘走的是按键门，
 /// 不受影响），一眼看上去就像"鼠标键坏了"。
 ///
@@ -121,22 +148,26 @@ pub static MOUSE_INPUT_NEEDED: AtomicBool = AtomicBool::new(false);
 /// （[`crate::modules::virtual_keyboard::VirtualKeyboardModule::wants_mouse`]）。
 pub static VK_MOUSE_ARMED: AtomicBool = AtomicBool::new(false);
 
-/// ★ 虚拟键盘**方向指示器**的 MouseMove 门（2026-11-21 新增）。
+/// 键盘桌宠的鼠标按下/抬起门。只放行低频的 MouseDown/MouseUp，
+/// MouseMove 仍只看 [`MOUSE_INPUT_NEEDED`] —— 避免为一个静态形象收 1000 条/秒的移动流。
+pub static PET_MOUSE_ARMED: AtomicBool = AtomicBool::new(false);
+
+/// ★ 虚拟键盘**方向指示器**的 MouseMove 门（新增）。
 ///
 /// 为什么它不能并进 [`MOUSE_INPUT_NEEDED`]：那道门里虚拟键盘只在「启用且**未勾
 /// 鼠标穿透**」时才算数——因为穿透态不需要收 1000 条/秒的 MouseMove（命中区是空的，
 /// 收了也没用）。但鼠标机身中央的方向圆点**恰恰相反**：它最常见的场景就是直播时
 /// 勾着穿透的纯展示板，用户要的就是"鼠标动、圆点跟着动"。焊在穿透判据上的下场是
 /// MouseMove 在桥接线程被整条丢弃、`move_dir` 恒为 (0,0)，圆点永远定在正中间
-/// （2026-11-21 用户报"圆点很好，但是它不动啊"）。
+/// （用户报"圆点很好，但是它不动啊"）。
 ///
 /// 与 [`VK_MOUSE_ARMED`] 同理：MouseMove 是高频事件，所以这道门**只在方案真的带
 /// 方向指示器（`indicator != none`）时才开**；纯键盘/无指示器的鼠标板一律关着，
 /// 不付 1000 次/秒唤醒的代价。写端在 [`Runtime::sync_input_gate`]。
 pub static VK_MOUSE_MOVE_ARMED: AtomicBool = AtomicBool::new(false);
 
-// ★ 数位板"起笔 0.5 秒延迟"直通（2026-09-28，三报根治）。笔的进程级标志
-// `PEN_ACTIVE` / `PEN_LAST_MS` 已下沉到 `core::state`（2026-11-28：读端在
+// ★ 数位板"起笔 0.5 秒延迟"直通（三报根治）。笔的进程级标志
+// `PEN_ACTIVE` / `PEN_LAST_MS` 已下沉到 `core::state`（读端在
 // `platform::input::mouse` 钩子线程，platform 不得引用 runtime，跨层协调量放更低的层）；
 // 口径说明见 `core::state` 文档。
 
@@ -161,16 +192,18 @@ pub struct Runtime {
     pub key: KeyDisplayModule,
     /// 虚拟键盘模块（按下键位高亮）。
     pub vk: VirtualKeyboardModule,
+    /// 键盘桌宠（PNG 图层式虚拟键盘，独立模块；只吃"左右手按下"两态）。
+    pub keyboard_pet: KeyboardPetModule,
     /// 击键音效模块（按键时按 Lua 脚本发声；面板关闭时也照常工作）。
     pub key_sound: KeySoundModule,
     /// 屏幕书写模块。
     pub drawing: DrawingModule,
     /// 画中画放大（独立原生模块）。
     ///
-    /// ★ **按需驻留**（2026-09-26 用户口径："卡片没勾选就不为它付出内存"）：`None` =
-    ///   模块整个不存在（结构体 + 抓屏缓冲 + 原生窗都不占）。生命周期由
-    ///   `frame.rs::sync_magnifier_lifecycle` 对账：勾选（载入）→ 下次渲染构造；
-    ///   取消勾选 / 被全屏顶掉 → `take()` 释放（`PipWindow` 的 Drop 会 DestroyWindow）。
+    /// ★ **按需驻留**（用户口径："卡片没勾选就不为它付出内存"）：`None` =
+    /// 模块整个不存在（结构体 + 抓屏缓冲 + 原生窗都不占）。生命周期由
+    /// `frame.rs::sync_magnifier_lifecycle` 对账：勾选（载入）→ 下次渲染构造；
+    /// 取消勾选 / 被全屏顶掉 → `take()` 释放（`PipWindow` 的 Drop 会 DestroyWindow）。
     pub pip_magnifier: Option<PipMagnifier>,
     /// 截图/GIF 区域选择时的**鼠标放大镜**（复用画中画那套独立分层窗，源是冻结帧）。
     ///
@@ -188,16 +221,16 @@ pub struct Runtime {
     pub clipboard: ClipboardModule,
     pub clock: FrameClock,
     pub draw_list: DrawList,
-    /// ★ 直播合成窗的第二份绘制指令（B1）：按 `config.live.route_virtual_keyboard`
+    /// ★ 直播合成窗的第二份绘制指令：按 `config.live.route_virtual_keyboard`
     /// 把虚拟键盘画进来，由 `layer/live_window.rs` 渲到普通窗。与桌面 `draw_list`
     /// 同生命周期（render() 开头一起清空）。
     pub live_draw_list: DrawList,
-    /// 直播表面脏标记（B4）：`render()` 每重算一次 `live_draw_list` 置一次，
+    /// 直播表面脏标记：`render()` 每重算一次 `live_draw_list` 置一次，
     /// 由合成窗的 33ms 轮询排空后跨窗失效。**为什么走标记而不是直接失效**：呈现上限
     /// 归一到 30fps，且节流吞掉的那一帧不会丢——标记留在原地等下一拍，淡出收尾帧
     /// 必定落地（否则直播画面上会永久留一颗亮键）。
     pub live_frame_pending: Cell<bool>,
-    /// 直播捕获窗的**世界物理原点**（B6）：画布用它把世界坐标换算进这块小窗。
+    /// 直播捕获窗的**世界物理原点**：画布用它把世界坐标换算进这块小窗。
     /// 由 `layer::live_window::sync` 每拍按键盘包围盒刷新；出厂 (0,0) = 覆盖层原点，
     /// 也就是"整块虚拟桌面 1:1"那套老语义。
     pub live_view: Cell<(f32, f32)>,
@@ -211,6 +244,27 @@ pub struct Runtime {
     pub(crate) web_text: RefCell<Option<windui::text::DWriteEngine>>,
     /// 上一次发布的帧尺寸（只在变化时记日志，避免 30fps 刷屏）。
     pub(crate) web_last_size: Cell<(u32, u32)>,
+    /// web_out 帧缓冲复用池：publish 被顶掉的旧帧 Vec（浏览器不持
+    /// 引用时才拿得回来），同容量直接重填，省掉每帧一次的分配（30fps × 0.6MB 起步
+    /// 的分配流量）；池空（浏览器在用/尺寸变化）时退回正常分配。
+    pub(crate) web_frame_reuse: RefCell<Option<Vec<u8>>>,
+
+    /// ── 键盘桌宠的直播捕获（与虚拟键盘那套完全独立）──
+    /// 桌宠自己的第二份绘制指令：只画桌宠，由 `layer/live_window.rs` 渲到
+    /// 一扇带「键盘桌宠」标题的独立小窗 / 独立浏览器源。与键盘的 `live_draw_list`
+    /// 分开，才能两路同时开、互不串画面。
+    pub pet_live_draw_list: DrawList,
+    /// 桌宠直播表面脏标记（语义同键盘的 `live_frame_pending`）。
+    pub pet_live_frame_pending: Cell<bool>,
+    /// 桌宠直播小窗的世界物理原点（语义同 `live_view`，取桌宠包围盒外沿）。
+    pub pet_live_view: Cell<(f32, f32)>,
+    /// 桌宠浏览器源的最新一帧 / HTTP 服务 / 重试时刻 / 帧尺寸 / 复用池。
+    pub(crate) pet_web_frames: std::sync::Arc<crate::runtime::layer::web_out::FrameHub>,
+    pub(crate) pet_web_server: Option<crate::runtime::layer::web_out::Server>,
+    pub(crate) pet_web_retry_at: Option<std::time::Instant>,
+    pub(crate) pet_web_last_size: Cell<(u32, u32)>,
+    pub(crate) pet_web_frame_reuse: RefCell<Option<Vec<u8>>>,
+
     pub screen: ScreenRect,
     pub config_version: u64,
     /// 宿主身份/重扫读数（`temp/lua_tool_state.json`，MCP `host_status` 读它）。
@@ -238,6 +292,8 @@ pub struct Runtime {
     /// 拖尾走自己的采样队列（[`TrailModule::push_sample`]），其余模块在这里逐条消费——
     /// 一帧只喂最后一条事件的话，快速连按会丢按键。
     input_queue: Vec<InputEvent>,
+    /// 脚本热键名单缓存（config_version 失效）：见 [`Self::script_hotkeys_with_state`]。
+    script_hotkeys_cache: std::cell::RefCell<Option<(u64, ScriptHotkeyList)>>,
     /// 虚拟键盘上被鼠标按住的键（见 [`Runtime::vk_pointer_begin`]）。
     ///
     /// 记"按下的那一颗"而不是抬起时再判一次命中：按在键帽上、拖到键盘外再松开，
@@ -276,6 +332,8 @@ pub struct Runtime {
     panel_dirty: bool,
     /// 上次落盘的时刻（`tick_ms`）。
     panel_last_save_ms: u64,
+    /// 上次 `apply_to` 的时刻（`tick_ms`）。50ms 节流：见 [`PANEL_APPLY_INTERVAL_MS`]。
+    panel_apply_last_ms: u64,
     /// ★ 配置被面板改动过、请覆盖层补一帧（由 250ms 定时器消费，见
     /// [`Self::take_overlay_repaint_hint`]）。
     ///
@@ -315,55 +373,55 @@ pub struct Runtime {
     audio_rec_opts: Option<crate::platform::audio_record::AudioRecOptions>,
     /// 上一次录制**正在收尾**（`stop_recording_now` 已受理，结论还没回来）。
     ///
-    /// ★★ 为什么必须有它（2026-10-02 现场）：录制线程一旦楔在 `AcquireNextFrame`
-    ///   这类调用里，`Recorder` 已被 `stop_recording_now` 取走（`recorder` 变 `None`），
-    ///   但线程还活着、文件还没收尾。此时按快捷键会被判成"没在录"→ **又开一段新录制**，
-    ///   而新那段因为上一段的桌面复制对象还占着，直接
-    ///   `建立桌面复制失败（重试 10 次）: 参数错误`。界面则一直挂着"在录"。
-    ///   收尾结论回到 [`Runtime::consume_finished_recordings`] 时才置回 `false`。
+    /// ★★ 为什么必须有它（现场）：录制线程一旦楔在 `AcquireNextFrame`
+    /// 这类调用里，`Recorder` 已被 `stop_recording_now` 取走（`recorder` 变 `None`），
+    /// 但线程还活着、文件还没收尾。此时按快捷键会被判成"没在录"→ **又开一段新录制**，
+    /// 而新那段因为上一段的桌面复制对象还占着，直接
+    /// `建立桌面复制失败（重试 10 次）: 参数错误`。界面则一直挂着"在录"。
+    /// 收尾结论回到 [`Runtime::consume_finished_recordings`] 时才置回 `false`。
     rec_finishing: bool,
     /// ★ 上一次录制的线程**楔住了**（收尾限时内没退出，见 `FinishOutcome::wedged`）。
     ///
     /// 与 [`Self::rec_finishing`] 的区别：`rec_finishing` 只是"还在收尾"（正常情况
     /// 亚秒级就回来）；**这个标记意味着录制线程没死、桌面复制仍被它占着**——在进程
     /// 结束之前，新的一段连 `DuplicateOutput` 都建不起来。此时按快捷键必须如实告知
-    /// "需重启软件才能继续录"，而不是让用户得到一次没有解释的失败（2026-10-06，
-    /// 对应"软件绝不因录屏卡死"原则：软件活着，但录制能力要诚实标注为不可用）。
+    /// "需重启软件才能继续录"，而不是让用户得到一次没有解释的失败——对应
+    /// "软件绝不因录屏卡死"原则：软件活着，但录制能力要诚实标注为不可用。
     rec_wedged: bool,
     /// ★ 看门狗用的"写入帧数"里程表（采集/编码解耦后必需）。
     ///
-    /// 采集/编码解耦（2026-10-06）之后，**采集侧照常出帧 ≠ 文件在增长**：编码器楔住时
+    /// 采集/编码解耦之后，**采集侧照常出帧 ≠ 文件在增长**：编码器楔住时
     /// 采集线程还在按节奏跑（这正是解耦要达到的效果），于是只看采集心跳的看门狗
     /// 永远发现不了"编码卡住"。所以这里另记一条"写进文件的帧数"里程表：
     /// 出过帧之后若长时间不再推进，就判定编码器卡了（判据在 `frame.rs`）。
     rec_written_seen: u64,
     /// [`Self::rec_written_seen`] 上一次推进的时刻（`None` = 还没出过帧）。
     rec_written_at: Option<std::time::Instant>,
-    /// ★ 「上一段收尾完成后接着开录某种格式」（用户 2026-10-03 口径：录着 MP4 时按 GIF
+    /// ★ 「上一段收尾完成后接着开录某种格式」（用户口径：录着 MP4 时按 GIF
     /// 键就该录 GIF，而不是"把 MP4 停了、什么也不开始"）。
     ///
     /// 为什么不能停了直接开：桌面复制**同一时刻只容一份**，上一段的复制对象要等收尾
-    ///   线程真正跑完才释放（`finish_detached`）。不等就撞 `0x80070057`。
+    /// 线程真正跑完才释放（`finish_detached`）。不等就撞 `0x80070057`。
     /// DXGI 也不容**同时**录两路，所以诚实的语义只能是"换格式"：先停上一段，收尾完成后
-    ///   自动进新格式的流程。用户只按一次键。
+    /// 自动进新格式的流程。用户只按一次键。
     ///
     /// `Some(kind)` = 收尾完成后走该格式的正常开录路径。`None` = 没有待办。
     /// ★ 它也参与帧门（见 [`Runtime::input_needs_frame`]）：否则浮字淡出后覆盖层 park，
-    ///   `consume_finished_recordings` 不再跑，这次"接着开录"就永远等不到。
+    /// `consume_finished_recordings` 不再跑，这次"接着开录"就永远等不到。
     rec_after_finish: Option<crate::platform::recorder::RecKind>,
     /// [`Self::rec_after_finish`] 那次要录的**选区**（仅选区录屏用；`None` = 整屏）。
     rec_after_finish_crop: Option<crate::core::geometry::ScreenRect>,
     /// 录制开始前的倒计时剩余毫秒（出厂 3 秒，见 [`REC_COUNTDOWN_MS`]）。
     /// `None` = 不在倒计时。倒计时期间按停止快捷键 → 取消（不开始录制）。
     rec_countdown_ms: Option<f32>,
-    /// 倒计时上膛时刻 + 总时长（2026-11-16 晚）：remain 每帧由「真实流逝时间」重算，
+    /// 倒计时上膛时刻 + 总时长：remain 每帧由「真实流逝时间」重算，
     /// 而不是逐帧扣 raw_ms —— park 长眠后唤醒那帧的 raw_ms 是整段空闲，逐帧扣会把
     /// 3000ms 倒计时一口气扣完（横幅一帧不画直接开录 = 用户报的"没有屏幕提示"）。
     /// 锚点语义下帧节奏/停帧都天然免疫：倒计时按真实时间走，帧只负责展示与触发。
     rec_countdown_anchor: std::time::Instant,
     rec_countdown_total_ms: f32,
     /// ★ 倒计时归零后要录的是**纯录音**（#3；与 `rec_pending` 的 MP4/GIF 互斥）。
-    /// 共用同一只倒计时钟与同一张横幅（2026-11-16 用户口径：全功能统一成
+    /// 共用同一只倒计时钟与同一张横幅（用户口径：全功能统一成
     /// 「即将开始 N」，见 `draw_countdown_banner`），只是归零后的动作不同。
     audio_pending: bool,
     /// ★ 倒计时归零后要录的东西（MP4 还是 GIF）。
@@ -384,7 +442,8 @@ pub struct Runtime {
     /// 屏幕上，等用户点「开始」才进倒计时。所以这个矩形要在"确认选框"和"真正开录"之间
     /// 跨一段时间存活，而 `rec_pending` 只管"录哪种格式"。
     ///
-    /// 交给录制器时被 `take()` 走（一次录制只消费一次，见 `start_recording_now`）。
+    /// 交给录制器时按 Copy 读取并保留选框（见 `start_recording_now`），
+    /// 这样停止后可以直接“再来一次”，不用重新框选。
     gif_sel: Option<crate::core::geometry::ScreenRect>,
     /// ★★ **截图编辑会话**（`Ctrl` + 截图快捷键 → 框选完成后进入，见 [`ShotEdit`]）。
     ///
@@ -403,9 +462,11 @@ pub struct Runtime {
     /// `cancel_scroll`（快捷键 / Esc / 自动收工兜底）消费。与 `recorder` 同一条纪律：
     /// 采集线程自己在跑，这里只握柄，不参与每一帧。
     scroll: Option<scroll::ScrollSession>,
+    /// 已从 `scroll` 摘下、正在后台 join/转置的收尾句柄（正常结束/取消都走这里）。
+    scroll_finishing: Vec<scroll::ScrollFinishPending>,
     /// ★★ 长截图**就绪态**（两段式，与 GIF 同一条流）：框选确认后先停在这里 ——
     /// 边框（蓝）+ 控件条（绿三角）挂出来，等用户点「开始」或再按一次快捷键才真正
-    /// 起采集线程（`start_scroll` 把它搬进 `scroll`）。用户口径 2026-10-01：
+    /// 起采集线程（`start_scroll` 把它搬进 `scroll`）。用户口径：
     /// "选框结束后都不知道怎么开始和结束" —— 起点必须可见、可选。
     ///
     /// `None` = 不在就绪态。生命周期：`arm_scroll` 创建，`start_scroll`（进会话）/
@@ -442,9 +503,9 @@ pub struct Runtime {
     /// 当前选框（`gif_sel`）是给**哪种格式**用的。
     ///
     /// ★ `gif_sel` 这块选框/控件条现在是 **GIF 与选区录屏（MP4）共用**的同一套 UI
-    ///   （用户 2026-09-30 口径："复用 gif 的选框，录制按钮成视频录制用的，裁剪按钮成
-    ///   视频裁剪用的"）。这一位决定控件条上「开始」上膛成哪种格式、「裁剪」剪刀开
-    ///   哪种裁剪窗。
+    /// （用户口径："复用 gif 的选框，录制按钮成视频录制用的，裁剪按钮成
+    /// 视频裁剪用的"）。这一位决定控件条上「开始」上膛成哪种格式、「裁剪」剪刀开
+    /// 哪种裁剪窗。
     sel_kind: RecKind,
     /// 开裁剪窗的请求（边沿触发，overlay 取走后开窗）。
     ///
@@ -452,19 +513,21 @@ pub struct Runtime {
     /// 开窗是 overlay 的事（见 `take_gif_trim_request`）。
     ///
     /// ★ 是 `Option<TrimRequest>` 而不是 `bool`：两个入口开出来的窗**初始状态不同**
-    ///   （见 [`TrimRequest`]），用一个布尔量表达不了"这次要不要带文件"。
+    /// （见 [`TrimRequest`]），用一个布尔量表达不了"这次要不要带文件"。
     gif_trim_req: Option<TrimRequest>,
     /// 裁剪窗当前是否开着（由覆盖层在开窗 / 关窗时登记）。
     ///
     /// ★ 为什么需要它：裁剪窗**不在置顶带里**（理由见 `layer::gif_trim` 模块头），
-    ///   而覆盖层是全屏最顶层 —— 一旦覆盖层不吃穿透（标注中 / 区域选择中），它就把裁剪窗
-    ///   整个盖住，用户点不动。判据与"面板开着"是同一条（面板当初也是这么栽的，见
-    ///   [`LayerSession::click_through`](crate::runtime::layer::LayerSession::click_through)）：
-    ///   **我们自己开的独立顶层窗口，覆盖层必须给它让路**。
+    /// 而覆盖层是全屏最顶层 —— 一旦覆盖层不吃穿透（标注中 / 区域选择中），它就把裁剪窗
+    /// 整个盖住，用户点不动。判据与"面板开着"是同一条（面板当初也是这么栽的，见
+    /// [`LayerSession::click_through`](crate::runtime::layer::LayerSession::click_through)）：
+    /// **我们自己开的独立顶层窗口，覆盖层必须给它让路**。
     ///
     /// 与 `gif_trim_req` 的分工：那个是"请开窗"的边沿请求（取走即清），这个是"窗现在在
     /// 不在"的稳态事实。用请求当事实就会出现"窗关了但请求还留着"或反过来。
     gif_trim_open: bool,
+    /// GIF 与 MP4 是两个独立单例窗；任一打开都应让覆盖层让路/挂起输入。
+    mp4_trim_open: bool,
     /// 截图 / 录屏的反馈浮字（"截图已保存" / "开始录制" / "录制已停止"）。
     action_notify: Notify,
     /// 麦克风试听（面板上「开始试听」按钮）背后的真实 WASAPI 直通链。`None` = 没在听。
@@ -501,16 +564,18 @@ pub struct Runtime {
 
 /// 各模块的启用位。用来做**边沿检测**，见 `Runtime::mru_enabled`。
 ///
-/// ★ 为什么录制与截图也在这里：功能开关关掉时**进行中的任务必须停**（用户 2026-10-03
-///   口径：「我取消卡片标题栏勾选是成功的，但是没有关闭进行中的计时器，这不是误导
-///   用户吗？」）。原先这里只有四个"常驻显示"类模块，于是计时器、录制、截图这些
-///   "有进行中状态"的模块关掉开关只改了配置、任务照跑 —— 而它们的快捷键又被自己的
-///   开关关掉了，用户连停都停不了。
+/// ★ 为什么录制与截图也在这里：功能开关关掉时**进行中的任务必须停**（用户  口径：「我取消卡片标题栏勾选是成功的，但是没有关闭进行中的计时器，这不是误导
+/// 用户吗？」）。原先这里只有四个"常驻显示"类模块，于是计时器、录制、截图这些
+/// "有进行中状态"的模块关掉开关只改了配置、任务照跑 —— 而它们的快捷键又被自己的
+/// 开关关掉了，用户连停都停不了。
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 struct ModuleEnabled {
     trail: bool,
     key: bool,
     vk: bool,
+    /// 键盘桌宠开关。与 trail/key/vk 同为常驻显示模块，关掉的边沿要释放它独占的
+    /// 烘焙位图（脚/手旋转表、三类图集、透视缓存），否则关了内存也不回落。
+    pet: bool,
     drawing: bool,
     /// 视频录制开关（面板「录屏」卡的勾选框）。
     rec_mp4: bool,
@@ -535,13 +600,14 @@ impl ModuleEnabled {
             trail: TrailModule::enabled_in(config),
             key: config.key_display.enabled,
             vk: config.virtual_keyboard.enabled,
+            pet: config.keyboard_pet.enabled,
             drawing: config.drawing.enabled,
             rec_mp4: config.record.enabled,
             rec_gif: config.gif.enabled,
             snapping: config.screenshot.enabled,
             clipboard: config.clipboard.enabled,
             // ★ 只看开关，不看 `timer_running`：`mru_enabled` 记的是**许可**，
-            //   运行态由 `prev.timer && !now.timer` 这个边沿去停它。
+            // 运行态由 `prev.timer && !now.timer` 这个边沿去停它。
             timer: config.global.timer.enabled,
         }
     }
@@ -564,7 +630,7 @@ pub enum TrimKind {
 /// | `TrimRequest::Blank(kind)` | 裁剪快捷键 | 空窗，等用户按「打开…」 |
 ///
 /// ★ 为什么不做成"快捷键也去开 `last_*`"：那会让"想裁磁盘上一个老文件"的用户先看到
-///   一段无关的录像。裁剪快捷键的语义是**打开裁剪器**，不是"打开上次录的东西"。
+/// 一段无关的录像。裁剪快捷键的语义是**打开裁剪器**，不是"打开上次录的东西"。
 /// ★ `Path` 臂带 `PathBuf`，所以只 `Clone` 不 `Copy`（登记/取走都是一次性的，够用）。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TrimRequest {
@@ -580,44 +646,125 @@ pub enum TrimRequest {
 impl Runtime {
     /// 把面板上「画面来源」那行回灌成「桌面」。
     ///
+    /// 直播捕获小窗的世界原点（按目标模块分派）。`live_window::sync` 与画布平移共用。
+    pub(crate) fn live_view_for(&self, target: crate::runtime::layer::LiveTarget) -> &Cell<(f32, f32)> {
+        match target {
+            crate::runtime::layer::LiveTarget::VirtualKeyboard => &self.live_view,
+            crate::runtime::layer::LiveTarget::KeyboardPet => &self.pet_live_view,
+        }
+    }
+
+    /// 该模块的直播表面脏标记。
+    pub(crate) fn live_frame_pending_for(&self, target: crate::runtime::layer::LiveTarget) -> &Cell<bool> {
+        match target {
+            crate::runtime::layer::LiveTarget::VirtualKeyboard => &self.live_frame_pending,
+            crate::runtime::layer::LiveTarget::KeyboardPet => &self.pet_live_frame_pending,
+        }
+    }
+
+    /// 该模块的直播绘制列表（浏览器源 publish 用）。
+    pub(crate) fn live_draw_list_for(&self, target: crate::runtime::layer::LiveTarget) -> &crate::core::draw::DrawList {
+        match target {
+            crate::runtime::layer::LiveTarget::VirtualKeyboard => &self.live_draw_list,
+            crate::runtime::layer::LiveTarget::KeyboardPet => &self.pet_live_draw_list,
+        }
+    }
+
+    /// 该模块浏览器源的帧缓冲复用池。
+    pub(crate) fn web_frame_reuse_for(
+        &self,
+        target: crate::runtime::layer::LiveTarget,
+    ) -> &RefCell<Option<Vec<u8>>> {
+        match target {
+            crate::runtime::layer::LiveTarget::VirtualKeyboard => &self.web_frame_reuse,
+            crate::runtime::layer::LiveTarget::KeyboardPet => &self.pet_web_frame_reuse,
+        }
+    }
+
+    /// 该模块浏览器源上一次发布的帧尺寸。
+    pub(crate) fn web_last_size_for(&self, target: crate::runtime::layer::LiveTarget) -> &Cell<(u32, u32)> {
+        match target {
+            crate::runtime::layer::LiveTarget::VirtualKeyboard => &self.web_last_size,
+            crate::runtime::layer::LiveTarget::KeyboardPet => &self.pet_web_last_size,
+        }
+    }
+
+    /// 该模块浏览器源的帧中心（HTTP 线程只认它）。
+    pub(crate) fn web_frames_for(
+        &self,
+        target: crate::runtime::layer::LiveTarget,
+    ) -> &std::sync::Arc<crate::runtime::layer::web_out::FrameHub> {
+        match target {
+            crate::runtime::layer::LiveTarget::VirtualKeyboard => &self.web_frames,
+            crate::runtime::layer::LiveTarget::KeyboardPet => &self.pet_web_frames,
+        }
+    }
+
     /// ★ 面板信号只在 `PanelModel::from_config` 时读一次配置，之后**不会自己回读**；
-    ///   用户从标题栏 × 关掉那扇窗时若只改 `config.live.mode`，面板还停在「独立窗口」——
-    ///   那就是用户说的"两边不同步"。`panel` 字段是本模块私有的，回灌只能走这里。
-    pub(crate) fn panel_uncheck_live_window(&mut self) {
+    /// 用户从标题栏 × 关掉那扇窗时若只改 `config.live.mode`，面板还停在「独立窗口」——
+    /// 那就是用户说的"两边不同步"。`panel` 字段是本模块私有的，回灌只能走这里。
+    pub(crate) fn panel_uncheck_live_window(&mut self, target: crate::runtime::layer::LiveTarget) {
         if let Some(model) = self.panel.as_mut() {
-            model.live_mode.set(0);
+            match target {
+                crate::runtime::layer::LiveTarget::VirtualKeyboard => model.live_mode.set(0),
+                crate::runtime::layer::LiveTarget::KeyboardPet => model.pet_live_mode.set(0),
+            }
         }
     }
 
     /// 把浏览器源**实际**在用的地址回灌到面板（端口顺延后「复制地址」才不会指错）。
-    pub(crate) fn panel_set_live_url(&mut self, url: String) {
+    pub(crate) fn panel_set_live_url(
+        &mut self,
+        target: crate::runtime::layer::LiveTarget,
+        url: String,
+    ) {
         if let Some(model) = self.panel.as_mut() {
-            if model.live_url.get() != url {
-                model.live_url.set(url);
+            let sig = match target {
+                crate::runtime::layer::LiveTarget::VirtualKeyboard => &model.live_url,
+                crate::runtime::layer::LiveTarget::KeyboardPet => &model.pet_live_url,
+            };
+            if sig.get() != url {
+                sig.set(url);
             }
         }
     }
 
     /// 把浏览器源的帧尺寸回灌到面板「来源尺寸」那行（只在该行可见时才有观感意义，
     /// 但信号的更新无条件做——面板随后再打开也是新模型，这里不处理）。
-    pub(crate) fn panel_set_live_size(&mut self, w: u32, h: u32) {
+    pub(crate) fn panel_set_live_size(
+        &mut self,
+        target: crate::runtime::layer::LiveTarget,
+        w: u32,
+        h: u32,
+    ) {
         if let Some(model) = self.panel.as_mut() {
             let s = format!("{w} × {h}");
-            if model.live_out_size.get() != s {
-                model.live_out_size.set(s);
+            let sig = match target {
+                crate::runtime::layer::LiveTarget::VirtualKeyboard => &model.live_out_size,
+                crate::runtime::layer::LiveTarget::KeyboardPet => &model.pet_live_out_size,
+            };
+            if sig.get() != s {
+                sig.set(s);
             }
         }
     }
-    pub fn new(config: Config) -> Self {
+    pub fn new(mut config: Config) -> Self {
+        // ★ 两路浏览器源默认端口错开：`Config` 是 derive(Default)，pet_live 走的是
+        // `LiveLayerSettings::default()`（8765），不会用 serde 的 `default_pet_live`（8766）。
+        // 首次启动（没有 config.json）时两路会撞在 8765，靠这里兜底把桌宠顶到 8766；
+        // 用户若手改成相同端口则尊重其选择（Server 自带 10 次顺延）。
+        if config.pet_live.browser_port == config.live.browser_port {
+            config.pet_live.browser_port = config.live.browser_port.saturating_add(1);
+        }
         let screen = ScreenRect::FALLBACK;
         // 开关边沿检测的初值必须在把 `config` 移动进结构体**之前**算好：
         // 结构体字面量里 `config,` 这一项之后 `config` 就不可用了。
         let initial_enabled = ModuleEnabled::read(&config);
-        // 在线脚本库的"更新源"下拉初值 = 配置里存的来源（：切换后持久化）。
+        // 在线脚本库的"更新源"下拉初值 = 配置里存的来源（切换后持久化）。
         let store_source = config.store.source_index();
-        // ★ 工作文件夹自动清理（2026-09-28 用户口径）：**每次启动执行一次**，后台线程
-        //   进行——递归 stat + 删除几十个录屏文件是几十毫秒到秒级，留在启动路径上就是
-        //   "双击图标半天不出窗口"。days=0（永不，出厂默认）时连线程都不开。
+        // ★ 工作文件夹自动清理（用户口径）：**每次启动执行一次**，后台线程
+        // 进行——递归 stat + 删除几十个录屏文件是几十毫秒到秒级，留在启动路径上就是
+        // "双击图标半天不出窗口"。days=0（永不，出厂默认）时连线程都不开。
         let cleanup_days = config.general.temp_cleanup_days;
         if cleanup_days > 0 {
             let dir = crate::core::paths::temp_dir();
@@ -645,6 +792,7 @@ impl Runtime {
         let rt = Self {
             key: KeyDisplayModule::new(&config),
             vk: VirtualKeyboardModule::new(&config),
+            keyboard_pet: KeyboardPetModule::new(&config),
             key_sound: KeySoundModule::new(),
             drawing: DrawingModule::new(&config),
             // 放大镜按需驻留：出厂（未勾选）不构造，见字段注释。
@@ -668,6 +816,15 @@ impl Runtime {
             web_retry_at: None,
             web_text: RefCell::new(None),
             web_last_size: Cell::new((0, 0)),
+            web_frame_reuse: RefCell::new(None),
+            pet_live_draw_list: DrawList::new(),
+            pet_live_frame_pending: Cell::new(false),
+            pet_live_view: Cell::new((0.0, 0.0)),
+            pet_web_frames: crate::runtime::layer::web_out::FrameHub::new(),
+            pet_web_server: None,
+            pet_web_retry_at: None,
+            pet_web_last_size: Cell::new((0, 0)),
+            pet_web_frame_reuse: RefCell::new(None),
             screen,
             // 故意与 TrailModule.last_config_version(0) 错开，保证首帧就同步一次配置。
             config_version: 1,
@@ -680,6 +837,7 @@ impl Runtime {
             spot_prev: None,
             partial_dirty: None,
             input_queue: Vec::new(),
+            script_hotkeys_cache: std::cell::RefCell::new(None),
             vk_pointer: None,
             panel: None,
             text_window_open: false,
@@ -690,6 +848,7 @@ impl Runtime {
             own_clip_seq: None,
             panel_dirty: false,
             panel_last_save_ms: 0,
+            panel_apply_last_ms: 0,
             overlay_repaint_hint: false,
             update: UpdateState::new(),
             store: crate::ui::store_state::StoreState::new(store_source),
@@ -714,6 +873,7 @@ impl Runtime {
             gif_sel: None,
             edit: None,
             scroll: None,
+            scroll_finishing: Vec::new(),
             scroll_ready: None,
             pending_save_as: None,
             rec_toast: None,
@@ -723,6 +883,7 @@ impl Runtime {
             sel_kind: RecKind::Gif,
             gif_trim_req: None,
             gif_trim_open: false,
+            mp4_trim_open: false,
             action_notify: Notify::new(),
             mic_monitor: None,
             mic_monitor_key: None,
@@ -748,6 +909,7 @@ impl Runtime {
     pub fn set_screen(&mut self, screen: ScreenRect) {
         self.screen = screen;
         self.trail.set_screen(screen);
+        self.keyboard_pet.set_screen(screen);
     }
 
     /// ★★★ 功能开关由「开」变「关」时：**还内存** + **停掉进行中的任务**。
@@ -757,7 +919,7 @@ impl Runtime {
     /// 只还内存不终止任务：标注模式退不出（`release_memory` 不碰 `mode`）。
     /// 只终止不还内存：内存不回落，任务管理器里数字照旧，用户以为没生效。
     ///
-    /// # 为什么"关开关要停任务"是硬要求（用户 2026-10-03 原话）
+    /// # 为什么"关开关要停任务"是硬要求（用户原话）
     ///
     /// 「我取消卡片标题栏勾选是成功的，但是没有关闭进行中的计时器，这不是误导用户吗？」
     /// —— 卡片上的勾选框是**功能开关**，勾掉就意味着"我不用这个功能了"。只改配置、
@@ -798,18 +960,28 @@ impl Runtime {
             self.vk.release_memory();
             log::info!("虚拟键盘已关闭：释放显示缓冲");
             // ★ 兜底：按住虚拟键期间把功能关掉 —— 那一刻注入的按键还停在"按下"态，
-            //   而鼠标抬起事件再也不会被路由回来（`vk_pointer_begin` 已随开关失效）。
-            //   不补这一下，系统层面就留下一颗**卡住的 Ctrl**，直到用户亲手再按一次。
+            // 而鼠标抬起事件再也不会被路由回来（`vk_pointer_begin` 已随开关失效）。
+            // 不补这一下，系统层面就留下一颗**卡住的 Ctrl**，直到用户亲手再按一次。
             self.vk_release_all();
+            closed = true;
+        }
+        if prev.pet && !now.pet {
+            // 桌宠是常驻动画，开着时覆盖层永不 park、render 两层图像缓存被它填满。
+            // 只清模块自己的烘焙表还不够：缓存里那几条位图靠 `strong_count > 1`
+            // 护栏回收，而护栏只在下一次 cached_image/scaled_image 调用时执行；
+            // 关掉后没有下一帧，就永远不执行。这里主动清掉两层缓存。
+            Module::release_memory(&mut self.keyboard_pet);
+            render::clear_image_cache();
+            log::info!("键盘桌宠已关闭：释放烘焙部件与图像缓存");
             closed = true;
         }
         if prev.drawing && !now.drawing {
             // 最占地方的一块：撤销栈 + 整张虚拟桌面的冻结帧（1080p ≈ 8 MB）。
             self.drawing.release_memory();
             // ★★ 还要**退出标注模式**：只还内存的话笔迹没了、模式还在，用户看着是
-            //   "关掉了但屏幕上的选框/工具条还在"，而且再也画不下去（没有笔可用）。
-            //   用 `stop_quiet`（不带"已退出绘图"浮字）：那条浮字在这里是多余的 ——
-            //   用户是自己关的开关，不是被 Esc 赶出来的。
+            // "关掉了但屏幕上的选框/工具条还在"，而且再也画不下去（没有笔可用）。
+            // 用 `stop_quiet`（不带"已退出绘图"浮字）：那条浮字在这里是多余的 ——
+            // 用户是自己关的开关，不是被 Esc 赶出来的。
             self.drawing.stop_quiet();
             log::info!("屏幕书写已关闭：退出标注并释放撤销栈与冻结帧");
             closed = true;
@@ -839,7 +1011,7 @@ impl Runtime {
             }
         }
         // 截图：框选 / 编辑 / 长截图三态任一在跑都收掉。**贴图窗不受影响** ——
-        //   它是钉在桌面上的独立窗口（用户可以钉着图继续用别的功能）。
+        // 它是钉在桌面上的独立窗口（用户可以钉着图继续用别的功能）。
         if prev.snapping
             && !now.snapping
             && (self.edit.is_some() || self.scroll.is_some() || self.scroll_ready.is_some())
@@ -849,7 +1021,7 @@ impl Runtime {
             closed = true;
         }
         // 剪贴板历史面板：收起来。用 `hide_panel`（无条件收起）而不是 `toggle_panel`
-        //   —— 面板本来就收着时 toggle 会把它**打开**（用户报"关掉开关面板自己冒出来"）。
+        // —— 面板本来就收着时 toggle 会把它**打开**（用户报"关掉开关面板自己冒出来"）。
         if prev.clipboard && !now.clipboard {
             log::info!("剪贴板开关已关闭：收起历史面板");
             crate::platform::clipboard_history::hide_panel();
@@ -857,13 +1029,13 @@ impl Runtime {
         }
 
         // ★★ 释放 ≠ 回落：还掉的页仍留在工作集里，任务管理器数字不回落。
-        //   只在**进入**休眠时裁（唤醒后裁 = 缺页风暴，见 `working_set` 头注释）。
-        //   请求内部会合并，多个边沿同时发生也只裁一次。开边沿没有内存可还，不请求。
+        // 只在**进入**休眠时裁（唤醒后裁 = 缺页风暴，见 `working_set` 头注释）。
+        // 请求内部会合并，多个边沿同时发生也只裁一次。开边沿没有内存可还，不请求。
         if closed {
             crate::platform::working_set::request_trim_soon();
         }
         // ★ 另一个入口：勾上「鼠标穿透」（或关掉键盘）时，正在按住的键同样再也等不到
-        //   抬起。判据比上面宽 —— 只要"可点击"这个前提没了就释放。
+        // 抬起。判据比上面宽 —— 只要"可点击"这个前提没了就释放。
         if self.vk_pointer.is_some() && self.config.virtual_keyboard.click_through {
             log::info!("虚拟键盘转为穿透：释放按住的键");
             self.vk_release_all();
@@ -910,10 +1082,10 @@ impl Runtime {
     ///
     /// 每次调用都重扫：脚本是用户直接粘进目录的，运行期新增不应要求重启程序。
     ///
-    /// ★ 2026-09-27 用户口径：`scripts/` 下每个脚本都要有开关，所以**这里按开关过滤**——
+    /// ★ 用户口径：`scripts/` 下每个脚本都要有开关，所以**这里按开关过滤**——
     /// 声明了 `menu` 且 id 落在 `config.lua_ext.image_active` 里才出现。
     ///
-    /// ★ 2026-10-28 第二道同点过滤：脚本声明了 `requires`（外置文件）而文件不在 ⇒ **不出现**。
+    /// ★ 第二道同点过滤：脚本声明了 `requires`（外置文件）而文件不在 ⇒ **不出现**。
     /// 判据只有 `ExtSchema::available` 一个（路径解析复用 `fs_api::resolve`，与 `ctx.fs`、
     /// `ext:proc` 同一把闸）。这里不新增机制：可见性判据必须继续留在**这一处**，
     /// 因为 `docs/UI_COMPONENTS.md` 与发布检查单都把这条写成"唯一过滤点"。
@@ -923,7 +1095,7 @@ impl Runtime {
     /// 而休眠唤醒那段共用同一份名单（见该函数的注释）。缺文件时按热键会**如实弹一句**
     /// "把工具放进 ocr\\ 才能识别"——脚本自己算得出的事，不必让宿主去猜。
     ///
-    /// 变了什么：此前（2026-09-26）定的是"菜单可见性只看磁盘扫描、不受任何开关影响"，
+    /// 变了什么：此前定的是"菜单可见性只看磁盘扫描、不受任何开关影响"，
     /// 理由是"所有脚本出厂全关但菜单要列全"。那个两难在有了**每脚本独立开关**之后
     /// 不存在了：勾选 = 菜单里出现这一条，不勾 = 收起。于是"手动动作 ≠ 自动运行"这条
     /// 铁律仍然成立（开关不喂给常驻实例，只管入口存在性），而用户不必再为了用一次
@@ -963,15 +1135,36 @@ impl Runtime {
             .unwrap_or_default()
     }
 
-    /// ★ 脚本热键清单 `(热键串, 脚本 id, 脚本开关是否打开)`。
+    /// ★ 脚本热键清单 `(热键串, 脚本 id, 脚本开关是否打开)`，`Rc` 共享。
     ///
     /// 从 `config.lua_ext.params` **派生**，不另设配置项：脚本卡里改参数即改热键，
-    ///   与 ai-url / ai-model 等其它设置同一条持久化链路。只认 `scripts/` 前缀——
-    ///   特效 / 贴图脚本万一也写了 `hotkey` 参数，不该被误当全局热键。
+    /// 与 ai-url / ai-model 等其它设置同一条持久化链路。只认 `scripts/` 前缀——
+    /// 特效 / 贴图脚本万一也写了 `hotkey` 参数，不该被误当全局热键。
     ///
     /// 第三元 = `LuaExtSettings::script_active` 的结果：让调用方在**同一份**清单里
     /// 同时看到"有没有配热键"与"开关开没开"（两条数据分两次询会滑动）。
-    pub fn script_hotkeys_with_state(&self) -> Vec<(String, String, bool)> {
+    ///
+    /// ★ config_version 缓存：这份名单是**每键必走**的两个判定入口（`handle_action_key`
+    /// 开头的派发、`action_hotkey_wakes` 的 park 唤醒）各扫一遍 params 重建的——
+    /// 每次按键都白付一次扫描+分配（源码优化审查报告 ）。`config_version`
+    /// 不变时直接复用上一份；面板 apply 才递增 version，名单新鲜度不受影响。
+    pub fn script_hotkeys_with_state(&self) -> ScriptHotkeyList {
+        let ver = self.config_version;
+        let stale = self
+            .script_hotkeys_cache
+            .borrow()
+            .as_ref()
+            .is_none_or(|(v, _)| *v != ver);
+        if stale {
+            let list = self.build_script_hotkeys_with_state();
+            *self.script_hotkeys_cache.borrow_mut() = Some((ver, std::rc::Rc::new(list)));
+        }
+        let cache = self.script_hotkeys_cache.borrow();
+        cache.as_ref().expect("脚本热键缓存刚已填充").1.clone()
+    }
+
+    /// [`Self::script_hotkeys_with_state`] 的实际构建（无缓存，仅缓存未命中时调用）。
+    fn build_script_hotkeys_with_state(&self) -> Vec<(String, String, bool)> {
         self.config
             .lua_ext
             .params
@@ -998,21 +1191,21 @@ impl Runtime {
     /// （`record::Runtime::action_hotkey_wakes`）**唯一**的名单来源——两处共用一份，
     /// 就不会出现"休眠时这段热键能唤醒、醒来又能跑"与"开关关着却照跑"的错位。
     ///
-    /// ★ 2026-09-30 用户报告：脚本卡的开关关着（id 不在任何启用列表里），热键仍能跑脚本。
-    ///   根因是旧的名单只读 `params[id].hotkey`、从不看启用列表；现在两张表在这里合流。
+    /// ★ 用户报告：脚本卡的开关关着（id 不在任何启用列表里），热键仍能跑脚本。
+    /// 根因是旧的名单只读 `params[id].hotkey`、从不看启用列表；现在两张表在这里合流。
     pub fn script_hotkeys(&self) -> Vec<(String, String)> {
         self.script_hotkeys_with_state()
-            .into_iter()
+            .iter()
             .filter(|(_, _, on)| *on)
-            .map(|(spec, id, _)| (spec, id))
+            .map(|(spec, id, _)| (spec.clone(), id.clone()))
             .collect()
     }
 
     /// 重扫 `assets/lua` 并重建脚本页的卡片表（面板「刷新」按钮）。
     ///
     /// ★ 只换"列表"，**不碰配置、也不碰正在运行的实例**：开关/参数都在 `config` 里，
-    ///   新卡片按现值初始化；常驻实例由下一次 `sync_trail_if_stale` 对账（新加的复合脚本
-    ///   要用户自己勾开才会跑）。返回重建后的条目数（0 = 面板没开）。
+    /// 新卡片按现值初始化；常驻实例由下一次 `sync_trail_if_stale` 对账（新加的复合脚本
+    /// 要用户自己勾开才会跑）。返回重建后的条目数（0 = 面板没开）。
     pub fn refresh_scripts(&mut self) -> usize {
         let Some(model) = &self.panel else {
             return 0;
@@ -1037,7 +1230,7 @@ impl Runtime {
     /// 发起一个在线脚本库动作（面板按钮 → `UiMsg::StoreAction` → 这里）。
     ///
     /// ★ 一发起就置灰/改状态行：`Install` 下载期间**没有**"已开始"事件，不在这里置
-    ///   `busy` 的话，几 MB 的包下载全程按钮都还是亮的（第二次点只会撞「上一个动作还在进行」）。
+    /// `busy` 的话，几 MB 的包下载全程按钮都还是亮的（第二次点只会撞「上一个动作还在进行」）。
     pub fn start_store_action(
         &mut self,
         action: crate::core::events::StoreAction,
@@ -1165,29 +1358,32 @@ impl Runtime {
     /// ——一阵突发（解压一个 20 文件的包）会在 250 ms 的窗口里自然合流成一次。
     /// 面板没开就没有可刷新的对象：直接消费掉标记，别攒到下次开面板再白刷一遍。
     ///
-    /// ★ 2026-10-29 用户口径：监听**整个 `assets/`**，不只 `assets/lua`。所以刷新面也
-    ///   跟着扩到所有"从资产目录扫出来"的下拉：拖尾 / 悬浮标 / 点击效果 / 声音 /
-    ///   键音脚本 / 虚拟键盘方案；脚本卡仍走 [`Self::refresh_scripts`] 的合并规则。
+    /// ★ 用户口径：监听**整个 `assets/`**，不只 `assets/lua`。所以刷新面也
+    /// 跟着扩到所有"从资产目录扫出来"的下拉：拖尾 / 悬浮标 / 点击效果 / 声音 /
+    /// 键音脚本 / 虚拟键盘方案；脚本卡仍走 [`Self::refresh_scripts`] 的合并规则。
     pub fn refresh_assets_if_changed(&mut self) -> bool {
         if !crate::platform::dir_watch::dirty() {
             return false;
         }
         // ★ 录屏 / 长截图进行中：**延后**，标记留着。
-        //   录制本身在三条独立线程上（采集/看门狗/编码），不会被这里的扫描中断；
-        //   但一次全树重扫（163 个脚本 ≈ 55 ms）占的是 UI 线程，而"开始/停止录制"与
-        //   长截图的滚轮拼接都对 UI 卡顿敏感。所以宁可晚一两秒刷新，也别在这两个时刻抖。
+        // 录制本身在三条独立线程上（采集/看门狗/编码），不会被这里的扫描中断；
+        // 但一次全树重扫（163 个脚本 ≈ 55 ms）占的是 UI 线程，而"开始/停止录制"与
+        // 长截图的滚轮拼接都对 UI 卡顿敏感。所以宁可晚一两秒刷新，也别在这两个时刻抖。
         if self.recorder.is_some() || self.scroll.is_some() {
             return false;
         }
         let _ = crate::platform::dir_watch::take_dirty();
         self.asset_revision = self.asset_revision.wrapping_add(1);
         self.last_assets_change_ms = Some(host_state::now_ms());
-        // ★ 虚拟键盘皮肤图同名替换（2026-11-24 用户实测）：settings 不变时
-        //   vk_cfg_cached 一直复用旧 VkConfig（含旧位图），mtime 检测没机会跑。
-        //   资产目录一变就强制丢弃配置/皮肤缓存，下一帧重新解码合成。
+        // ★ 虚拟键盘皮肤图同名替换（用户实测）：settings 不变时
+        // vk_cfg_cached 一直复用旧 VkConfig（含旧位图），mtime 检测没机会跑。
+        // 资产目录一变就强制丢弃配置/皮肤缓存，下一帧重新解码合成。
         self.vk.invalidate_asset_cache();
+        // 键盘桌宠：皮肤 PNG 与表情/武器图集都按 id 缓存，同名替换必须显式作废，
+        // 否则改了磁盘文件屏幕上的桌宠一个周期（250ms）后仍没反应。
+        self.keyboard_pet.reload_assets();
         // ★ 先让**正在运行的实例**热重载（面板没开时这步也要跑）。脚本页的下拉只是
-        //   "能选到什么"，实例才是"屏幕上正在发生什么"；AI 改脚本时用户多半关着面板。
+        // "能选到什么"，实例才是"屏幕上正在发生什么"；AI 改脚本时用户多半关着面板。
         let reloaded = self.trail.reload_assets();
         let mut cards = 0;
         if let Some(model) = self.panel.as_mut() {
@@ -1223,15 +1419,15 @@ impl Runtime {
     /// ★ 调用方必须先勾过启用开关（名单由 [`Self::script_hotkeys`] 过滤，这里不再重复判）。
     ///
     /// ★★ **必须在 UI 线程调用**：下面用 `pin::current_bitmap` 取"选中的那张贴图此刻的
-    ///   像素"，而登记表是 `thread_local` 的——站在别的线程只会查不到、静默退化成"没有图"。
-    ///   现有唯一调用点（`runtime::input` 的按键分发）就在 UI 线程。
+    /// 像素"，而登记表是 `thread_local` 的——站在别的线程只会查不到、静默退化成"没有图"。
+    /// 现有唯一调用点（`runtime::input` 的按键分发）就在 UI 线程。
     pub fn run_script_hotkey(&self, id: &str) {
         log::info!("脚本热键触发：{id}");
         let params = self.lua_ext_params(id);
-        // ★★ "按**当前图片**处理"（2026-10-28 用户口径：镜像了，就按镜像后的图处理）。
-        //   图片取的是**选中的那张贴图此刻的像素**——旋转 / 镜像 / 上一次脚本回写之后的样子，
-        //   不是"钉进来那一刻"的出厂图（`pin_content` 那份只给「恢复原图」与贴图环用）。
-        //   没有选中的贴图 ⇒ 传 `None`，脚本会自己回落到剪贴板里的截图。
+        // ★★ "按**当前图片**处理"（用户口径：镜像了，就按镜像后的图处理）。
+        // 图片取的是**选中的那张贴图此刻的像素**——旋转 / 镜像 / 上一次脚本回写之后的样子，
+        // 不是"钉进来那一刻"的出厂图（`pin_content` 那份只给「恢复原图」与贴图环用）。
+        // 没有选中的贴图 ⇒ 传 `None`，脚本会自己回落到剪贴板里的截图。
         let ctx = self.selected_pin().and_then(|seq| {
             let image = crate::runtime::layer::pin::current_bitmap(seq)?;
             let hwnd = crate::runtime::layer::pin::current_hwnd(seq)? as usize;
@@ -1252,10 +1448,18 @@ impl PanelHost for Runtime {
     fn open_panel(&mut self, model: PanelModel) {
         // 浏览器源的「来源尺寸」初值：面板模型不持有键盘模块，这里按当前包围盒填一次；
         // 之后键盘换方案/改尺寸时由发布路径回灌（见 `panel_set_live_size`）。
-        if let Some((w, h)) =
-            crate::runtime::layer::web_out::output_size(&self.vk, &self.config.virtual_keyboard)
-        {
+        if let Some((w, h)) = crate::runtime::layer::web_out::output_size(
+            self,
+            crate::runtime::layer::LiveTarget::VirtualKeyboard,
+        ) {
             model.live_out_size.set(format!("{w} × {h}"));
+        }
+        // 键盘桌宠的浏览器源初值（与虚拟键盘各自独立）。
+        if let Some((w, h)) = crate::runtime::layer::web_out::output_size(
+            self,
+            crate::runtime::layer::LiveTarget::KeyboardPet,
+        ) {
+            model.pet_live_out_size.set(format!("{w} × {h}"));
         }
         // 「复制地址」用**实际**在用的端口（首选被占时服务会顺延）。
         let url = match self.web_server.as_ref() {
@@ -1263,11 +1467,19 @@ impl PanelHost for Runtime {
             None => self.config.live.browser_url(),
         };
         model.live_url.set(url);
+        let pet_url = match self.pet_web_server.as_ref() {
+            Some(srv) => format!("http://127.0.0.1:{}/", srv.port()),
+            None => self.config.pet_live.browser_url(),
+        };
+        model.pet_live_url.set(pet_url);
         self.panel = Some(model);
         // 面板每次打开都是一套全新的信号，其中可能包含与"当前配置"一致的初值；
         // 清掉脏标记，避免刚打开就白写一次盘。
         self.panel_dirty = false;
         self.panel_last_save_ms = 0;
+        // 新面板是一套全新信号：下一次 sync_panel 必须立刻 diff 一次（否则首帧的
+        // "未知下拉现值 → 无" 修正要等 50ms，且白写一次盘）。
+        self.panel_apply_last_ms = 0;
         self.write_host_state();
     }
 
@@ -1384,7 +1596,7 @@ mod tests {",
         assert!(reload < panel, "实例热重载必须排在面板刷新之前");
     }
 
-    /// ★ 2026-10-29 用户口径：监听**整个 `assets/`**，不只 `assets/lua`——往
+    /// ★ 用户口径：监听**整个 `assets/`**，不只 `assets/lua`——往
     /// `MouseTrail/`、`VirtualKeyboards/` 里丢文件也要触发刷新。这里钉住启动时的
     /// 监听根与标签（避免以后又收窄回 `assets/lua`）。
     #[test]
@@ -1406,7 +1618,9 @@ mod tests {",
 
     #[test]
     fn a_script_notice_asks_for_frames_only_while_it_is_visible() {
-        let mut rt = Runtime::new(crate::core::config::Config::default());
+        let mut cfg = crate::core::config::Config::default();
+        cfg.keyboard_pet.enabled = false; // ★ 出厂默认开桌宠后，"全关"语义要显式关
+        let mut rt = Runtime::new(cfg);
         assert!(!rt.input_needs_frame(), "什么都没开时覆盖层该能 park");
         rt.action_notice("正在运行：2.ocr_text");
         assert!(rt.input_needs_frame(), "浮字显示期间必须出帧");
@@ -1459,7 +1673,35 @@ mod tests {",
         assert!(rt.mru_enabled.trail, "关书写不该顺带关掉拖尾");
     }
 
-    /// ★★★ 关掉开关必须**停掉进行中的任务**，而不只是改配置（用户 2026-10-03 报）。
+    /// 桌宠关闭边沿必须释放烘焙缓存（回归锁：用户报"关了桌宠内存不回落"）。
+    /// 桌宠开着时它填满 render 的两层图像缓存、且让覆盖层永不 park；关闭后没有
+    /// 下一帧去触发缓存的 `strong_count` 护栏，所以必须在边沿上主动清。
+    #[test]
+    fn disabling_pet_releases_baked_caches() {
+        let mut cfg = Config::default();
+        cfg.keyboard_pet.enabled = true;
+        cfg.trail.trail_enabled = true; // 对照组：关桌宠不该波及拖尾
+        let mut rt = Runtime::new(cfg);
+        assert!(rt.mru_enabled.pet, "初值应与配置一致");
+
+        // 边沿：开 → 关。mru 状态跟进，且不误伤其它模块。
+        rt.config.keyboard_pet.enabled = false;
+        rt.reclaim_disabled_modules();
+        assert!(!rt.mru_enabled.pet, "关闭后桌宠状态必须跟进");
+        assert!(rt.mru_enabled.trail, "关桌宠不该顺带关掉拖尾");
+
+        // 幂等：关态重复调用无副作用（否则开着时刚烘的位图会被每帧丢弃重读）。
+        let before = rt.mru_enabled;
+        rt.reclaim_disabled_modules();
+        assert_eq!(rt.mru_enabled, before, "关闭态重复调用必须无副作用");
+
+        // 反向：关 → 开不触发回收，状态跟进。
+        rt.config.keyboard_pet.enabled = true;
+        rt.reclaim_disabled_modules();
+        assert!(rt.mru_enabled.pet, "重开后状态跟进");
+    }
+
+    /// ★★★ 关掉开关必须**停掉进行中的任务**，而不只是改配置（用户报）。
     ///
     /// 原话：「我取消卡片标题栏勾选是成功的，但是没有关闭进行中的计时器，这不是误导
     /// 用户吗？」—— 而更糟的是：关掉开关后**快捷键也不再响应**，于是那个任务变成
@@ -1591,9 +1833,9 @@ mod tests {",
         assert!(!rt.mru_enabled.trail);
     }
 
-    /// ★ 2026-09-27 用户口径回归：贴图右键菜单**归 image 脚本开关管**。
+    /// ★ 用户口径回归：贴图右键菜单**归 image 脚本开关管**。
     ///
-    /// 历史注记（别删）：2026-09-26 定的是"菜单可见性只看磁盘扫描"，理由是"所有脚本
+    /// 历史注记（别删）：定的是"菜单可见性只看磁盘扫描"，理由是"所有脚本
     /// 出厂全关但菜单要列全"。当天踩的坑是"磁盘上有脚本、菜单却是空的"。次日（本条）
     /// 用户拍板"每个脚本都要有开关"，两难随之消解：勾开 = 菜单里出现，不勾 = 收起。
     /// 手动动作仍然不等于自动运行——开关只管入口存在性，不喂常驻实例。
@@ -1823,4 +2065,6 @@ requires = { \"./tools/x.exe\" }
             assert!(arm.contains(needle), "下载开始缺少：{needle}");
         }
     }
+
+
 }

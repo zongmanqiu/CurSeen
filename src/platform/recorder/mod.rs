@@ -9,16 +9,17 @@
 //! | 编码 | **IMFSinkWriter + H264 + AAC** | 系统自带编码器（Intel QSV / NVIDIA NVENC / AMD VCE 都会走 `MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS`），不需要打包 ffmpeg，二进制不涨 |
 //! | 音频 | **WASAPI**（麦克风 + loopback） | 系统原生 API，采集麦克风和系统声音，互不干扰 |
 //!
-//! 三者叠加：录屏期间主线程完全不参与，采集-转换-编码全在**一条后台线程**里串行跑
-//! （省掉跨线程传 COM 对象的 `Send` 麻烦，也少一次队列拷贝）。
+//! 三者叠加：录屏期间主线程完全不参与，采集与编码分处**两条后台线程**（采集线程
+//! + 编码线程，解耦），两边只以系统内存字节过界、各配一台独立 D3D 设备
+//! （共用上下文会在驱动里互等，实测第 1259s 必楔一次，详见 `mp4.rs` 的解耦说明）。
 //!
-//! # 一次录制 = 一个 [`Session`] + 一个 sink
+//! # 一次录制 = 一个 [`Session`] + 一个封装器（MP4 用 SinkWriter，GIF 用 GifWriter）
 //!
-//! 2026-09-18 起，采集部分抽成 [`Session`]（设备 / 复制会话 / 采集纹理 / 光标合成 /
+//! 采集部分独立成 [`Session`]（设备 / 复制会话 / 采集纹理 / 光标合成 /
 //! 取帧节拍），**MP4 与 GIF 两条通路共用它**。这不是为省几行代码，而是因为
 //! DXGI Desktop Duplication **对每个显示器有并发会话限制**：同一输出上后建的会话会把
-//! 先前的挤掉。GIF 与录屏各建一份 duplication，就会出现"开一个另一个瞎掉"的偶发故障
-//! （`docs/DESIGN.md` §3.1 记的就是这个坑）。共用 Session 之后，两件事天然互斥。
+//! 先前的挤掉。GIF 与录屏各建一份 duplication，就会出现"开一个另一个瞎掉"的偶发故障。
+//! 共用 Session 之后，两件事天然互斥。
 //!
 //! # 分辨率档（720p / 1080p）
 //!
@@ -36,9 +37,9 @@
 //! # 已知边界
 //!
 //! - **按显示器录制**，不是"虚拟桌面整块"：Desktop Duplication 是 per-output 的 API，
-//!   要拼多屏得为每块屏各建一份 duplication 再合成，代价远超收益。
+//! 要拼多屏得为每块屏各建一份 duplication 再合成，代价远超收益。
 //! - **音频**：WASAPI loopback 采集系统声音，WASAPI eCapture 采集麦克风，
-//!   两路混音后编码为 AAC。麦克风支持基于 RNNoise 的神经网络降噪（弱 / 中 / 强三档）。
+//! 两路混音后编码为 AAC。麦克风支持基于 RNNoise 的神经网络降噪（弱 / 中 / 强三档）。
 //! - **GIF 无音频**：格式就不支持，界面上的音频项对它无效。
 
 use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, Ordering};
@@ -107,8 +108,8 @@ pub struct RecOptions {
     /// 目标码率（kbps）。仅 MP4 用。
     ///
     /// ★ `None` = **自动**：按 `core::config::auto_bitrate_kbps()` 用**最终输出尺寸** ×
-    ///   帧率算。不能在调用方算 —— 自动档关心的是"编码器实际要写多少像素"，而那只在
-    ///   桌面复制建好、拿到 `ModeDesc` 并做完缩放之后才知道（见 `Session::open`）。
+    /// 帧率算。不能在调用方算 —— 自动档关心的是"编码器实际要写多少像素"，而那只在
+    /// 桌面复制建好、拿到 `ModeDesc` 并做完缩放之后才知道（见 `Session::open`）。
     pub bitrate_kbps: Option<u32>,
     /// 输出**长边**上限（像素）。`0` = 原始分辨率（只保证偶数边）。MP4 与 GIF 共用。
     pub max_long_edge: u32,
@@ -120,7 +121,7 @@ pub struct RecOptions {
     /// 是否采集系统声音（扬声器 / 桌面音频）。GIF 忽略。
     pub capture_speaker: bool,
     /// 麦克风降噪档位（`off`/`weak`/`medium`/`strong`），透传给 WASAPI 采集线程。
-    /// 噪声门已在 2026-09-19 删除，强度合并进本字段。
+    /// 噪声门已在删除，强度合并进本字段。
     pub mic_denoise: String,
     /// 指定麦克风设备（友好名，空串=系统默认）。
     pub mic_device: String,
@@ -128,11 +129,20 @@ pub struct RecOptions {
     pub speaker_device: String,
     /// GIF 是否无限循环。MP4 忽略。
     pub gif_loop: bool,
+    /// GIF 每帧四周加 1px/层实色边框的层数：`0`=无（出厂）、`1`=单层、`2`=双层。
+    /// MP4 忽略。 用户口径：与截图共用「边框线」配置（`screenshot.border_mode`），
+    /// 不给 GIF 另设开关；起录那一刻读入，录制中改配置不影响进行中的一段（与帧率同语义）。
+    pub gif_border_ring: u32,
+    /// GIF 边框**第一层**（紧贴画面）RGB 颜色。`gif_border_ring ≥ 1` 时使用；
+    /// 调色板预热窗口会把它收进色表，不引起偏色。
+    pub gif_border_inner: [u8; 3],
+    /// GIF 边框**第二层**（外围）RGB 颜色。`gif_border_ring == 2` 时使用。
+    pub gif_border_outer: [u8; 3],
 }
 
 /// 录制线程与 UI 之间的共享状态。
 ///
-/// ★★ 热字段**全部是原子量，UI 读取永不加锁**（2026-10-06）。
+/// ★★ 热字段**全部是原子量，UI 读取永不加锁**。
 ///
 /// 旧写法是 `Arc<Mutex<RecStats>>`：UI 每帧轮询 `frames()` / `out_size()` /
 /// `elapsed_ms()` 都要和录制线程抢同一把锁。录制线程在锁内只写几个字段、MF 调用都在锁外，
@@ -202,8 +212,8 @@ impl RecShared {
     /// 编码线程在限时内没退出。
     ///
     /// ★ 为什么它不能只看"采集线程退没退"：解耦之后采集线程**自己不编码**，它把帧
-    ///   交给编码线程就立刻返回；真正会楔在 `WriteSample`/`Finalize` 上的是**编码线程**。
-    ///   若只看采集线程，楔住会被误报成"正常收尾"（产物此时根本没 `moov`）。
+    /// 交给编码线程就立刻返回；真正会楔在 `WriteSample`/`Finalize` 上的是**编码线程**。
+    /// 若只看采集线程，楔住会被误报成"正常收尾"（产物此时根本没 `moov`）。
     fn set_wedged(&self) {
         self.wedge.store(true, Ordering::Relaxed);
     }
@@ -258,7 +268,7 @@ impl RecShared {
 /// 一次录制的收尾结论。
 ///
 /// ★★ 把"有没有产物"与"过程出没出错"**分开**。旧写法是一个 `Result<u64>`，两者只能二选一，
-/// 实现里选了"文件非空就算成功"—— 于是 2026-09-19 16:35 那次：录到第 8 秒崩
+/// 实现里选了"文件非空就算成功"—— 于是 16:35 那次：录到第 8 秒崩
 /// （`0x887A0005`），留下一个 3.5 MB、**没有 `moov` 盒**、任何播放器都打不开的 mp4，
 /// 界面却照样弹"录制完成"。用户以为录到了，实际上什么都没录到。
 ///
@@ -272,9 +282,9 @@ pub struct FinishOutcome {
     /// 录制线程在收尾时限内**没有退出**（楔住了）。
     ///
     /// ★ 它的后果不只是"这段没了"：楔住的线程仍占着桌面复制（**进程级单例**），
-    ///   在它退出之前新的一段根本建不起来（`DuplicateOutput` 直接失败）。
-    ///   UI 必须据此如实告知"需重启软件才能继续录"，而不是让用户按下快捷键之后
-    ///   得到一次莫名其妙的失败。2026-10-06（对应"软件绝不因录屏卡死"那条原则）。
+    /// 在它退出之前新的一段根本建不起来（`DuplicateOutput` 直接失败）。
+    /// UI 必须据此如实告知"需重启软件才能继续录"，而不是让用户按下快捷键之后
+    /// 得到一次莫名其妙的失败。（对应"软件绝不因录屏卡死"那条原则）。
     pub wedged: bool,
 }
 
@@ -285,7 +295,7 @@ impl FinishOutcome {
     }
 }
 
-/// 录制线程所处的阶段（看门狗停摆报告与用户提示用，2026-10-06 自新版合并回旧内核）。
+/// 录制线程所处的阶段（看门狗停摆报告与用户提示用）。
 ///
 /// 阶段名是**用户可见**的（停摆时提示「录制卡住（X）」），措辞要能让用户原样贴回来定位。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -381,12 +391,12 @@ impl RecStage {
 struct RecProgress {
     stage: std::sync::atomic::AtomicU32,
     stamp_ms: std::sync::atomic::AtomicU64,
-    /// ★ **编码线程**的独立阶段（2026-10-06 采集/编码解耦后必需）。
+    /// ★ **编码线程**的独立阶段（采集/编码解耦后必需）。
     ///
     /// 两条线程共用 `stage` 会互相覆盖：采集侧每 33ms 就 touch 一次，编码器楔在
-    ///   `WriteSample` 上时报出来的却是采集侧最后 touch 的那个阶段 —— 停摆提示会
-    ///   **指错地方**（实测 `encode` 楔住时报成「画面转换 BGRA→NV12」）。
-    ///   编码侧单独记一份，谁卡了就读谁的。
+    /// `WriteSample` 上时报出来的却是采集侧最后 touch 的那个阶段 —— 停摆提示会
+    /// **指错地方**（实测 `encode` 楔住时报成「画面转换 BGRA→NV12」）。
+    /// 编码侧单独记一份，谁卡了就读谁的。
     enc_stage: std::sync::atomic::AtomicU32,
     /// 线程起点：`stamp_ms` 与 `stall_ms` 的共同时间基准。
     base: Instant,
@@ -427,17 +437,15 @@ impl RecProgress {
     }
 }
 
-/// 单文件方案：产物就是名义路径本身（新分段方案的 `.parts` 归位逻辑不存在）。
+/// 单文件直写：产物路径就是录制时传入的路径。
 pub fn product_path(final_path: &std::path::Path) -> std::path::PathBuf {
     final_path.to_path_buf()
 }
 
 /// 一个正在进行的录制。
 ///
-/// 录制本体 = 进程内的一条采集线程 + 一条编码线程（2026-10-07 用户拍板：不再出进程，
-/// 省掉 1.79MB 的重复链接份 —— 那份里的代码主程序本来就有，子进程只是"再链接一遍"）。
-/// 代价要如实记住：录制线程楔住后**杀不掉**，桌面复制单例被它占着 ⇒ 只能重启软件
-/// （`wedged` 结论 + `runtime::record` 的 `rec_wedged` 就是这条路的如实上报）。
+/// 录制本体在进程内：MP4 为「采集线程 + 编码线程」，GIF 为单条采集线程。
+/// 录制线程楔住后无法终止，桌面复制单例仍被占用 ⇒ 只能重启软件（`wedged` 如实上报）。
 pub struct Recorder {
     stop: Arc<AtomicBool>,
     stats: Arc<RecShared>,
@@ -499,8 +507,8 @@ impl Recorder {
     /// 编码侧真的写进文件的帧数（无锁）。
     ///
     /// ★ 采集/编码解耦之后它**不等于** [`Self::frames`]：差就是"取到了但没写进去"
-    ///   （被有界队列丢掉的，或者还在队列里）。判据要区分"采集卡了"和"编码卡了"
-    ///   就必须看它 —— 见 `tests/probes/rec_wedge.rs`。
+    /// （被有界队列丢掉的，或者还在队列里）。判据要区分"采集卡了"和"编码卡了"
+    /// 就必须看它 —— 见 `tests/probes/rec_wedge.rs`。
     pub fn written(&self) -> u64 {
         self.stats.written()
     }
@@ -516,11 +524,11 @@ impl Recorder {
         (stage, self.frames())
     }
 
-    /// **编码侧**当前阶段（2026-10-06 解耦后新增）。
+    /// **编码侧**当前阶段（解耦后新增）。
     ///
     /// 两条线程共用一份阶段会互相覆盖 —— 采集侧每 33ms 就 touch 一次，于是编码器
-    ///   楔在 `WriteSample` 上时报出来的却是采集侧那个阶段，停摆提示**指错地方**。
-    ///   判据/提示在"编码停摆"时必须读这一份。
+    /// 楔在 `WriteSample` 上时报出来的却是采集侧那个阶段，停摆提示**指错地方**。
+    /// 判据/提示在"编码停摆"时必须读这一份。
     pub fn enc_progress(&self) -> RecStage {
         self.progress.read_enc()
     }
@@ -560,8 +568,8 @@ impl Recorder {
         self.finalize_inner(15)
     }
 
-    /// 后台收尾（2026-10-06 自新版合并回旧内核）：UI 线程只发停止位，收尾在
-    /// 后台线程限时进行，`on_done` 在后台被调用一次（含超时弃子的结论）。
+    /// 后台收尾：UI 线程只发停止位，收尾在后台线程限时进行，
+    /// `on_done` 在后台被调用一次（含超时弃子的结论）。
     ///
     /// # Why（为什么必须有它）
     /// 收尾可能被编码器（`WriteSample` / `Finalize`）卡住——即使有关流 + 限时 join
@@ -594,12 +602,12 @@ impl Recorder {
 
     /// 收尾本体：限时等录制结束 → 汇总产物与错误。
     ///
-    /// ★ 限时等待（2026-10-06）：录制侧只要楔在 `WriteSample`/`Finalize`，无限期等待
-    ///   就会把调用方一起拖死 —— 而"卡死"和"产物损坏"其实是同一条链（用户只能强杀，
-    ///   强杀 = moov 没写 = 打不开）。所以到点必须放弃等待并**如实按中断上报**。
+    /// ★ 限时等待：录制侧只要楔在 `WriteSample`/`Finalize`，无限期等待
+    /// 就会把调用方一起拖死 —— 而"卡死"和"产物损坏"其实是同一条链（用户只能强杀，
+    /// 强杀 = moov 没写 = 打不开）。所以到点必须放弃等待并**如实按中断上报**。
     ///
     /// ★★ 放弃等待后那条线程**还活着**（进程内线程杀不掉，桌面复制单例还被它占着）
-    ///   —— 这是进程内录制的已知代价（2026-10-07 用户拍板接受），`wedged` 如实上报。
+    /// —— 这是进程内录制的已知代价（用户拍板接受），`wedged` 如实上报。
     fn finalize_inner(&mut self, secs: u64) -> FinishOutcome {
         self.request_stop();
         let exited = match self.join.take() {
@@ -609,8 +617,8 @@ impl Recorder {
         let wedged = if exited { self.stats.wedged() } else { true };
         let error = if !exited {
             // ★ 两条线程各报各的：收尾超时时**采集线程常常是在等编码线程**（它卡在
-            //   `EncHandle::finish` 的限时 join 上），只报采集阶段会指向"卡在采集"，
-            //   而真正卡住的往往是编码器。
+            // `EncHandle::finish` 的限时 join 上），只报采集阶段会指向"卡在采集"，
+            // 而真正卡住的往往是编码器。
             let (stage, frames) = {
                 let (s, _) = self.progress.read();
                 (s, self.stats.frames())
@@ -624,7 +632,7 @@ impl Recorder {
             Some(msg)
         } else {
             // ★ 采集/编码解耦之后，"采集线程退出了"不再等于"收完了"：真正会楔在
-            //   `WriteSample`/`Finalize` 上的是**编码线程**（wedged 由 stats 报告）。
+            // `WriteSample`/`Finalize` 上的是**编码线程**（wedged 由 stats 报告）。
             self.stats.take_error()
         };
         let bytes = std::fs::metadata(&self.path)
@@ -633,8 +641,8 @@ impl Recorder {
             .filter(|n| *n > 0);
         if let (Some(msg), Some(_)) = (error.as_ref(), bytes) {
             // ★ "有产物 + 中途出错" = 断在中间。产物现在仍可播放（`SinkFinisher` 兜住了
-            //   `Finalize`），但**绝不能**再当"录完了"报给用户 —— 这条 warn 是事后核对的
-            //   唯一线索，配合界面上的"录制中断"提示。
+            // `Finalize`），但**绝不能**再当"录完了"报给用户 —— 这条 warn 是事后核对的
+            // 唯一线索，配合界面上的"录制中断"提示。
             log::warn!("录制中断（{msg}），已收尾产物：{}", self.path.display());
         }
         FinishOutcome {
@@ -645,7 +653,7 @@ impl Recorder {
     }
 }
 
-/// 等一个线程退出，但**最多等 `secs` 秒**（2026-10-06）。
+/// 等一个线程退出，但**最多等 `secs` 秒**。
 ///
 /// Rust 的 `JoinHandle` 没有带超时的 join：借一个看护线程代等，`recv_timeout`
 /// 到点还没退出就放弃等待（看护线程留在后台继续收尸，录制线程的资源最终仍会被
@@ -667,8 +675,12 @@ fn join_bounded(join: std::thread::JoinHandle<()>, secs: u64) -> bool {
                 false
             }
         },
-        // 看护线程建不出来（极端情况）：句柄已随闭包被丢弃 = 转为分离线程，不阻塞。
-        Err(_) => true,
+        // 看护线程建不出来不等于录制线程已退出。必须返回 false，避免上层把
+        // 尚未 Finalize 的文件误报为 clean，或在编码器仍存活时开始下一段。
+        Err(e) => {
+            log::error!("无法创建录制收尾看护线程：{e}；按未完成处理");
+            false
+        }
     }
 }
 
@@ -699,14 +711,13 @@ fn record_thread(
         return;
     }
 
+    // ★ COM 仍在本线程初始化（DXGI/GDI 用得到）；★ MF 平台的 MFStartup/MFShutdown
+    // 由编码线程的 `MfGuard` 持有：楔死路径上本线程限时收尾时，
+    // 编码线程可能还在 MF 内部 —— 平台配对必须归**使用者**管。
     let mut com = false;
     unsafe {
         if CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() {
             com = true;
-        }
-        if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_LITE) {
-            set_error(&stats, format!("Media Foundation 初始化失败: {e}"));
-            return;
         }
     }
     let outcome = unsafe { run_mp4(&opts, &stop, &stats, &progress) };
@@ -714,7 +725,6 @@ fn record_thread(
         set_error(&stats, e);
     }
     unsafe {
-        let _ = MFShutdown();
         if com {
             CoUninitialize();
         }
@@ -729,9 +739,9 @@ fn set_error(stats: &RecShared, msg: String) {
 /// 故障注入：走到指定阶段就**永久阻塞**（`CURSEEN_REC_WEDGE_AT`）。
 ///
 /// ★ 与 `CURSEEN_REC_FAULT_AFTER`（注入"错误返回"）是一对：那条验证"出错也要能收尾成
-///   可播文件"，这条验证 **"楔住也不能拖死软件"** —— 2026-10-06 定下的原则性要求
-///   （软件绝不因录屏卡死）。判据在 `tests/probes/rec_wedge.rs`：
-///   收尾必须限时返回、结论必须带 `wedged`、UI 侧时间必须远小于"无限等待"。
+/// 可播文件"，这条验证 **"楔住也不能拖死软件"** —— 定下的原则性要求
+/// （软件绝不因录屏卡死）。判据在 `tests/probes/rec_wedge.rs`：
+/// 收尾必须限时返回、结论必须带 `wedged`、UI 侧时间必须远小于"无限等待"。
 ///
 /// `tick` 下限是 10：先正常录十来帧再楔，这样"楔之前是健康的"也有证据。
 fn maybe_wedge(want: Option<&str>, stage: &str, tick: i64) {
@@ -777,10 +787,10 @@ struct Session {
     clean: ID3D11Texture2D,
     /// **合成目标**：每帧从 `clean` 拷来 + GDI 画光标，回读读它。
     ///
-    /// ★ 2026-10-09 实锤：以前 GDI 直接画在 `acq`（桌面复制的活跃纹理）上，
-    ///   桌面持续更新时约 1/3 的帧光标凭空消失（产物 I-beam 闪烁 93/272 帧，
-    ///   实屏正常）。根因就是 GDI 写入与复制纹理的 GPU 生命周期竞争——
-    ///   解耦后 GDI 只碰我们自己的 `work`，与复制彻底无关。
+    /// ★ 实锤：以前 GDI 直接画在 `acq`（桌面复制的活跃纹理）上，
+    /// 桌面持续更新时约 1/3 的帧光标凭空消失（产物 I-beam 闪烁 93/272 帧，
+    /// 实屏正常）。根因就是 GDI 写入与复制纹理的 GPU 生命周期竞争——
+    /// 解耦后 GDI 只碰我们自己的 `work`，与复制彻底无关。
     work: ID3D11Texture2D,
     /// 诊断：上一次 `pump` 里 `AcquireNextFrame` 的耗时（微秒）。
     t_acquire_us: u64,
@@ -788,10 +798,10 @@ struct Session {
     t_copy_us: u64,
     /// 诊断：上一次 `pump` 里 GDI 光标合成的耗时（微秒）。
     t_cursor_us: u64,
-    // ★ 本会话**不碰 Media Foundation**（2026-10-06 采集/编码解耦后）：桌面复制、
-    //   光标合成、回读都在这台设备上，而 MF（转换器 / SinkWriter）在**另一台独立
-    //   D3D 设备**上的编码线程里跑（见 `run_mp4`）。两边只以系统内存字节过界 ——
-    //   绝不共享 `ID3D11DeviceContext`（单线程语义，2026-10-05 实测第 1259s 互等死锁）。
+    // ★ 本会话**不碰 Media Foundation**（采集/编码解耦后）：桌面复制、
+    // 光标合成、回读都在这台设备上，而 MF（转换器 / SinkWriter）在**另一台独立
+    // D3D 设备**上的编码线程里跑（见 `run_mp4`）。两边只以系统内存字节过界 ——
+    // 绝不共享 `ID3D11DeviceContext`（单线程语义，实测第 1259s 互等死锁）。
 }
 
 mod capture;
@@ -848,5 +858,26 @@ mod tests {
             .map(|a| dup_retry_sleep(a).as_millis() as u64)
             .sum();
         assert_eq!(total, 7250);
+    }
+
+    /// 光标落笔原点 = 热点屏幕坐标 − 输出原点 − hotspot。
+    /// `DrawIconEx` 收左上角而不是热点；这条钉住换算本身。
+    #[test]
+    fn cursor_draw_origin_subtracts_hotspot() {
+        // 箭头（hotspot (0,0)）：落笔 = 热点位置本身。
+        assert_eq!(
+            super::util::cursor_draw_origin((500, 300), (100, 50), (0, 0)),
+            (400, 250)
+        );
+        // I-beam（hotspot (4,8)）：左上角在热点左上方。
+        assert_eq!(
+            super::util::cursor_draw_origin((500, 300), (100, 50), (4, 8)),
+            (396, 242)
+        );
+        // 副屏（origin 为负，如主屏左侧的 2560 宽屏 origin=-2560）：照样成立。
+        assert_eq!(
+            super::util::cursor_draw_origin((-2000, 100), (-2560, 0), (7, 1)),
+            (553, 99)
+        );
     }
 }

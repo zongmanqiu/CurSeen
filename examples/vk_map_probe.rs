@@ -34,13 +34,11 @@ fn main() {
     std::fs::create_dir_all(&out_dir).expect("建输出目录");
 
     // 地图图探针：键盘布局 + 地图-ddnet 风格（每键从整图上切一块）。
-    // mouse_2/3 必带：这两套机身/键帽是**凹形**（滚轮槽、L 形缺口），一行有 4 个交点，
-    // 遮罩的奇偶判定只在凹形上才暴露（2026-11-26 用户实测「凹陷处也有图片内容」）。
+    // 凹形遮罩的奇偶判据已由 skin.rs 的顶点夹具常驻门禁覆盖；mouse_2/3 成品布局
+    // 退役后（鼠标造型只存布局器零件库），这里只留 mouse_1 作实图对拍。
     let pairs = [
         ("ansi_104", "map-ddnet"),
         ("mouse_1", "map-ddnet"),
-        ("mouse_2", "map-ddnet"),
-        ("mouse_3", "map-ddnet"),
     ];
 
     for (layout, style) in pairs {
@@ -245,19 +243,13 @@ fn zlib_compress(data: &[u8]) -> Vec<u8> {
             break;
         }
     }
-    let mut adler = 1u32;
     const P: u32 = 65521;
-    for &b in data {
-        adler = (adler + b as u32) % P;
-    }
-    // 上面 adler 需按 s1/s2 两条累加，重算：
     let mut s1 = 1u32;
     let mut s2 = 0u32;
     for &b in data {
         s1 = (s1 + b as u32) % P;
         s2 = (s2 + s1) % P;
     }
-    let _ = adler;
     out.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
     out
 }

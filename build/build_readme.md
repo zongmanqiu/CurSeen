@@ -168,7 +168,7 @@ build/
 | `layering_scan.py` | 分层体检（只读，`python build/layering_scan.py` → 「违规 0 处」） |
 | `hygiene_scan.py` | 静态异味体检（只读，`python build/hygiene_scan.py` → 「违规 0 处」）：硬编码绝对路径 / 调试残留（`println!` 等）/ 未完成标记（`TODO:`·`FIXME:`·`XXX:`）/ 裸 `OpenClipboard` / struct literal 里的临时宽字符缓冲 / **指针类 unsafe 缺 `// SAFETY:`** / **本机真实路径泄漏（全树，第 1~6 查之外唯一扫 `main/` 全部文本文件的检查）**；`#[cfg(test)]` 之后与纯注释性提及自动豁免 |
 | `boot_check.py` | 启动冒烟：跑一次 exe，确认日志里没有 `[FATAL]` |
-| `check_deps.ps1` | 依赖体检（PowerShell） |
+| `check_deps.ps1` | 依赖体检的 PowerShell 兼容入口（转调 `layering_scan.py`，退出码一致） |
 | `deps.txt` | 第三方源码下载登记表（② 消费，格式见第二节；ASCII-only） |
 | `examples/gen_icon.rs` | **换图标 / 二维码的唯一入口**（不是本目录的脚本，是 `examples/`）：`cargo run --example gen_icon --features icon-gen`，由 `assets/icons/icon*.svg` 与 `assets/images/*.svg` 光栅化出全部位图产物（托盘五档 `tray_<N>[_red].rgba`、`app.ico` 12 档、二维码 PNG 带静默区）。依赖 `resvg` **不是** optional（2026-11-24 起 `skin.rs` 在默认构建里就用它渲染 SVG 皮肤，故它一直编进 exe；许可原文随包，见第四节）；**不改图**：源图画什么颜色就是什么颜色，唯一的处理是光栅化 |
 | `app.rc` | 图标资源脚本（资源名 `MAINICON`，windui 窗口类认的就是这名）。由 `build.rs` 调 Windows SDK 的 `rc.exe` 编译；**机器上没有 SDK 时构建跳过它**，exe 退回系统默认图标，不会构建失败 |

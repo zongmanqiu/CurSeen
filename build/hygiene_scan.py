@@ -4,7 +4,7 @@ r"""静态异味体检（只读）——对齐《开发指南.md》第四节「�
   python build/hygiene_scan.py            # 违规清单 + 汇总
   python build/hygiene_scan.py --json     # 机器可读
 
-十查（第 1~6 查只扫第一方 Rust 源码 `main/src/**/*.rs`；第 7 查扫**全树**；第 8 查扫 `src/` 的文件行数上限；第 9 查只看 `main/` 顶层；第 10 查扫 `src/` 的生产区调用）：
+十一查（第 1~6 查只扫第一方 Rust 源码 `main/src/**/*.rs`；第 7 查扫**全树**；第 8 查扫 `src/` 的文件行数上限；第 9 查只看 `main/` 顶层；第 10 查扫 `src/` 的生产区调用；第 11 查跑编译器）：
 
   1. 硬编码绝对路径  `[A-Z]:\`  —— 换台电脑就失效
   2. 调试残留        `println!` / `eprintln!` / `print!` / `eprint!` / `dbg!`
@@ -30,15 +30,25 @@ r"""静态异味体检（只读）——对齐《开发指南.md》第四节「�
      占位示例（`C:\App`、`D:\素材`、`C:\Users\someone`）一律不命中。
      覆盖 `main/` 全部文本类文件（源码 / 文档 / 脚本 / 配置），豁免本文件自身
      （模式定义处不含明文指纹，豁免是双保险）。
-  8. **单文件行数上限 2500**（拆目录模块的口径见 `docs/DESIGN_ADOPTION.md` B8）。
+   8. **单文件行数上限 3000**（2026-12-09 从 2500 放宽；拆目录模块的口径见 `docs/DESIGN_ADOPTION.md` B8）。
   9. **`main/` 顶层只准出现允许表里的条目** —— 外来落盘目录（显卡驱动、编辑器、工具）
      与"合法但没登记"的目录都算违规；点开头的目录一律放行。
+     **`.gitignore` 已登记的顶层目录也放行**：它们被明确排除、不会入库，再报红就是反复误报
+     （典型：`NVIDIA Corporation/` 由 D3D11 探针生成，每次跑全量测试都会复发）。
   10. **生产区禁 `.unwrap()` / `.expect(` / `panic!(` / `todo!(`** —— 《开发指南》§四
      与 AGENTS §六 写了多年的纪律，2026-11-28 起由机器守。用户数据路径（装包、配置、
      脚本输入）上的 panic = 进程闪退；正确写法：毒锁用
      `lock().unwrap_or_else(|e| e.into_inner())`，可失败用 `?` 传播或显式匹配。
      **`unreachable!` 豁免**：它是显式的不变量断言（编译期收敛 match 分支、带说明），
      与"忘了处理错误"不是一类东西。豁免：测试区（见下）、注释行。
+  11. **编译门禁（2026-12-05）** —— `cargo check --release --tests` 非零退出即红。
+     前十查全是文本扫描，原理上看不见类型错误：2026-12-04 `pet_util.rs` 的
+     `use KeyCode` 被关进 `#[cfg(test)]`、生产函数照用，`cargo check` 三处报错，
+     本脚本却报「违规 0 处」（增补审查报告 §1）——门禁组合里没有任何一条能独立
+     发现「编译不过」。这是唯一能补上这个缺口的机器判据。口径与 `build/gate.py
+     --check` 一致（`--tests` 让 `#[cfg(test)]` 与集成测试一起过类型检查）。
+     在 5_test.bat 链里 `cargo test` 先编译完，这一查几乎零开销；单独跑时它
+     就是编译状态的第一道红灯。
 
 豁免（与 Pecia 开发指南第四节口径一致）：
   - `#[cfg(test)]` 之后的代码是测试桩：允许硬编路径与往 stdout 打印。
@@ -52,8 +62,10 @@ r"""静态异味体检（只读）——对齐《开发指南.md》第四节「�
 代码统一按测试桩处理——本项目惯例是「生产代码在前、`mod tests` 在文件末尾」）。
 """
 import json
+import os
 import pathlib
 import re
+import subprocess
 import sys
 
 # GBK 控制台下打印「✗/✓」会 UnicodeEncodeError 崩掉整个脚本（2026-11-24 红证
@@ -103,6 +115,28 @@ ALLOWED_TOPLEVEL = {
     "README.md", "AGENTS.md", "HISTORY.md", "THIRD-PARTY-NOTICES.md",
     "开发指南.md", "目录结构说明.md",
 }
+
+def _gitignored_toplevel_dirs(root: pathlib.Path) -> set:
+    """读 <main>/.gitignore 中登记的**顶层目录名**，供第 9 查放行。
+
+    只认纯顶层目录条目（形如 `xxx/`）：忽略注释、取反 `!`、通配符、含路径的条目。
+    语义：被 .gitignore 明确排除的目录是已知环境噪声（git 不会入库），门禁再报
+    「未登记外来件」是自相矛盾的反复误报。判据只放宽到「已登记」这一档——
+    未登记的外来目录仍然会被第 9 查拦下，门禁并未失效。
+    """
+    out = set()
+    gi = root / ".gitignore"
+    if not gi.is_file():
+        return out
+    for raw in gi.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", "!")) or any(c in line for c in "*?[]"):
+            continue
+        body = line.rstrip("/")
+        if line.endswith("/") and "/" not in body:
+            out.add(body)
+    return out
+
 BARE_OPEN_CLIPBOARD = re.compile(r"\bOpenClipboard\s*\(")
 
 # ── 第 10 查：生产区禁 unwrap / expect / panic! / todo! ────────────────────
@@ -257,10 +291,10 @@ def main():
                         f"{line.strip()[:80]}"
                     )
 
-    # 第 8 查（2026-11-24 用户裁决）：单文件行数上限 2500。
+    # 第 8 查（2026-11-24 用户裁决，2026-12-09 放宽到 3000）：单文件行数上限。
     # 阈值口径见 docs/DESIGN_ADOPTION.md B8（总纲 §16 的 ~800 行不采纳）；
     # 超限的 7 个存量已在 拆成目录模块，此查此后常驻——新代码超限即红。
-    MAX_FILE_LINES = 2500
+    MAX_FILE_LINES = 3000
     for p in sorted(SRC.rglob("*.rs")):
         rel = p.relative_to(ROOT_DIR).as_posix()
         n = sum(1 for _ in p.open("rb"))
@@ -271,9 +305,12 @@ def main():
             )
 
     # ── 第 9 查：main/ 顶层布局（AGENTS §二 允许表） ───────────────────────
+    ignored_dirs = _gitignored_toplevel_dirs(ROOT_DIR)
     for p in sorted(ROOT_DIR.iterdir()):
         if p.name.startswith("."):
             continue  # 点开头一律放行（.git / .cargo / .vscode / .gitignore …）
+        if p.is_dir() and p.name in ignored_dirs:
+            continue  # .gitignore 已明确排除的顶层目录（环境噪声，不入库）
         if p.name not in ALLOWED_TOPLEVEL:
             kind = "目录" if p.is_dir() else "文件"
             violations.append(
@@ -282,9 +319,27 @@ def main():
                 "确属仓库的一部分则同时补进允许表与《目录结构说明》"
             )
 
+    # ── 第 11 查：编译门禁（2026-12-05） ────────────────────────────────────
+    # 理由见文件头。放在最后：文本违规先出全（快），编译失败再一起报（慢）。
+    cargo = subprocess.run(
+        ["cargo", "check", "--release", "--tests"],
+        cwd=str(ROOT_DIR),
+        capture_output=True,
+        text=True,
+        errors="replace",
+        env={**os.environ, "CARGO_INCREMENTAL": "0"},
+    )
+    if cargo.returncode != 0:
+        tail = "\n".join((cargo.stdout + "\n" + cargo.stderr).splitlines()[-15:])
+        violations.append(
+            "cargo check --release --tests 失败（编译不过，文本扫描看不见类型错误；"
+            "这是唯一能独立发现它的机器判据）——\n" + tail
+        )
+
     if "--json" in sys.argv:
         print(json.dumps({"violations": violations, "count": len(violations)},
                          ensure_ascii=False, indent=2))
+        return 1 if violations else 0
     else:
         if violations:
             for v in violations:

@@ -3,16 +3,16 @@
 //! # 结构
 //!
 //! - **算法**（纯函数、无 Win32）：[`crate::core::scroll_stitch::ScrollStitcher`]——
-//!   行哈希粗筛 + 纹理加权精配 + 错配率硬判据，同类工具的优点收在它一处。
+//! 行哈希粗筛 + 纹理加权精配 + 错配率硬判据，同类工具的优点收在它一处。
 //! - **采集**（本文件，有 Win32）：单工作线程串行「抓屏 → 喂拼接器」，约 31 fps。
 //!
 //! # 为什么是单工作线程而不是"UI 线程定时抓"或"异步队列"
 //!
 //! - UI 线程抓屏一次 10–30 ms，挂进帧循环会把 250ms 对账拖成卡顿；独立线程零侵扰。
 //! - 「异步队列 + 排空」（72 帧 / 160 MB 双上限）那类方案解决的是"抓得比算得快"——
-//!   串行抓就没有这个问题：抓与算同线程背靠背，天然不积压，一个队列都省掉。
+//! 串行抓就没有这个问题：抓与算同线程背靠背，天然不积压，一个队列都省掉。
 //! - 「`WM_TIMER` 64Hz 采集绑在窗口消息循环上」那类做法，窗口一忙就掉帧；独立线程
-//!   只受 `sleep` 节拍管，与任何窗口生死无关。
+//! 只受 `sleep` 节拍管，与任何窗口生死无关。
 //!
 //! # 收工语义（什么时候算"截完了"）
 //!
@@ -38,16 +38,16 @@ use crate::platform::screenshot;
 /// 产出被帧闸门挡掉的重复帧。
 pub const ACTIVE_MS: u64 = 32;
 
-/// 页面停止滚动后多久判定"到底了"。放宽到 5 s（2026-10-01 实测从 2.5 s 放宽）：
+/// 页面停止滚动后多久判定"到底了"。放宽到 5 s（实测从 2.5 s 放宽）：
 /// 页面底部的懒加载、滚动回弹、动画噪声都要等过去；更关键的是**两段式改变了使用节奏**
 /// ——用户点完「开始」要移鼠标回页面、滚一段、停下来看内容再滚，中途停顿一超 2.5 s
 /// 就被当"到底"收工（实测三连：成品 ≈ 一帧高 / 只多 190 行）。太长则用户停手后干等，
 /// 由浮字提示"停滚 5 秒自动结束"对齐预期。
 pub const STALL_MS: u64 = 5000;
 
-/// 画布高度硬上限（物理像素）。一张 1000 px 宽 × 30000 px 高的 BGRA ≈ 120 MB——
-/// 再往上剪贴板与查看器都未必吃得下，不如在这里体面收工。
-pub const MAX_CANVAS_H: usize = 30000;
+/// 画布高度硬上限与字节预算的唯一定义在 `core::scroll_stitch`（低层），
+/// 这里重新导出供平台层与调用方使用，避免两份常量漂移。
+pub use crate::core::scroll_stitch::{MAX_CANVAS_BYTES, MAX_CANVAS_H};
 
 /// 一次长截图的结束原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +56,7 @@ pub enum EndReason {
     UserStop,
     /// 连续 [`STALL_MS`] 没有新内容 → 判定滚到底了，自动收工。
     Stalled,
-    /// 画布到达 [`MAX_CANVAS_H`]。
+    /// 画布到达 [`MAX_CANVAS_H`] 或 [`MAX_CANVAS_BYTES`]。
     CanvasFull,
     /// 抓屏出错（会话已废，无产物）。
     GrabError,
@@ -289,7 +289,8 @@ fn scroll_worker(
             match outcome {
                 PushOutcome::Appended { new_rows } => {
                     g.stats.appended_rows += new_rows as u64;
-                    // 画布上限：锁内直接问拼接器（它刚被 push 过，这里再锁一次 slot）。
+                    // 本轮确有新内容：先刷新进度，避免长耗时抓帧后误判 Stalled。
+                    last_progress = Instant::now();
                     let canvas_h = slot
                         .lock()
                         .ok()
@@ -300,6 +301,10 @@ fn scroll_worker(
                         return;
                     }
                 }
+                PushOutcome::CanvasFull => {
+                    g.reason = Some(EndReason::CanvasFull);
+                    return;
+                }
                 PushOutcome::NoMotion => g.stats.no_motion += 1,
                 PushOutcome::Ambiguous => g.stats.ambiguous += 1,
                 PushOutcome::NoNewContent => {}
@@ -309,9 +314,6 @@ fn scroll_worker(
         if last_progress.elapsed() >= stall {
             set_reason(&shared, EndReason::Stalled, None);
             return;
-        }
-        if matches!(outcome, PushOutcome::Appended { .. }) {
-            last_progress = Instant::now();
         }
     }
 }

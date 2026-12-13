@@ -1,6 +1,4 @@
-// 本文件由 从 clipboard_history.rs 纯移动拆出（零行为改动）。
-
-use windows::Win32::Foundation::*;
+//! 剪贴板历史单测（含从源码切片做结构断言的 helpers）。
 
 // 兄弟子模块同属本模块命名空间，glob 互引（未用不告警）。
 use super::api::*;
@@ -27,7 +25,7 @@ fn entry(kind: Kind, text: &str, files: &[&str], w: i32, h: i32, sig: u64) -> Cl
     }
 }
 
-/// ★ 贴图镜像的三条语义（2026-11-11 把「贴图」的素材换成剪贴板历史）：
+/// ★ 贴图镜像的三条语义（把「贴图」的素材换成剪贴板历史）：
 /// 文件不进、顺序跟历史（新→旧）、深度封顶 [`PIN_MIRROR_MAX`]。
 ///
 /// 这三条合起来就是"按剪贴板顺序贴图"的全部内容。镜像顺序一旦反过来或漏掉图片，
@@ -74,7 +72,7 @@ fn pin_mirror_keeps_images_and_text_in_history_order_but_skips_files() {
 
 /// 图片条目的文件引用解析：新条目优先 `images/` 原件，老条目（无原件）退
 /// `thumbs/`（≤720px 时代那份本就是全尺寸像素），皆无则 None（纯像素写回）。
-/// 见 `image_entry_file_rel` 与 2026-11-10"粘贴为文件"改造。
+/// 见 `image_entry_file_rel` 与 "粘贴为文件"改造。
 #[test]
 fn 图片条目文件引用优先原件再退缩略图() {
     let mut full = entry(Kind::Image, "", &[], 10, 10, 0);
@@ -96,7 +94,7 @@ fn 图片条目文件引用优先原件再退缩略图() {
     assert_eq!(image_entry_file_rel(&none), None);
 }
 
-/// 门禁护栏（批次二教训，2026-11-16）：真剪贴板端到端用例跑在**真实系统剪贴板**上。
+/// 门禁护栏（批次二教训）：真剪贴板端到端用例跑在**真实系统剪贴板**上。
 /// 任何本程序实例（主程序 / 录制子进程）的剪贴板监控都会把测试写入的裸图**当场捕获
 /// 并重写上板**，断言必然红——那不是代码缺陷，是环境干扰。ToolHelp 进程快照探测：
 /// 检测到实例 → 打印原因并返回 false（调用方跳过）；没有实例 → true（放行）。
@@ -112,7 +110,7 @@ fn no_curseen_instance_or_skip() -> bool {
             if Process32FirstW(snap, &mut entry).is_ok() {
                 loop {
                     // ★ szExeFile 是定长 [u16; 260]，带结尾 NUL——不 trim 掉的话
-                    //   "curseen.exe\0" 永远不等于 "curseen.exe"，护栏恒放行（首版踩过）。
+                    // "curseen.exe\0" 永远不等于 "curseen.exe"，护栏恒放行（首版踩过）。
                     let name = String::from_utf16_lossy(&entry.szExeFile);
                     let name = name.trim_end_matches('\0').to_ascii_lowercase();
                     if name == "curseen.exe" || name == "curseen-rec.exe" {
@@ -145,8 +143,8 @@ fn 裸图判定_文件板拒绝_纯图放行() {
         return;
     }
     // ★ 本测试往**真板**写文件板 / 裸图 / 自写屏蔽——必须与其它碰真板的测试互斥，
-    //   否则和 e2e 并发时会把对方的板内容换掉，表现为"板上文件引用应指向 images/
-    //   原件 left: None"这类随机假阴性（2026-11-28 实测）。
+    // 否则和 e2e 并发时会把对方的板内容换掉，表现为"板上文件引用应指向 images/
+    // 原件 left: None"这类随机假阴性（实测）。
     let _g = crate::platform::clipboard::CLIPBOARD_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -252,8 +250,8 @@ fn 捕获裸图后板上出现文件引用() {
 }
 
 /// ★ 超限大文本预览截断必须按**字符边界**（多字节中文不能被拦腰切成半个字，
-///   更不能像旧实现 `&text[..n]` 那样直接 panic）。
-// ── DROPFILES 自解析（2026-10-11 崩溃后加：不再交给 shell32 解引用）──
+/// 更不能像旧实现 `&text[..n]` 那样直接 panic）。
+// ── DROPFILES 自解析（崩溃后加：不再交给 shell32 解引用）──
 fn dropfiles(wide: bool, paths: &[&str]) -> Vec<u8> {
     let mut v = vec![0u8; DROPFILES_HEADER];
     v[0..4].copy_from_slice(&(DROPFILES_HEADER as u32).to_le_bytes());
@@ -446,7 +444,7 @@ fn signature_is_content_stable() {
     assert_ne!(f1, f2);
 }
 
-/// ★★★ 同尺寸白底图**只有中部不同**时，签名必须不同（2026-11-09 用户报
+/// ★★★ 同尺寸白底图**只有中部不同**时，签名必须不同（用户报
 /// 「RStudio 切第二张图就不进剪贴板」）。
 ///
 /// 形态就是 RStudio 的日常：Plots 面板尺寸固定 ⇒ 每张图同宽同高；R 图顶部是白边
@@ -478,7 +476,7 @@ fn 同尺寸白底图只有中部不同也算两条() {
     let b = compute_sig(Kind::Image, "", &[], w, h, Some(&mk(true)));
     assert_ne!(
         a, b,
-        "两张内容不同的图撞了签名 —— 第二张会被当成重复内容丢掉（§27 用户报的正是这个）"
+        "两张内容不同的图撞了签名 —— 第二张会被当成重复内容丢掉（用户报的正是这个）"
     );
     // 同一份内容重复计算必须稳定（去重语义的另一半）。
     assert_eq!(a, compute_sig(Kind::Image, "", &[], w, h, Some(&mk(false))));
@@ -556,7 +554,7 @@ const TINY_INDEXED_GIF: &[u8] = &[
 /// GIF（原生 `8bppIndexed`）更彻底，拷出来的是**调色板索引**，画上去一整片空白。
 ///
 /// ★ 曾经这条测试用的是纯色 PNG，结果把 converter 整段删掉它照样绿——因为那种图
-///   原生就是 32bppBGRA，根本不需要转换。测试看着在跑，其实什么都没看住。
+/// 原生就是 32bppBGRA，根本不需要转换。测试看着在跑，其实什么都没看住。
 #[test]
 fn wic_decode_converts_paletted_images_into_opaque_pixels() {
     let dir = std::env::temp_dir().join("curseen_test_wic_gif");
@@ -729,7 +727,7 @@ fn eviction_keeps_favorites() {
     assert!(mgr.entries.iter().any(|e| e.text == before));
 }
 
-// ── §4.6 历史持久化（追加一行 + 防抖 + 流式重写） ──
+// ── 历史持久化（追加一行 + 防抖 + 流式重写） ──
 
 fn clipjsonl_test_dir(tag: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("curseen_clipjsonl_{}_{}", tag, std::process::id()));
@@ -756,7 +754,7 @@ fn text_entry(id: u64, text: &str, ts: u64) -> ClipEntry {
     }
 }
 
-/// 追加行落在快照块尾部，载入端按 ts 降序稳定还原 newest-first；同秒内保持文件序。
+/// 追加行落在快照块尾部，载入端按 (ts,id) 降序还原 newest-first；同秒内后复制的在前。
 #[test]
 fn jsonl_append_lines_load_back_newest_first() {
     let d = clipjsonl_test_dir("append");
@@ -777,9 +775,9 @@ fn jsonl_append_lines_load_back_newest_first() {
     let (entries, next_id) = read_jsonl_sorted(&p);
     let ts_list: Vec<u64> = entries.iter().map(|e| e.ts).collect();
     assert_eq!(ts_list, vec![300, 300, 200, 150, 100], "降序还原");
-    // 同秒两条：稳定排序保持文件序（先追加的 4 在前，写入顺序即复制顺序）。
-    assert_eq!(entries[0].text, "newest");
-    assert_eq!(entries[1].text, "same-second");
+    // 同秒两条：id 更大的 5 是后复制的，必须排在前面（旧实现按文件序会颠倒）。
+    assert_eq!(entries[0].text, "same-second");
+    assert_eq!(entries[1].text, "newest");
     assert_eq!(next_id, 6);
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -854,7 +852,7 @@ fn flush_rewrite_honors_due_window() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// ★ 缩略图缓存 LRU 上限（2026-11-16 用户实测"拖滚动条一拉到底内存上涨"）：
+/// ★ 缩略图缓存 LRU 上限（用户实测"拖滚动条一拉到底内存上涨"）：
 /// 超过 [`THUMB_CACHE_CAP`] 条时挤掉最旧的；重新插入的 id 视为最新，不先被挤。
 #[test]
 fn thumb_cache_put_caps_and_evicts_oldest() {
@@ -902,7 +900,7 @@ fn thumb_cache_put_caps_and_evicts_oldest() {
     );
 }
 
-/// ★★ 图标缓存的 LRU 上限（2026-11-16 外审揪出的绕行）：`CapMsg::Icon` 快路径
+/// ★★ 图标缓存的 LRU 上限（揪出的绕行）：`CapMsg::Icon` 快路径
 /// 回传原先直接 `thumb_icons.insert`，不进 `icons_order`、不受上限约束——万条
 /// 历史滚一遍图标表无界。修复后所有图标写入都走 `icon_cache_put`，这里钉住上限。
 #[test]
@@ -920,15 +918,15 @@ fn icon_cache_put_caps_the_icon_lru() {
     assert_eq!(
         mgr.thumb_icons.len(),
         THUMB_ICON_CAP,
-        "图标表被自己的上限封顶（外审修复：快路径不再绕过）"
+        "图标表被自己的上限封顶（修复：快路径不再绕过）"
     );
     assert!(!mgr.thumb_icons.contains_key(&1), "最旧的被挤出");
     assert!(mgr.thumb_icons.contains_key(&(cap + 10)), "最新在表");
 }
 
-/// ★★ 悬停预览的按需补解（2026-11-16 外审揪出的回归）：图标落盘后列表行只有
+/// ★★ 悬停预览的按需补解：图标落盘后列表行只有
 /// 24px 图标、720px 不在内存 —— 悬停这些行时 `show_preview_for` 必须投解码任务
-/// （修复前 = 预览窗永远空壳，2.1.5 里这些行会解 720px）。钉住发送端：预览无图
+/// （修复前 = 预览窗永远空壳，早期里这些行会解 720px）。钉住发送端：预览无图
 /// + thumb 文件在盘 → in_flight 挂上（任务已投）；盘上无文件则不投（免无谓往返）。
 #[test]
 fn hovering_a_row_without_720px_requests_a_decode() {
@@ -976,7 +974,7 @@ fn hovering_a_row_without_720px_requests_a_decode() {
     });
     mgr2.show_preview_for(0);
     assert!(!mgr2.in_flight.contains(&8), "盘上无缩略图文件不该投任务");
-    // 清理：测试在程序相对目录留的探针文件（外审二轮提醒）。
+    // 清理：测试在程序相对目录留的探针文件（二轮提醒）。
     let _ = std::fs::remove_file(&abs);
 }
 
@@ -1063,7 +1061,7 @@ fn once_lock_is_send_friendly() {
 
 #[test]
 fn time_format_matches_known_timestamps() {
-    // 2026-09-24 00:00:00 UTC = 1_790_208_000（2026-01-01 = 1_767_225_600 + 266 天）。
+    // 00:00:00 UTC = 1_790_208_000（= 1_767_225_600 + 266 天）。
     assert_eq!(fmt_time_hm(1_790_208_000), "09-24 00:00");
     assert_eq!(
         fmt_time_hm(1_790_208_000 + 12 * 3600 + 34 * 60),
@@ -1110,7 +1108,7 @@ fn production_src() -> &'static str {
 #[test]
 fn text16_never_carries_the_nul_terminator() {
     // ★ DrawTextW 拿切片长度当字数：`wide()` 的结尾 NUL 会被当字符画出来（豆腐块），
-    //   顶栏四个按钮 + 垃圾桶右侧那个长方形就是它（2026-09-24 用户报）。
+    // 顶栏四个按钮 + 垃圾桶右侧那个长方形就是它（用户报）。
     assert_eq!(wide("✕"), vec![0x2715, 0]);
     assert_eq!(text16("✕"), vec![0x2715]);
     assert_eq!(text16(""), Vec::<u16>::new());
@@ -1221,7 +1219,7 @@ fn two_line_card_and_no_tofu_glyphs_are_locked_in() {
 fn icon_ink(kind: Kind, folder: bool) -> Vec<Vec<bool>> {
     unsafe {
         // ★ 拿屏幕 DC 当基准：`CreateCompatibleDC(None)` 出来的是 1bpp 单色 DC，
-        //   位图也跟着变单色，读回的像素没法当判据。
+        // 位图也跟着变单色，读回的像素没法当判据。
         let screen = GetDC(None);
         let dc = CreateCompatibleDC(Some(screen));
         let bmp = CreateCompatibleBitmap(screen, ICON_W, ICON_W);
@@ -1267,7 +1265,7 @@ fn icon_ink(kind: Kind, folder: bool) -> Vec<Vec<bool>> {
         let _ = DeleteDC(dc);
         assert_eq!(n, ICON_W, "GetDIBits 应读回 {ICON_W} 行");
         // ★ 32bpp DIB 每像素是 B,G,R,**保留字节**（保留字节恒为 0），所以白点是
-        //   `0x00FF_FFFF` 而不是 `0xFFFF_FFFF`——按四字节整体比会把整幅图都判成有墨。
+        // `0x00FF_FFFF` 而不是 `0xFFFF_FFFF`——按四字节整体比会把整幅图都判成有墨。
         (0..ICON_W)
             .map(|y| {
                 (0..ICON_W)
@@ -1281,14 +1279,14 @@ fn icon_ink(kind: Kind, folder: bool) -> Vec<Vec<bool>> {
 #[test]
 fn link_icon_is_a_globe_not_a_chain() {
     // ★ 用户第 4 点："链接类图标太丑陋"。旧版是"两个环 + 中间一横"的链环，24px 下
-    //   两个小环挤成一团；换成地球仪（外圈 + 赤道 + 子午线）后，判据就是：
-    //   ① 正中那一横没了（链环的心脏就是那一横）；② 上下极点有墨（链环到不了）。
+    // 两个小环挤成一团；换成地球仪（外圈 + 赤道 + 子午线）后，判据就是：
+    // ① 正中那一横没了（链环的心脏就是那一横）；② 上下极点有墨（链环到不了）。
     let g = icon_ink(Kind::Link, false);
     let row_ink = |y: usize| g[y].iter().filter(|&&b| b).count();
     // ★ 判据取"这一行里**最长的一段连续墨**"：地球仪在中行要穿过 6 条边（外圈左右
-    //    + 赤道左右 + 子午线左右），总墨数天然就有 8 格上下，但每一段都只有 1~2px。
-    //   旧链环恰恰相反——它用 `fill_rect(x+4,y+11,x+20,y+13)` 铺了一条**不断开**的
-    //   横杠。所以看最长连续段，而不是总格数。
+    // + 赤道左右 + 子午线左右），总墨数天然就有 8 格上下，但每一段都只有 1~2px。
+    // 旧链环恰恰相反——它用 `fill_rect(x+4,y+11,x+20,y+13)` 铺了一条**不断开**的
+    // 横杠。所以看最长连续段，而不是总格数。
     let longest_run = |y: usize| {
         let (mut best, mut cur) = (0usize, 0usize);
         for &b in &g[y] {
@@ -1302,8 +1300,8 @@ fn link_icon_is_a_globe_not_a_chain() {
         best
     };
     // ★ 只卡**正中那一行**（y=12）：赤道椭圆的上/下缘（y=11 / y=13）本来就是两条
-    //   近水平的弧，出现长连续墨是地球仪该有的样子；而 y=12 是赤道的左右极点，
-    //   只剩几个点——旧链环正是在这一行铺了一条不断开的横杠。
+    // 近水平的弧，出现长连续墨是地球仪该有的样子；而 y=12 是赤道的左右极点，
+    // 只剩几个点——旧链环正是在这一行铺了一条不断开的横杠。
     assert!(
         longest_run(12) <= 3,
         "链接图标正中不该还有一整条横杠：最长连续 {} 格",
@@ -1323,7 +1321,22 @@ fn top_btn_at_hits_the_three_buttons_and_only_them() {
     let y = TOP_Y + TOP_H / 2;
     assert_eq!(top_btn_at(PANEL_W - GAP - 1, y), Some(0));
     assert_eq!(top_btn_at(PANEL_W - GAP - BTN_W - 1, y), Some(1));
-    assert_eq!(top_btn_at(PANEL_W - GAP - BTN_W * 2 - 1, y), Some(2));
+    // x=right-i*BTN_W 是第 i 颗按钮的左缘（半开区间里仍属于 i）。
+    assert_eq!(
+        top_btn_at(PANEL_W - GAP - BTN_W, y),
+        Some(0),
+        "关闭左缘 1px"
+    );
+    assert_eq!(
+        top_btn_at(PANEL_W - GAP - BTN_W * 2, y),
+        Some(1),
+        "收起左缘 1px"
+    );
+    assert_eq!(
+        top_btn_at(PANEL_W - GAP - BTN_W * 3, y),
+        Some(2),
+        "置顶左缘 1px"
+    );
     // 三颗按钮左侧（搜索框 / 计数区）与上下越界 → 都不算按钮
     assert_eq!(top_btn_at(PANEL_W - GAP - BTN_W * 3 - 1, y), None);
     assert_eq!(top_btn_at(PANEL_W - GAP - 1, TOP_Y - 1), None);
@@ -1442,7 +1455,7 @@ fn files_all_missing_requires_every_path_gone() {
 }
 
 /// ★ `missing` 是运行态：**绝不落盘**。U 盘插回来它就得自己翻假，
-///   序列化把它钉死等于把暂时状态写成永久判决。
+/// 序列化把它钉死等于把暂时状态写成永久判决。
 #[test]
 fn missing_flag_is_runtime_only_never_persisted() {
     let mut e = entry(Kind::File, "", &["C:\\\\no\\\\such\\\\a.txt"], 0, 0, 1);
@@ -1454,7 +1467,7 @@ fn missing_flag_is_runtime_only_never_persisted() {
 }
 
 /// ★ 捕获重试状态机：只有「有格式却没读到」（别的监听程序握着剪贴板）才重试，
-///   至多 [`CAP_RETRY_MAX`] 次后放弃；成功或剪贴板上没内容一律归零不再定时。
+/// 至多 [`CAP_RETRY_MAX`] 次后放弃；成功或剪贴板上没内容一律归零不再定时。
 #[test]
 fn capture_retry_only_for_unread_wanted_content() {
     assert_eq!(retry_decision(true, true, 0), (0, false));
@@ -1467,7 +1480,7 @@ fn capture_retry_only_for_unread_wanted_content() {
 }
 
 /// ★ 源程序 opt-out 判据：任一标记格式在剪贴板上即请求不收录；注册失败留下的
-///   0 号 id 必须被跳过（0 落在标准格式域，拿去问会误命中）。
+/// 0 号 id 必须被跳过（0 落在标准格式域，拿去问会误命中）。
 #[test]
 fn optout_marker_skips_capture_and_zero_ids_are_ignored() {
     let hit = |f: u32| f == 7;
@@ -1509,7 +1522,7 @@ fn clear_keeps_files_by_name_not_by_guessing_the_id() {
         .and_then(|s| s.split("\n    fn ").next())
         .expect("应找得到 `clear` 的函数体");
     // ★ 只判**代码**：上面那段注释里引述了这个历史判据，`contains` 粗判会被自己
-    //   的注释误伤。本条要锁的是"倒推 id 的代码不得回来"，不是"不许提这段历史"。
+    // 的注释误伤。本条要锁的是"倒推 id 的代码不得回来"，不是"不许提这段历史"。
     let clear_code: String = clear_body
         .lines()
         .filter(|l| !l.trim_start().starts_with("//"))
@@ -1550,7 +1563,7 @@ fn count_fits_its_slot_even_when_the_number_gets_long() {
     ] {
         let s = count_text(total, shown);
         // 实测参考（14px 字号，计数区 94px）：最宽的是「9998 / 9999」= 78px，
-        // 余量 16px；「12万 条」= 48px、「99万 / 99万」= 74px。
+        // 余量 16px；「12万条」= 48px、「99万 / 99万」= 74px。
         let w = text_w(14, &s);
         assert!(
             w <= slot,
@@ -1573,14 +1586,14 @@ fn search_box_is_fixed_and_the_count_owns_the_rest() {
     // 搜索框也不能被挤到没法输入。
     assert!(EDIT_W >= 80, "搜索框还得留得下输入：{EDIT_W}");
     // ★ 计数**水平居中**：源码里必须是 DT_CENTER（旧版 DT_RIGHT 就是被用户
-    //   点名"贴着按钮边框"的元凶）。
+    // 点名"贴着按钮边框"的元凶）。
     let p = production_src();
     assert!(
         p.contains("DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS"),
         "计数必须水平居中（DT_CENTER）"
     );
     // ★ 用户第 3 点：顶栏内部**零内边距**——按钮与搜索框都跟顶栏同高，于是"顶栏
-    //   上下那一圈"只剩外面那个 GAP，跟条目之间的间隔一模一样。
+    // 上下那一圈"只剩外面那个 GAP，跟条目之间的间隔一模一样。
     assert_eq!(SEARCH_BOX_H, TOP_H);
     assert_eq!(TOP_Y, GAP);
 }
@@ -1588,8 +1601,8 @@ fn search_box_is_fixed_and_the_count_owns_the_rest() {
 #[test]
 fn search_text_is_pushed_to_the_vertical_center() {
     // ★ 用户第 3 点："搜索输入框文本不是垂直居中（Windows 固有缺陷）"。
-    //   判据是格式化矩形的上下留白：顶/底各 `(28 - line_h)/2`，整行再 **下移 1px**
-    //   补偿 ascent>descent（`EDIT_VCENTER_NUDGE`）。
+    // 判据是格式化矩形的上下留白：顶/底各 `(28 - line_h)/2`，整行再 **下移 1px**
+    // 补偿 ascent>descent（`EDIT_VCENTER_NUDGE`）。
     let w = EDIT_W;
     let line_h = 21; // Segoe UI 16px 的 tmHeight
     let r = edit_format_rect(w, line_h);
@@ -1605,14 +1618,14 @@ fn search_text_is_pushed_to_the_vertical_center() {
     assert_eq!(r.left, EDIT_PAD_X);
     assert_eq!(r.right, w - EDIT_PAD_X);
     // ★★ `EM_SETRECT` 只对**多行** EDIT 生效（单行控件直接忽略它），所以搜索框
-    //   必须建的是多行 EDIT，且不能带 `ES_WANTRETURN`（回车要留给粘贴）。
+    // 必须建的是多行 EDIT，且不能带 `ES_WANTRETURN`（回车要留给粘贴）。
     let p = production_src();
     assert!(
         p.contains("ES_MULTILINE as u32 | ES_AUTOHSCROLL as u32"),
         "搜索框必须是多行 EDIT，否则 EM_SETRECT 无效"
     );
     // ★ 只卡**样式表达式**里那一项：`ES_WANTRETURN` 这串字在注释里也有（就是上面
-    //   那段解释），整词匹配会变成假红。
+    // 那段解释），整词匹配会变成假红。
     assert!(
         !p.contains("| ES_WANTRETURN as u32"),
         "回车不能被 EDIT 吃掉（ES_WANTRETURN 会让多行 EDIT 吞掉回车）"
@@ -1623,8 +1636,8 @@ fn search_text_is_pushed_to_the_vertical_center() {
 #[test]
 fn panel_has_a_one_pixel_border() {
     // ★ 用户第 5 点："是否需要更好的边框线？或者来个 1px 纯黑边框线？"
-    //   定案：1px，但用**深灰** `C_BORDER` 而不是纯黑——面板底是 240 的浅灰，纯黑
-    //   太跳，也跟内部那条 `C_LINE` 抢戏；深灰比内线更深一档，层级是"外框 > 内线"。
+    // 定案：1px，但用**深灰** `C_BORDER` 而不是纯黑——面板底是 240 的浅灰，纯黑
+    // 太跳，也跟内部那条 `C_LINE` 抢戏；深灰比内线更深一档，层级是"外框 > 内线"。
     let lum = |c: (u8, u8, u8)| 0.299 * c.0 as f32 + 0.587 * c.1 as f32 + 0.114 * c.2 as f32;
     assert!(
         lum(C_BORDER) < lum(C_LINE) - 30.0,
@@ -1680,7 +1693,7 @@ fn flicker_guards_are_locked_in() {
 #[test]
 fn panel_is_narrower_now() {
     // ★ 用户第 6 点："面板宽度太宽，改小一点"（520 → 430）；
-    //   第 4 点："再少一点点，300 差不多"（430 → **300**）。
+    // 第 4 点："再少一点点，300 差不多"（430 → **300**）。
     // 两侧都是常量 → 放 `const` 块里，编译期就钉死（顺便避开 clippy 的
     // `assertions_on_constants`：运行期再判毫无意义）。
     const {
@@ -1724,7 +1737,7 @@ fn up_arrow_mask_is_antialiased_and_points_up() {
     );
 }
 
-/// 箭头**不铺满按钮格**：2026-09-29 用户口径"向上箭头特别好，就是太大了"。
+/// 箭头**不铺满按钮格**：用户口径"向上箭头特别好，就是太大了"。
 ///
 /// 锁的是尺寸关系本身——图标必须明显小于按钮格（四边留余量），但又不能小到
 /// 看不清（16 已经是下限：再小三角头只剩三四个像素，抗锯齿反而糊成一团）。
@@ -1754,7 +1767,188 @@ pub(crate) fn fmt_time_hm(ts: u64) -> String {
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    // 年算出来本该用于"1/2 月归到下一年"，但本函数只输出"月-日 时:分"，不回带。
+    // 年算出来本该用于"1/2 月归到下一年"，但本函数只输出"月-日时:分"，不回带。
     let _ = y;
     format!("{:02}-{:02} {:02}:{:02}", m, d, h, mi)
+}
+
+// ── 大文本写盘下放（capture_text_bg 判据与旧同步路径逐行对齐） ──
+
+/// 小文本：不落盘、原样入账（body=原文，full/html_rel 皆 None）。
+#[test]
+fn capture_text_bg_small_text_stays_inline() {
+    let d = clipjsonl_test_dir("captext_small");
+    let got = capture_text_bg(Kind::Text, "你好剪贴板".into(), None, &d);
+    assert_eq!(got.body, "你好剪贴板");
+    assert!(got.full.is_none());
+    assert!(got.html_rel.is_none());
+    assert_eq!(
+        std::fs::read_dir(&d).unwrap().count(),
+        0,
+        "未超限不得写任何文件"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// 超限大文本：全文文件按**全文内容签名**命名且字节完整；条目正文=预览+提示；
+/// `full` 指向的路径可解析回真实文件（`push` 的去重哈希掺的就是这个路径串）。
+#[test]
+fn capture_text_bg_big_text_writes_full_file_with_preview_body() {
+    let d = clipjsonl_test_dir("captext_big");
+    // 上限 + 尾部独特标记：既跨过判据，又能验证全文字节完整无损。
+    let mut text = "a".repeat(MAX_TEXT_BYTES);
+    text.push_str("尾部标记XYZ");
+    let got = capture_text_bg(Kind::Text, text.clone(), None, &d);
+    let full_rel = got.full.expect("超限必须有全文路径");
+    let full_path = from_app_relative(&full_rel);
+    let expected_name = format!(
+        "{:016x}.txt",
+        compute_sig(Kind::Text, &text, &[], 0, 0, None)
+    );
+    assert_eq!(
+        full_path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        expected_name,
+        "全文文件名必须与旧同步路径同一签名公式"
+    );
+    assert_eq!(
+        std::fs::read(&full_path).unwrap(),
+        text.as_bytes(),
+        "全文落盘字节必须完整"
+    );
+    assert_eq!(
+        got.body,
+        format!(
+            "{}\n…（全文已存文件，共 {} 字节）",
+            safe_prefix(&text, TEXT_PREVIEW_BYTES),
+            text.len()
+        )
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// 富文本（CF_HTML）：原样字节落 `texts/<DefaultHasher>.html`，回传相对路径。
+#[test]
+fn capture_text_bg_html_blob_lands_on_disk() {
+    let d = clipjsonl_test_dir("captext_html");
+    let blob = b"<html><body>CF_HTML bytes</body></html>".to_vec();
+    let got = capture_text_bg(Kind::Text, "正文".into(), Some(blob.clone()), &d);
+    let rel = got.html_rel.expect("html 必须落盘");
+    assert!(rel.ends_with(".html"));
+    assert_eq!(
+        std::fs::read(from_app_relative(&rel)).unwrap(),
+        blob,
+        "CF_HTML 必须原样字节落盘"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// 写盘失败兜底：texts_dir 落在普通文件下面（create_dir_all 必败）——
+/// 大文本退回截断内联（full=None），html 置 None；不让 IO 问题拖垮捕获链。
+#[test]
+fn capture_text_bg_write_failure_degrades_gracefully() {
+    let d = clipjsonl_test_dir("captext_fail");
+    let blocker = d.join("blocker");
+    std::fs::write(&blocker, b"x").unwrap();
+    let bogus_dir = blocker.join("texts");
+    let text = "b".repeat(MAX_TEXT_BYTES + 1);
+    let got = capture_text_bg(Kind::Text, text.clone(), Some("<html/>".into()), &bogus_dir);
+    assert!(got.full.is_none(), "写盘失败必须退回内联");
+    assert_eq!(got.body, safe_prefix(&text, MAX_TEXT_BYTES));
+    assert!(got.html_rel.is_none(), "html 写盘失败必须静默置 None");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// ★★ 文本捕获的**端到端**（走真 worker 线程，复核补）：上面四条只测了
+/// 纯函数 `capture_text_bg`，而写盘下放真正改的是**入账时机**（投递 → worker 写盘 →
+/// 回传 → `push`）。这条钉整条异步链：worker 落盘可回读、回传类型正确、`push` 入账
+/// 带齐预览/全文/富文本，且二次投递被哈希去重成一条（不产生重复历史）。
+#[test]
+fn text_capture_round_trips_through_the_worker() {
+    let mut mgr = ClipboardMgr::new();
+    let d = clipjsonl_test_dir("captext_async");
+    mgr.dir = d.clone();
+    mgr.jsonl = d.join("history.jsonl");
+    mgr.texts_dir = d.join("texts");
+    let text = "z".repeat(MAX_TEXT_BYTES + 11);
+    let html = b"<p>rich</p>".to_vec();
+
+    mgr.job_tx
+        .send(CapJob::TextCapture {
+            kind: Kind::Text,
+            text: text.clone(),
+            html: Some(html.clone()),
+            dir: mgr.texts_dir.clone(),
+        })
+        .expect("worker 通道应可投递");
+    let t = match mgr
+        .thumb_rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+    {
+        Ok(CapMsg::TextCaptured(t)) => t,
+        Ok(_) => panic!("worker 回传的不是 TextCaptured"),
+        Err(e) => panic!("worker 没有回传（线程没起来或卡住）: {e}"),
+    };
+    assert!(matches!(t.kind, Kind::Text), "kind 必须原样带回");
+    let full_rel = t.full.clone().expect("超限文本必须有全文路径");
+    assert_eq!(
+        std::fs::read(from_app_relative(&full_rel)).expect("worker 写的全文必须可读"),
+        text.as_bytes()
+    );
+    let html_rel = t.html_rel.clone().expect("html 必须随任务落盘");
+    assert_eq!(std::fs::read(from_app_relative(&html_rel)).unwrap(), html);
+
+    // 入账：与图片路径同一个 push 入口。
+    mgr.push(
+        t.kind,
+        t.body.clone(),
+        Vec::new(),
+        None,
+        0,
+        0,
+        None,
+        t.full.clone(),
+        t.html_rel.clone(),
+    );
+    assert_eq!(mgr.entries.len(), 1);
+    assert_eq!(mgr.entries[0].full.as_deref(), Some(full_rel.as_str()));
+    assert_eq!(mgr.entries[0].html.as_deref(), Some(html_rel.as_str()));
+    assert!(
+        mgr.entries[0].text.contains("全文已存文件"),
+        "入账正文必须是预览"
+    );
+
+    // 二次投递同内容 → 同一哈希 → 只上浮不新增（异步化不许破坏去重）。
+    mgr.job_tx
+        .send(CapJob::TextCapture {
+            kind: Kind::Text,
+            text: text.clone(),
+            html: Some(html.clone()),
+            dir: mgr.texts_dir.clone(),
+        })
+        .unwrap();
+    let again = match mgr
+        .thumb_rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+    {
+        Ok(CapMsg::TextCaptured(t)) => t,
+        Ok(_) => panic!("第二次回传的不是 TextCaptured"),
+        Err(e) => panic!("第二次没有回传: {e}"),
+    };
+    mgr.push(
+        again.kind,
+        again.body,
+        Vec::new(),
+        None,
+        0,
+        0,
+        None,
+        again.full,
+        again.html_rel,
+    );
+    assert_eq!(mgr.entries.len(), 1, "同内容二次入账必须被哈希去重");
+    let _ = std::fs::remove_dir_all(&d);
 }

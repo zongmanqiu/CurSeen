@@ -31,9 +31,10 @@ where
     if !super::checker::is_safe_update_url(url) {
         return Err(format!("拒绝非信任更新地址: {url}"));
     }
-    // 流式下载本体在平台层（全仓唯一一份， 搬过去的）：分块写 `.partial` →
-    // 校验 Content-Length → 原子改名；无全局超时（慢网络不能半路被掐）。
-    crate::platform::http::download_to_file(
+    // 更新包也禁止自动跟随重定向：首 URL 过白名单不等于重定向目标可信。
+    let agent = crate::platform::http::update_agent(None);
+    crate::platform::http::download_to_file_with_agent(
+        agent,
         url,
         dest,
         &[("User-Agent".to_string(), USER_AGENT.to_string())],
@@ -63,9 +64,9 @@ mod tests {
         );
     }
 
-    /// ★ 回归（2026-10-08）：下载必须走**无全局超时**的构造路。
+    /// ★ 回归：下载必须走**无全局超时**的构造路。
     /// 全局超时覆盖整个响应体读取，任何时限都会掐到慢网络用户（10s 版实测半路
-    /// 「timeout: global」；600s 版同样存在被掐面，2026-10-08 用户拍板取消总时限）。
+    /// 「timeout: global」；600s 版同样存在被掐面，用户拍板取消总时限）。
     #[test]
     fn unbounded_agent_has_no_global_timeout() {
         use std::time::Duration;

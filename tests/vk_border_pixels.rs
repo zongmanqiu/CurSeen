@@ -425,8 +425,8 @@ fn skin_text_outline_draws_dark_halo() {
 
     let with_halo = count(render_with_style_overrides("skin-ddnet", BTreeMap::new()));
     assert!(
-        with_halo > 0,
-        "默认黑色描边应在浅色文字盒里产生深色像素，实得 {with_halo}"
+        with_halo >= 10,
+        "默认黑色描边应在浅色文字盒里产生至少 10 个深色像素，实得 {with_halo}"
     );
     let mut off = BTreeMap::new();
     off.insert(
@@ -434,8 +434,11 @@ fn skin_text_outline_draws_dark_halo() {
         ParamValue::Color("#00000000".into()),
     );
     let without = count(render_with_style_overrides("skin-ddnet", off));
+    // 阈值取 90% 而不是“略低于实测值”：不同机器字体栅格化会让深色像素数有几个
+    // 百分点浮动，但“描边至少多出 10% 深色像素”是稳定的定性判据；再严就会变成
+    // 对某台机器字体渲染的过拟合。
     assert!(
-        without < with_halo,
-        "关闭描边后深色像素应明显少于开启（开 {with_halo} / 关 {without}）"
+        without * 10 <= with_halo * 9,
+        "关闭描边后深色像素应至多为开启时的 90%（开 {with_halo} / 关 {without}）"
     );
 }

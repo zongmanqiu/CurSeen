@@ -58,7 +58,7 @@ mod tests {
     #[test]
     fn hotkey_defaults() {
         let h = DrawingHotkeys::default();
-        // 2026-09-27 用户口径：进标注 / 进白板出厂留空；画笔等内部切换键仍是单键。
+        // 用户口径：进标注 / 进白板出厂留空；画笔等内部切换键仍是单键。
         assert_eq!(h.draw_hk_screen, "");
         assert_eq!(h.draw_hk_pen1, "1");
     }

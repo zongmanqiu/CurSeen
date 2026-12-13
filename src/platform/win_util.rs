@@ -4,7 +4,7 @@ use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 
 /// 原生输入框 / 结果框宽度：与面板快捷键框（`ui::card::CONTROL_GROUP_W = 200`）对齐。
 ///
-/// 2026-09-29「文本输入框宽度统一」：原生弹窗输入框此前硬编码 520，与面板里所有输入类
+/// 「文本输入框宽度统一」：原生弹窗输入框此前硬编码 520，与面板里所有输入类
 /// 控件（快捷键框 / 下拉 / 数值框都是 `CONTROL_GROUP_W`）不一致。这里镜像同一数值——
 /// `platform` 层不反向依赖 `ui`，故在此单独定义，并注明必须随 `CONTROL_GROUP_W` 同步。
 const NATIVE_DIALOG_W: i32 = 200;
@@ -27,8 +27,8 @@ pub fn caps_lock_on() -> bool {
 /// 把光标换成标准**十字**（`IDC_CROSS`）：贴图「取色」的吸管形态。
 ///
 /// ★ 每次 `WM_MOUSEMOVE` 都要再调一次：系统在每条鼠标移动后都会发 `WM_SETCURSOR`、
-///   把光标重置回窗口类光标——只在进入取色模式时设一次是压不住的。退出模式后不再调，
-///   类光标自然回来，无需恢复。
+/// 把光标重置回窗口类光标——只在进入取色模式时设一次是压不住的。退出模式后不再调，
+/// 类光标自然回来，无需恢复。
 pub fn set_cursor_cross() {
     use windows::Win32::UI::WindowsAndMessaging::{LoadCursorW, SetCursor, IDC_CROSS};
     unsafe {
@@ -42,8 +42,8 @@ pub fn set_cursor_cross() {
 /// 与 `hwnd` **同一块显示器**的工作区（物理像素，去掉任务栏），返回 `(x, y, 宽, 高)`。
 ///
 /// ★ 注意与 [`virtual_screen_rect`] 的**返回值形状不同**：那个是 `(left, top, right, bottom)`
-///   （历史口径，别改它的调用方）；这个是脚本结果窗居中用的，写成宽高更不容易算错。
-///   拿不到（句柄无效且没有主屏）就返回 `None`，调用方自己回退。
+/// （历史口径，别改它的调用方）；这个是脚本结果窗居中用的，写成宽高更不容易算错。
+/// 拿不到（句柄无效且没有主屏）就返回 `None`，调用方自己回退。
 pub fn monitor_work_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{
@@ -153,14 +153,14 @@ pub fn activate_window_by_title(title: &str) -> bool {
 /// 而不是 `HWND_TOPMOST`：前者只在**普通窗口**那一档里抬到最前，后者会把窗口搬进置顶带，
 /// 从此压在**所有**普通窗口（包括系统自己的文件对话框）上面。
 ///
-/// ★ 为什么裁剪窗必须用这个（用户 2026-09-20 报告）：裁剪窗要弹原生「打开 / 另存为」，
-///   而那个对话框是**普通窗口**。裁剪窗一旦进了置顶带，用户就再也看不见也点不到对话框
-///   —— 现象是"点「打开…」什么都没发生"。更坏的是：置顶的裁剪窗仍可点，用户越点越急，
-///   每一下都会在上一层的模态循环里再套一层新对话框（实测 3 次点击 = 3 层对话框，
-///   最后按 Esc 连打三次才退干净）。
+/// ★ 为什么裁剪窗必须用这个（用户报告）：裁剪窗要弹原生「打开 / 另存为」，
+/// 而那个对话框是**普通窗口**。裁剪窗一旦进了置顶带，用户就再也看不见也点不到对话框
+/// —— 现象是"点「打开…」什么都没发生"。更坏的是：置顶的裁剪窗仍可点，用户越点越急，
+/// 每一下都会在上一层的模态循环里再套一层新对话框（实测 3 次点击 = 3 层对话框，
+/// 最后按 Esc 连打三次才退干净）。
 ///
 /// ★ 需要"贴在最上层且别打断用户"（GIF 控件条）用 [`set_topmost_by_title`]；
-///   需要"当真正的顶窗"（截图选框 / 贴图）才用 [`activate_window_by_title`]。
+/// 需要"当真正的顶窗"（截图选框 / 贴图）才用 [`activate_window_by_title`]。
 pub fn focus_window_by_title(title: &str) -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
@@ -179,7 +179,7 @@ pub fn focus_window_by_title(title: &str) -> bool {
 /// 抽出来的两个用途：
 /// - 已经握着 HWND 的调用方不必再去 `FindWindowW` 一轮；
 /// - ★ 绕开"标题会变"这个坑（`FindWindowW` 是全等匹配）：AI 对话窗等回复时标题是
-///   `AI 写脚本 (Ns)`，按常量标题查必然漏判 —— 漏判不会报错，只会默默再开一个窗。
+/// `AI 写脚本 (Ns)`，按常量标题查必然漏判 —— 漏判不会报错，只会默默再开一个窗。
 ///
 /// 句柄无效（窗已销毁）返回 `false` 且**什么都不做**：既可以当"这窗还在吗"的探测用，
 /// 也不会因为一次误调用把某个无辜的窗口顶起来。
@@ -187,8 +187,8 @@ pub fn focus_window_hwnd(hwnd: isize) -> bool {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP, VK_MENU};
     use windows::Win32::UI::WindowsAndMessaging::{
-        IsWindow, SetForegroundWindow, SetWindowPos, HWND_TOP, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_SHOWWINDOW,
+        GetForegroundWindow, IsWindow, SetForegroundWindow, SetWindowPos, HWND_TOP, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_SHOWWINDOW,
     };
     if hwnd == 0 {
         return false;
@@ -211,7 +211,11 @@ pub fn focus_window_hwnd(hwnd: isize) -> bool {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
         );
-        SetForegroundWindow(hwnd).as_bool()
+        let _ = SetForegroundWindow(hwnd);
+        // ★ 置前成功与否以**真实前台**为判据（复核）：`SetForegroundWindow`
+        // 的返回值在部分前台锁场景下不可信（返回成功但前台没变/反之）。调用方拿这个
+        // 布尔决定要不要继续重试/记日志，必须与用户看到的"它到底在不在最前"一致。
+        GetForegroundWindow() == hwnd
     }
 }
 
@@ -222,12 +226,12 @@ pub fn focus_window_hwnd(hwnd: isize) -> bool {
 /// 需要焦点）；这个是"贴在最上层但别打断用户"。
 ///
 /// ★ 为什么 GIF 控件条必须用它：`Window::new` 建的普通窗**不带 `WS_EX_TOPMOST`**
-///   （见 windui `mod.rs` 里 `ex_style` 只在 `cfg.layered` 时加 TOPMOST），所以控件条原先
-///   会被任何被抬到前面的普通窗口盖住（用户 2026-09-20 报告"选框会被其它软件窗口遮挡"）。
-///   而用 `activate_window_by_title` 会顺手抢走前台 —— 录制前把用户的窗口夺走焦点是倒退。
+/// （见 windui `mod.rs` 里 `ex_style` 只在 `cfg.layered` 时加 TOPMOST），所以控件条原先
+/// 会被任何被抬到前面的普通窗口盖住（用户报告"选框会被其它软件窗口遮挡"）。
+/// 而用 `activate_window_by_title` 会顺手抢走前台 —— 录制前把用户的窗口夺走焦点是倒退。
 ///
 /// ★ 「置顶带内靠前」不保证：后来者仍会插在我们上面，所以调用方要周期性重试
-///   （见 `platform::topmost::TopmostKeeper`）。
+/// （见 `platform::topmost::TopmostKeeper`）。
 pub fn set_topmost_by_title(title: &str) -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -257,8 +261,8 @@ pub fn set_topmost_by_title(title: &str) -> bool {
 /// 这扇窗还在不在（按标题找）。
 ///
 /// ★ 最小化**算存在**：那是用户正常的窗口操作，不是"关掉了"。必须用 `find_raw_by_title`
-///   ——带 `IsIconic` 过滤的 `find_by_title` 会把最小化报成不存在，调用方就会把最小化
-///   误判成"用户按了 ×"（2026-11-17 用户实测：点最小化 ⇒ 设置里那行被取消勾选）。
+/// ——带 `IsIconic` 过滤的 `find_by_title` 会把最小化报成不存在，调用方就会把最小化
+/// 误判成"用户按了 ×"（用户实测：点最小化 ⇒ 设置里那行被取消勾选）。
 pub fn window_exists_by_title(title: &str) -> bool {
     find_raw_by_title(title).is_some()
 }
@@ -267,7 +271,7 @@ pub fn window_exists_by_title(title: &str) -> bool {
 ///
 /// 圆角是 DWM 对**带框顶层窗**的默认装饰：它把整窗四角切成透明缺口，直播捕获拿到的
 /// 客户区跟着缺角。这块表面的尺寸就是键盘的紧致包围盒，圆角直接啃到键帽的直角上，
-/// 色键那一步会把缺角当背景抠穿（2026-11-17 用户实测）。所以显式要直角。
+/// 色键那一步会把缺角当背景抠穿（用户实测）。所以显式要直角。
 ///
 /// 返回 `None` = 窗还没建出来（`ctx.open_window` 是异步排队的，得下一拍再试）；
 /// `Some(false)` = 系统不认这个属性（Win10 2004~10 21H2 本来就没有圆角，降级正好）。
@@ -290,11 +294,11 @@ pub fn square_corners_by_title(title: &str) -> Option<bool> {
 /// 让这扇窗**从屏幕录制/显示器捕获里消失**（`WDA_EXCLUDEFROMCAPTURE`，Win10 2004+）。
 ///
 /// ★ 这正是要解决的矛盾的钥匙：直播软件的「显示器捕获」会把屏幕上所有东西都拿进画面，
-///   于是我们那块表面在画面里出现两次（一次来自显示器捕获、一次来自窗口捕获，
-///   2026-11-17 用户实测）。排除之后它仍在物理屏幕上可见、仍可被按句柄的窗口捕获拿到
-///   ——后半句在 Windows 文档里是明写的（`SetWindowDisplayAffinity` 不影响
-///   Windows Graphics Capture 对**该窗本身**的采集），但**必须真机验**：
-///   本机屏拍量具被一个硬件叠加视频层压住（拍什么都黑），测不了。
+/// 于是我们那块表面在画面里出现两次（一次来自显示器捕获、一次来自窗口捕获，
+/// 用户实测）。排除之后它仍在物理屏幕上可见、仍可被按句柄的窗口捕获拿到
+/// ——后半句在 Windows 文档里是明写的（`SetWindowDisplayAffinity` 不影响
+/// Windows Graphics Capture 对**该窗本身**的采集），但**必须真机验**：
+/// 本机屏拍量具被一个硬件叠加视频层压住（拍什么都黑），测不了。
 /// 返回 false = 系统不支持或被策略禁用（组策略里有开关）。
 pub fn set_exclude_from_capture_by_title(title: &str) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -313,7 +317,7 @@ pub fn set_exclude_from_capture_by_title(title: &str) -> bool {
 
 /// 只挪位置：不动尺寸、不动 z 序、不抢焦点。窗口最小化/不存在返回 false。
 ///
-/// 直播捕获窗"跟随键盘位置"用（B14）：这种移动必须**安静**——重建窗会闪、会打断直播端的
+/// 直播捕获窗"跟随键盘位置"用：这种移动必须**安静**——重建窗会闪、会打断直播端的
 /// 捕获源；`move_window_by_title` 那条会置顶且要激活，不适用。
 pub fn move_window_silently_by_title(title: &str, x: i32, y: i32) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -653,6 +657,33 @@ pub fn set_window_alpha(hwnd: isize, alpha: u8) -> bool {
     }
 }
 
+/// 让 **DWM 自己**把窗口切成圆角（Win11；Win10 上该 attribute 不存在 → 无效果）。
+///
+/// 贴图窗是**非分层窗**，位图里的透明四角经 `SetDIBitsToDevice` 会被画成黑色。
+/// DWM 圆角是**窗口级**裁剪——带抗锯齿、真正透出桌面，不需要逐像素分层后端；
+/// stackshot 的浮窗就是 `SetLayeredWindowAttributes` + 这条 attribute 同时用
+/// （`.ex/截图/调研结果/Loomy-18-stackshot-机制调研.md` 实证）。
+///
+/// `round=true` → `DWMWCP_ROUND`(2)，`false` → `DWMWCP_DONOTROUND`(1)（显式还原方角）。
+/// 返回是否设置成功（Win10 / 远程桌面可能失败，失败即保持系统默认方角）。
+pub fn set_window_corner_round(hwnd: isize, round: bool) -> bool {
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE};
+    if hwnd == 0 {
+        return false;
+    }
+    // DWMWCP_ROUND = 2 / DWMWCP_DONOTROUND = 1
+    let pref: u32 = if round { 2 } else { 1 };
+    unsafe {
+        DwmSetWindowAttribute(
+            HWND(hwnd as *mut _),
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            std::ptr::from_ref(&pref).cast(),
+            std::mem::size_of::<u32>() as u32,
+        )
+        .is_ok()
+    }
+}
+
 /// Ctrl 键当前是否按着。
 ///
 /// 贴图窗滚轮手势用：按住 Ctrl 滚轮 = 调透明度（否则缩放）。直接问系统而不是自己记键，
@@ -679,11 +710,11 @@ pub type MenuHandle = isize;
 /// # 两处必须先做的准备
 ///
 /// - **先建目录**：`temp/` 是"按需创建"的（见 `core::paths::module_temp_dir`），用户没截过图
-///   时它根本不存在，直接打开会落到别处；建不出来也照样试一次（可能已存在但只是被拒）。
+/// 时它根本不存在，直接打开会落到别处；建不出来也照样试一次（可能已存在但只是被拒）。
 /// - **先绝对化**：`ShellExecute` 的相对路径按**当前工作目录**解析，而便携版从资源管理器
-///   双击、被自启动拉起、被更新器重启时 CWD 各不相同（见 `core::paths` 头注释）。用
-///   `current_dir` 手工拼而不是 `fs::canonicalize`——后者在 Windows 上会返回带 `\\?\`
-///   前缀的扩展长度路径，`ShellExecuteW` 对它的处理是另一套规则。
+/// 双击、被自启动拉起、被更新器重启时 CWD 各不相同（见 `core::paths` 头注释）。用
+/// `current_dir` 手工拼而不是 `fs::canonicalize`——后者在 Windows 上会返回带 `\\?\`
+/// 前缀的扩展长度路径，`ShellExecuteW` 对它的处理是另一套规则。
 ///
 /// 失败只记日志、返回 `false`（面板那张卡上还有路径文本，用户照着手动找得到）。
 pub fn open_in_explorer(dir: &std::path::Path) -> bool {
@@ -729,7 +760,7 @@ pub fn open_in_explorer(dir: &std::path::Path) -> bool {
 ///
 /// - `.html` / `.htm` → `ShellExecuteW` 的 `"open"` 动词（系统默认浏览器）；
 /// - 其余（`.md` 等纯文本）→ 显式走 `notepad.exe`：`.md` 在多数系统上没有文件关联，
-///   直接 "open" 会弹"选择打开方式"，体验差；记事本是 Windows 永远在的兜底。
+/// 直接 "open" 会弹"选择打开方式"，体验差；记事本是 Windows 永远在的兜底。
 ///
 /// 与 [`open_in_explorer`] 同一套判据与日志（返回值 ≤ 32 = 失败）。路径同样先绝对化。
 pub fn open_doc(path: &std::path::Path) -> bool {
@@ -753,11 +784,29 @@ pub fn open_doc(path: &std::path::Path) -> bool {
         .unwrap_or("")
         .to_ascii_lowercase();
     let is_web = matches!(ext.as_str(), "html" | "htm");
-    let (file, params): (PCWSTR, PCWSTR) = if is_web {
-        (PCWSTR(wide.as_ptr()), PCWSTR::null())
-    } else {
-        (w!("notepad.exe"), PCWSTR(wide.as_ptr()))
-    };
+    // notepad 的 lpParameters 是命令行参数，含空格的路径必须整体加引号。
+    if !is_web {
+        let quoted = format!("\"{}\"", abs.to_string_lossy());
+        let quoted_wide: Vec<u16> = quoted.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: quoted_wide 在调用期间存活，PCWSTR 只借用它的首地址。
+        let r = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                w!("notepad.exe"),
+                PCWSTR(quoted_wide.as_ptr()),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        let ok = r.0 as usize > 32;
+        if !ok {
+            log::warn!("记事本打开文档失败（{}）：{}", r.0 as usize, abs.display());
+        }
+        return ok;
+    }
+    let file = PCWSTR(wide.as_ptr());
+    let params = PCWSTR::null();
     // SAFETY: `wide` 在调用期间存活（局部变量），`PCWSTR` 只借用它的首地址。
     let r = unsafe {
         ShellExecuteW(
@@ -905,7 +954,7 @@ pub fn menu_append_checked(menu: MenuHandle, id: i32, text: &str) -> bool {
 /// 追加一条**分隔线**（`MF_SEPARATOR`）。
 /// 追加一条**禁用（置灰）占位项**（`MF_STRING | MF_GRAYED`）。
 ///
-/// 「脚本」子菜单一个脚本都没有时用：子菜单本身要恒在（2026-09-26 晚用户口径），
+/// 「脚本」子菜单一个脚本都没有时用：子菜单本身要恒在（用户口径），
 /// 但空的子菜单弹出来是一片白，看着像坏了——放一条灰色说明项，把“这里本该有东西、
 /// 现在没有”讲清楚。命令号恒为 0（不可点，`TrackPopupMenu` 不会返回 0 号命令）。
 pub fn menu_append_disabled(menu: MenuHandle, text: &str) -> bool {
@@ -961,7 +1010,7 @@ pub fn menu_submenu(parent: MenuHandle, text: &str) -> MenuHandle {
 
 /// 弹出菜单并同步等待用户选择（`TPM_RETURNCMD`，阻塞于嵌套消息泵）。返回被点中的命令 id。
 ///
-/// ★ 弹之前必须把属主设为**前台**（2026-09-26 用户报：贴图右键菜单被贴图窗盖住，
+/// ★ 弹之前必须把属主设为**前台**（用户报：贴图右键菜单被贴图窗盖住，
 /// "取消总在最上也没用"）。`TrackPopupMenu` 的菜单窗口与**非前台的 TOPMOST 属主**之间
 /// 的 z 序是未定义的——贴图窗恒为 `HWND_TOPMOST`（TopmostKeeper 抬回，见 `runtime::layer::pin`），菜单可能整层
 /// 被压在下面，子菜单一开、z 序一动才暴露出来。经典修法（MSDN KB135788）三步走：
@@ -984,11 +1033,11 @@ pub fn menu_track(menu: MenuHandle, owner_hwnd: isize, x: i32, y: i32) -> Option
         // 前台锁解除（系统规则：ALT 抬起后允许后台进程改前台）+ 设前台。
         keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
         let _ = SetForegroundWindow(hwnd);
-        // ★ 保险带（2026-09-26）：属主若是置顶窗（贴图窗恒 `HWND_TOPMOST`），弹菜单期间
-        //   **摘出置顶带**，关菜单再放回去。菜单窗口与 TOPMOST 窗口同处置顶带，带内
-        //   z 序按"最近抬升者在上"——任何环节让属主重新抬一次（点击路径、守护、时序
-        //   抖动），它就压住菜单。摘出来后属主在普通档，菜单永远在它上面，层级之争
-        //   从根上消失。仅在属主确实是置顶窗时动作，避免把普通窗误送进置顶带。
+        // ★ 保险带：属主若是置顶窗（贴图窗恒 `HWND_TOPMOST`），弹菜单期间
+        // **摘出置顶带**，关菜单再放回去。菜单窗口与 TOPMOST 窗口同处置顶带，带内
+        // z 序按"最近抬升者在上"——任何环节让属主重新抬一次（点击路径、守护、时序
+        // 抖动），它就压住菜单。摘出来后属主在普通档，菜单永远在它上面，层级之争
+        // 从根上消失。仅在属主确实是置顶窗时动作，避免把普通窗误送进置顶带。
         let was_topmost = (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
         if was_topmost {
             let _ = SetWindowPos(
@@ -1052,12 +1101,12 @@ const VK_ESCAPE: usize = 0x1B;
 /// 可选中复制的只读多行文本框小窗（QR 结果用）。
 ///
 /// ★ 为什么不用 `MessageBoxW`：它的文本**不能选中也不能复制**，用户明确要求结果要能复制
-///   （"至少不是当前的这种对话框，连鼠标选中复制都做不到"）。这里用原生控件搭一个小窗：
-///   `ES_MULTILINE | ES_READONLY` 的编辑框（鼠标圈选 + Ctrl+C / Ctrl+A）+「确定」按钮，
-///   自带嵌套消息泵——与 [`menu_track`] 同类，可在延后任务里阻塞跑。
+/// （"至少不是当前的这种对话框，连鼠标选中复制都做不到"）。这里用原生控件搭一个小窗：
+/// `ES_MULTILINE | ES_READONLY` 的编辑框（鼠标圈选 + Ctrl+C / Ctrl+A）+「确定」按钮，
+/// 自带嵌套消息泵——与 [`menu_track`] 同类，可在延后任务里阻塞跑。
 ///
 /// ★ 刻意**不** `PostQuitMessage`：那会把 `WM_QUIT` 泄漏进外围 windui 的消息泵、导致整个
-///   应用退出。窗口销毁后靠 `IsWindow` 判活来结束本循环即可。
+/// 应用退出。窗口销毁后靠 `IsWindow` 判活来结束本循环即可。
 pub fn text_result_box(owner_hwnd: isize, title: &str, body: &str) {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
@@ -1340,7 +1389,7 @@ pub fn text_input_box(owner_hwnd: isize, title: &str, default_text: &str) -> Opt
     });
 
     // 固定一个顺手的尺寸（输入框不像结果框要按内容伸缩），钳进虚拟屏。
-    // 宽度对齐面板快捷键框（NATIVE_DIALOG_W = CONTROL_GROUP_W），2026-09-29「宽度统一」。
+    // 宽度对齐面板快捷键框（NATIVE_DIALOG_W = CONTROL_GROUP_W），「宽度统一」。
     let (ww, wh) = (NATIVE_DIALOG_W, 240i32);
     let (scr_w, scr_h) = {
         let (_x, _y, rw, rh) = virtual_screen_rect();
@@ -1546,10 +1595,10 @@ pub fn colorref(c: [u8; 4]) -> COLORREF {
 /// 便签新建后要立刻可打字，需要拿键盘焦点。后台线程直接 `SetForegroundWindow` 会被
 /// 前台锁拒绝（"系统规则：只有前台进程才能换前台"），实测**只按一次 ALT 解锁还不够**
 /// —— 提权探针里焦点依然停在调用方。所以这里用经典的三步组合：
-///   ① `AttachThreadInput(自己, 当前前台线程, TRUE)` —— 把两个线程的输入队列临时接到
-///      一起，这是绕过前台锁唯一可靠的办法；
-///   ② `SetForegroundWindow` + `SetFocus`；
-///   ③ `AttachThreadInput(..., FALSE)` 解开。
+/// ① `AttachThreadInput(自己, 当前前台线程, TRUE)` —— 把两个线程的输入队列临时接到
+/// 一起，这是绕过前台锁唯一可靠的办法；
+/// ② `SetForegroundWindow` + `SetFocus`；
+/// ③ `AttachThreadInput(..., FALSE)` 解开。
 /// ALT 按下/抬起那一下保留（部分系统版本仍需要）。失败不致命：用户手动点一下窗口
 /// 也会激活（`WM_ACTIVATE` 会把焦点递给 EDIT）。
 pub fn focus_window_handle(hwnd: HWND) {
@@ -1589,16 +1638,16 @@ pub fn focus_window_handle(hwnd: HWND) {
 
 /// 目录 fsync：把"文件改名"这次**目录项**的修改真正刷到盘上。
 ///
-/// 为什么需要它（外部《Rust 软件工程设计总纲》§7.2，裁决登记于 `docs/DESIGN_ADOPTION.md`）：
+/// 为什么需要它（外部《Rust 软件工程设计总纲》，裁决登记于 `docs/DESIGN_ADOPTION.md`）：
 /// `fs::rename` 是原子的，但**目录项本身也躺在缓存里**。
 /// 断电时可能落到"文件数据写进去了、目录项没更新"——结果是配置回到上一版
 /// （不是损坏，但用户以为刚保存过）。
 ///
 /// ★ 两个 Windows 专属的坑（Win10/11 实测，别凭印象改）：
-///   ① `std::fs::File::open` **打不开目录**（ACCESS_DENIED），必须
-///      `CreateFileW` + `FILE_FLAG_BACKUP_SEMANTICS`；
-///   ② 目录句柄必须以 `GENERIC_WRITE` 打开——`FlushFileBuffers` 要写权限，
-///      用 `GENERIC_READ` 打开再 `sync_all` 会被直接拒绝（os error 5）。
+/// ① `std::fs::File::open` **打不开目录**（ACCESS_DENIED），必须
+/// `CreateFileW` + `FILE_FLAG_BACKUP_SEMANTICS`；
+/// ② 目录句柄必须以 `GENERIC_WRITE` 打开——`FlushFileBuffers` 要写权限，
+/// 用 `GENERIC_READ` 打开再 `sync_all` 会被直接拒绝（os error 5）。
 ///
 /// 失败只返回 `false`，**不返回错误**：这一步是锦上添花，受限账户 / U 盘 / 网络盘上
 /// 常被拒，绝不能让它反过来毁掉整条保存路径（`Config::save` 里失败只告警）。
@@ -1643,7 +1692,7 @@ pub fn sync_dir(dir: &std::path::Path) -> bool {
 
 /// 把「这次启动的环境」写进日志。
 ///
-/// 为什么要有它（外部《Rust 软件工程设计总纲》§10，裁决登记于 `docs/DESIGN_ADOPTION.md`）：
+/// 为什么要有它（外部《Rust 软件工程设计总纲》，裁决登记于 `docs/DESIGN_ADOPTION.md`）：
 /// 桌面软件没有运维，**用户能给你的只有一份日志**。缺了
 /// 版本 / OS / 显示器 / 权限级别这四项，一半的「在我机器上好的」问题根本无从下手——
 /// 而它的成本只是启动时的一次性几行。
@@ -1717,10 +1766,10 @@ fn reg_sz(subkey: &str, value: &str) -> Option<String> {
 
 /// 「Windows 10 Pro 25H2 (build 26200.xxxx)」这类一句话摘要；取不到就如实说未知。
 ///
-/// ★ 实测（2026-10-24，本机）：`ProductName` 在 25H2 上仍写着 **"Windows 10 Pro"**
-///   ——微软没改这个值的字面量。所以**不要**拿它判断是否 Win11：真正的判别依据是
-///   `CurrentBuild >= 22000`（Win11 起）+ `DisplayVersion`。摘要里两项都带上，
-///   就是为了让人自己去对号，而不是被 ProductName 误导。
+/// ★ 实测：`ProductName` 在 25H2 上仍写着 **"Windows 10 Pro"**
+/// ——微软没改这个值的字面量。所以**不要**拿它判断是否 Win11：真正的判别依据是
+/// `CurrentBuild >= 22000`（Win11 起）+ `DisplayVersion`。摘要里两项都带上，
+/// 就是为了让人自己去对号，而不是被 ProductName 误导。
 fn os_version_summary() -> String {
     const KEY: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
     let name = reg_sz(KEY, "ProductName").unwrap_or_else(|| "未知版本".to_string());
@@ -1754,7 +1803,7 @@ fn os_version_summary() -> String {
 /// 「2 台，虚拟屏 3840x1080@(0,0)，主屏 125%」这类一句话摘要。
 ///
 /// ★ DPI 走 `GetDpiForMonitor` 而不是 `GetDpiForSystem`：后者是**系统 DPI**（多屏不同
-///   缩放时必错），多屏场景一律不用它；这里问的又是"主屏"这一台，per-monitor 值才对得上。
+/// 缩放时必错），多屏场景一律不用它；这里问的又是"主屏"这一台，per-monitor 值才对得上。
 fn monitor_summary() -> String {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};

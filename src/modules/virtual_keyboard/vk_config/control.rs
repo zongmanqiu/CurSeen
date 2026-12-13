@@ -1,4 +1,5 @@
-// 本文件由 从 vk_config.rs 纯移动拆出（零行为改动）。
+//! 虚拟键盘的控件模型：`Bind`（一个控件改哪个量）、`ControlKind` / `ControlGroup` /
+//! `ControlOwner`（面板怎么分组、归谁）。
 
 use crate::core::color::Argb;
 use crate::core::config::ParamValue;
@@ -29,7 +30,7 @@ pub enum Bind {
     BaseText,
     BaseSide,
     BaseDepth,
-    /// 按下下沉幅度（逻辑像素，随整体缩放；0 = 关闭）。2026-11-24 起是
+    /// 按下下沉幅度（逻辑像素，随整体缩放；0 = 关闭）。 起是
     /// **全局设置**：面板写在 `virtual_keyboard.press_sink`（或按布局的
     /// `params.defaults.pressSink`），所有风格共用；跟随真实按住状态、松开即弹，
     /// 与 [`Highlight`](Self::Highlight) 的按下高亮互不影响。
@@ -47,17 +48,17 @@ pub enum Bind {
     StyleRadius(String),
     StyleSide(String),
     StyleDepth(String),
-    /// skin image picker (2026-11-24): roles.<role>.idle.image, value = file name
+    /// skin image picker (): roles.<role>.idle.image, value = file name
     /// (empty string = none / vector fallback).
     StyleSkinImage(String),
-    /// 九宫格切片四个百分比（2026-11-24，A 方案）：各占源图宽/高，0..50。
+    /// 九宫格切片四个百分比：各占源图宽/高，0..50。
     /// 拆成 4 个独立 Float 覆盖键是为了不动 `ParamValue`；`apply_paint_field`
     /// 收到任一个时读当前 `image_slice`、改对应位、写回。
     StyleSliceLeft(String),
     StyleSliceTop(String),
     StyleSliceRight(String),
     StyleSliceBottom(String),
-    /// **地图图**（2026-11-26，用户拍板）：`tokens.map_image` —— 一张整图当虚拟画布，
+    /// **地图图**：`tokens.map_image` —— 一张整图当虚拟画布，
     /// 每颗键按自己在布局里的位置从图上切一块当底面（style 级，不分角色）。
     /// 值 = 文件名（空串 = 关闭地图图）。
     MapImage,
@@ -161,7 +162,7 @@ impl Bind {
             "roles" => {
                 let parts: Vec<&str> = s.split('.').collect();
                 // 单层 role（如 roles.key.idle.image）只有 4 段；旧实现要求 <5 段即拒，
-                // 导致 key 这类单层角色的路径无法往返（2026-11-24 切片 UI 化时发现）。
+                // 导致 key 这类单层角色的路径无法往返（切片 UI 化时发现）。
                 if parts.len() < 4 {
                     return None;
                 }
@@ -330,9 +331,9 @@ impl Bind {
     pub(crate) fn style_path(&self) -> Option<String> {
         match self {
             Self::KeySize => Some("tokens.unit".into()),
-            // ★ 缩放/按下下沉不是风格项（2026-11-24 用户口径：两个全局设置，切风格不变）：
-            //   走 `defaults.*`（params，按布局存）+ `settings.*` 兜底。曾经的
-            //   `tokens.scale` / `tokens.press_sink` 覆盖由对应 migrate 一次性抬升后删除。
+            // ★ 缩放/按下下沉不是风格项（用户口径：两个全局设置，切风格不变）：
+            // 走 `defaults.*`（params，按布局存）+ `settings.*` 兜底。曾经的
+            // `tokens.scale` / `tokens.press_sink` 覆盖由对应 migrate 一次性抬升后删除。
             Self::Gap => Some("tokens.gap".into()),
             Self::FontSize => Some("tokens.font_size".into()),
             Self::CornerRadius => Some("tokens.radius".into()),
@@ -379,7 +380,7 @@ pub enum ControlKind {
     },
     Color,
     Bool,
-    /// Dropdown choice (2026-11-24: skin image). Options are fixed at control
+    /// Dropdown choice (: skin image). Options are fixed at control
     /// build time (same-name folder scan); the value is stored as
     /// `ParamValue::Str` (file name, empty = none / fallback to style decl).
     Choice {

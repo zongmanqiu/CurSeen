@@ -8,12 +8,12 @@
 //! 这里逐条堵住：
 //!
 //! 1. **不启用 `enabledelayedexpansion`**。原来靠 `!SRCDIR!` 在一个 `for` 块里赋值再读，
-//!    而延迟展开会把路径里的 `!` 当变量定界符吃掉——`D:\素材!\CurSeen` 这种目录会静默
-//!    变成 `D:\素材\CurSeen`，复制到别的目录去。现在改用 `call :label "%%d"` 传参，
-//!    `%~1` 永远是字面量。
+//! 而延迟展开会把路径里的 `!` 当变量定界符吃掉——`D:\素材!\CurSeen` 这种目录会静默
+//! 变成 `D:\素材\CurSeen`，复制到别的目录去。现在改用 `call :label "%%d"` 传参，
+//! `%~1` 永远是字面量。
 //! 2. **文件路径不拼进 PowerShell 命令行**，改走环境变量（`$env:CURSEEN_ZIP`）。命令行是
-//!    一层额外的引号/转义解析，路径里有空格、中文、逗号时随时炸；环境变量是 Unicode 的，
-//!    原样传递。
+//! 一层额外的引号/转义解析，路径里有空格、中文、逗号时随时炸；环境变量是 Unicode 的，
+//! 原样传递。
 //! 3. `chcp 65001` + UTF-8（无 BOM）写脚本，cmd 按 UTF-8 读后续行。
 //! 4. 所有路径引用一律加引号（含 `start` 的 `/d` 工作目录）。
 //!
@@ -66,8 +66,11 @@ pub fn log_path() -> Result<PathBuf, String> {
 ///
 /// `app` = 程序目录；`zip` = 下载好的更新包；`exe` = 可执行文件名。
 pub fn bat_script(app: &Path, zip: &Path, exe: &str) -> String {
-    let app = app.to_string_lossy();
-    let zip = zip.to_string_lossy();
+    // cmd 在执行 set 行之前会先展开 `%VAR%`；目录名里的 `%TEMP%` 等文本必须写成
+    // `%%` 才能作为字面量保留。`!` 未启用延迟展开，不需要转义。
+    let app = app.to_string_lossy().replace('%', "%%");
+    let zip = zip.to_string_lossy().replace('%', "%%");
+    let exe = exe.replace('%', "%%");
     // 日志跟着**被更新的程序目录**走，而不是当前进程目录：脚本本身也可能被拿到别的
     // 目录里手工排查。
     let log = format!("{app}\\log");
@@ -99,14 +102,20 @@ echo [%DATE% %TIME%]  app=%APP%
 echo [%DATE% %TIME%]  zip=%ZIP%
 echo [%DATE% %TIME%] =============================================
 
-REM ── 1. 关闭正在运行的 CurSeen（文件被占用就没法替换）──
+REM ── 1. 等待 CurSeen 完成退出收尾（安装器在收尾完成后才启动；这里只兜底）──
 echo [1/5] Closing %EXE% ...
+set /a WAIT_TRY=0
 :wait
-tasklist /fi "ImageName eq %EXE%" 2>nul | find "%EXE%" >nul
+tasklist /fi "ImageName eq %EXE%" 2>nul | find /i "%EXE%" >nul
 if errorlevel 1 goto kill_done
-taskkill /f /im "%EXE%" >nul 2>nul
+set /a WAIT_TRY+=1
+if %WAIT_TRY% GEQ 30 goto force_kill
 call :sleep2
 goto wait
+:force_kill
+echo WARN: 等待退出超过 60 秒，强制结束同名进程。
+taskkill /f /im "%EXE%" >nul 2>nul
+call :sleep2
 :kill_done
 
 REM ── 2. 解压 ZIP 到更新目录下的临时文件夹 ──
@@ -154,12 +163,15 @@ echo [3/5] Copying files ...
 
 REM ★ 排除用户数据与日志：更新包里的 config.json/presets.json 不该覆盖用户的配置。
 robocopy "%SRCDIR%" "%APP%" /e /njh /njs /ndl /nc /ns /np /is /it /xf config.json presets.json /xd log update >nul 2>nul
-echo [3/5] robocopy exit=%ERRORLEVEL%
+REM ★ 先把 robocopy 的码存进变量（U7）：脚本未启用延迟展开，`!ERRORLEVEL!`
+REM   只会原样打印字面量；下面几处 echo/if 都要用 `%RC%` 这个快照值。
+set "RC=%ERRORLEVEL%"
+echo [3/5] robocopy exit=%RC%
 REM ★ robocopy 的 0–7 是成功（含"文件已复制/额外文件"），≥8 才是真失败。
 REM   旧版只 echo 不判：复制半途失败仍往下删 zip、清理解压目录、启动一个
-REM   新旧混合的安装——用户资产可能就此残缺。失败走 :fail（保留 zip，不启动）。
-if %ERRORLEVEL% GEQ 8 (
-    echo ERROR: 文件复制失败（robocopy exit=!ERRORLEVEL!），保留 ZIP、不启动混合安装
+REM   新旧混合的安装——用户资产可能就此残缺。失败走 :fail（保留 zip 供手工重试）。
+if %RC% GEQ 8 (
+    echo ERROR: 文件复制失败（robocopy exit=%RC%），保留 ZIP，稍后按旧版启动
     goto fail
 )
 
@@ -178,7 +190,11 @@ del "%~f0" >nul 2>nul
 exit /b 0
 
 :fail
-echo [%DATE% %TIME%] 更新已中止。
+echo [%DATE% %TIME%] 更新已中止（文件可能停在旧版/混合版，请留意）。
+REM ★ 仍要启动（U4）：第 1 步已 taskkill 了本程序，不启动 = 用户程序再也不回来。
+REM   这不是"照着注释启动混合安装"，而是两害相权——并用醒目文字告知风险。
+echo 提示：更新未完成，当前程序可能是旧版或部分替换的混合版。
+echo       更新包已保留在 %ZIP%，可手工解压核对；下次启动程序会再次尝试更新。
 rmdir /s /q "%EXTDIR%" 2>nul
 REM 不删 zip：用户还能手工解压。
 start "" /d "%APP%" "%APP%\%EXE%"
@@ -290,8 +306,9 @@ mod tests {
         for step in ["[1/5]", "[2/5]", "[3/5]", "[4/5]", "[5/5]"] {
             assert!(s.contains(step), "缺少步骤 {step}");
         }
-        // 关键动作一个都不能少：杀进程 / 解压 / 复制 / 重启。
+        // 关键动作一个都不能少：等待退出（超时才强杀）/ 解压 / 复制 / 重启。
         assert!(s.contains("taskkill /f /im \"%EXE%\""));
+        assert!(s.contains("if %WAIT_TRY% GEQ 30 goto force_kill"));
         assert!(s.contains("Expand-Archive"));
         assert!(s.contains("robocopy"));
         assert!(s.contains(r#"start "" /d "%APP%" "%APP%\%EXE%""#));
@@ -365,6 +382,18 @@ mod tests {
         assert!(!s.contains("curseen2"), "不该残留改名前的旧 exe 名");
         // 中文路径原样写进脚本
         assert!(s.contains(r"D:\软件\CurSeen"));
+    }
+
+    #[test]
+    fn script_escapes_percent_signs_in_literal_paths() {
+        let s = bat_script(
+            Path::new(r"D:\Apps\%TEMP%\CurSeen"),
+            Path::new(r"D:\Apps\%TEMP%\CurSeen\update\a%b.zip"),
+            "curseen%.exe",
+        );
+        assert!(s.contains(r#"set "APP=D:\Apps\%%TEMP%%\CurSeen""#));
+        assert!(s.contains(r"a%%b.zip"));
+        assert!(s.contains(r#"set "EXE=curseen%%.exe""#));
     }
 
     #[test]

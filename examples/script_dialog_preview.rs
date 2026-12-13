@@ -4,8 +4,9 @@
 //! "文本会被切成几行、窗高怎么算"，**证明不了好不好看**。滚动条样式、按钮圆角、配色层级
 //! 这类判断只能在真实像素上做——所以这里跑生产同一条路：
 //!
-//! 1. 用**生产执行器** `ext_runner::run_ext_sync` 跑出厂脚本 `scripts/1.image_info`，
-//!    喂一张可复算的合成贴图，拿到真实的输出文本（不在 example 里复刻统计逻辑）；
+//! 1. 用**生产执行器** `ext_runner::run_ext_sync` 跑 `CurSeen-Scripts` 仓库里的
+//!    `ImageReport/scripts/1.image_report`，喂一张可复算的合成贴图，拿到真实的
+//!    输出文本（不在 example 里复刻统计逻辑）；仓库缺失时明确跳过脚本样本；
 //! 2. 把文本塞进**生产同一个** `content_tree`，用 windui 的 `Tree` + `DWriteEngine`
 //!    离屏排版绘制；
 //! 3. 两档并排拍：左＝信息窗（`ext:result` 那档），右＝输入窗（`ext:input` 那档）。
@@ -130,18 +131,31 @@ fn main() {
     std::fs::create_dir_all(&out_dir).expect("建输出目录");
 
     // ① 生产执行器跑真脚本（面板脚本页那种"没有贴图上下文"的调用不在这儿，我们喂图）。
-    let scripts = PathBuf::from("assets/lua");
-    let text = run_ext_sync(
-        &scripts,
-        "scripts/1.image_info",
-        &HashMap::new(),
-        Some(ExtCtx {
-            image: sample_image(),
-            hwnd: 0,
-        }),
-    )
-    .expect("出厂脚本 1.image_info 必须跑通");
-    println!("脚本输出：\n{text}\n");
+    //    图片体检已迁出本仓库；没有同级 CurSeen-Scripts 检出时使用固定排版样本，
+    //    但明确打印 SKIP，不能假装跑过真脚本。
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let scripts = manifest.join("../CurSeen-Scripts/Packs/ImageReport/scripts");
+    let text = if scripts.is_dir() {
+        let text = run_ext_sync(
+            &scripts,
+            "1.image_report",
+            &HashMap::new(),
+            Some(ExtCtx {
+                image: sample_image(),
+                hwnd: 0,
+            }),
+        )
+        .expect("1.image_report 必须跑通");
+        println!("脚本输出：\n{text}\n");
+        text
+    } else {
+        println!(
+            "[SKIP] 未找到 {}：信息窗使用固定排版样本，未执行真脚本",
+            scripts.display()
+        );
+        "图片体检脚本未安装（SKIP 真脚本样本）。\n1920 × 1080 · 16:9\n这是用于检查正文排版的固定样本。"
+            .to_string()
+    };
 
     // ② 三扇并排画：八行的信息窗、输入窗、以及一扇内容远超窗高上限的（OCR 结果那种）。
     let long_text = (1..=40)

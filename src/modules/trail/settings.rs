@@ -194,7 +194,7 @@ pub struct TrailSettings {
     pub hover_image: String,
     pub trail_effect: EffectId,
     pub trail_enabled: bool,
-    /// 参数表（§38 起只装命名空间键 `{特效id}.{参数key}`；脚本没被改过的参数没有键，
+    /// 参数表（只装命名空间键 `{特效id}.{参数key}`；脚本没被改过的参数没有键，
     /// 由 schema 默认接管——"只存当前方案"）。`Default` 里那批未加前缀的历史键
     /// 已无人读取，仅保留以免连带改动 Default 的其它消费方。
     pub trail_settings: HashMap<String, serde_json::Value>,
@@ -316,7 +316,7 @@ impl TrailSettings {
 
     /// 某悬浮标脚本的参数表（`hover_params[id]`，缺键 = 空 = schema 默认接管）。
     ///
-    /// ★ 读取侧兼容（2026-09-28 修「悬浮标实心圆调透明度没反应」）：实例 id 带目录
+    /// ★ 读取侧兼容（修「悬浮标实心圆调透明度没反应」）：实例 id 带目录
     /// 前缀（`HoverDot/solid`），而 UI/配置层存的是**裸 stem**（`solid`）——先按
     /// 原样精确查，查不到退回按 `/` 切出的裸 stem。与配置层
     /// `TrailDetail::hover_params_for` 同一口径；缺这层回退时面板改任何参数
@@ -408,7 +408,7 @@ impl TrailSettings {
     ///
     /// 例：配置里存 `pixie_dust.opacity = 0.8`，这里返回 `{"opacity": 0.8, ...}` 直接喂 Lua。
     ///
-    /// ★ §38 起只认**命名空间键**：旧的"未加前缀键兜底"废除——那会把 legacy 共享字段
+    /// ★ 只认**命名空间键**：旧的"未加前缀键兜底"废除——那会把 legacy 共享字段
     /// `TrailDetail.fixed_color`（Python 时代默认 `#FFFF00`）盖到脚本 schema 默认
     /// `#FF0000` 上（用户实测 UI 与脚本颜色不一致的根因）。落盘语义同步收敛为
     /// "只存当前方案"：脚本没被用户改过的参数没有键，由 schema 默认接管。
@@ -423,7 +423,7 @@ impl TrailSettings {
         map
     }
 
-    /// 取某特效某参数的当前值：只认 `{id}.{key}`（§38 起无未加前缀兜底，理由见
+    /// 取某特效某参数的当前值：只认 `{id}.{key}`（无未加前缀兜底，理由见
     /// `effect_param_map`）；调用方自带与脚本 schema 一致的 default。
     pub fn param_value(&self, id: &str, key: &str) -> Option<&Value> {
         self.trail_settings.get(&format!("{id}.{key}"))
@@ -531,8 +531,8 @@ pub const RECOMMEND_PRESETS: [Preset; 6] = [
 /// 将 config 里的简单 TrailSettings 转换到模块层 TrailSettings。
 pub fn from_config(config: &crate::core::config::TrailSettings) -> TrailSettings {
     // 每键波纹：config 的 bindings → 模块态（颜色解析、数值换算）。
-    // ★ 总开关在这里做 AND 闸（2026-09-25 单卡化）：`ripple_enabled=false` 时五键
-    //   一律不可用——控制器无需知道总开关的存在，"总开关关"翻译成"每键 enabled=false"。
+    // ★ 总开关在这里做 AND 闸（单卡化）：`ripple_enabled=false` 时五键
+    // 一律不可用——控制器无需知道总开关的存在，"总开关关"翻译成"每键 enabled=false"。
     let ripple_bindings = config
         .ripple_bindings
         .iter()
@@ -580,9 +580,9 @@ pub fn from_config(config: &crate::core::config::TrailSettings) -> TrailSettings
         ..Default::default()
     };
 
-    // ★ §38 起不再从 TrailDetail 的共享字段播种（fade_duration/density/…/fixed_color）：
-    //   那批 Python 时代字段（fixed_color 默认 #FFFF00）会盖住脚本 schema 默认
-    //   #FF0000，且与"只存当前方案"矛盾。字段保留在 config 结构里仅为 serde 兼容。
+    // ★ 不再从 TrailDetail 的共享字段播种（fade_duration/density/…/fixed_color）：
+    // 那批 Python 时代字段（fixed_color 默认 #FFFF00）会盖住脚本 schema 默认
+    // #FF0000，且与"只存当前方案"矛盾。字段保留在 config 结构里仅为 serde 兼容。
     //
     // 命名空间参数（脚本特效）：`{id}.{key}` 原样并入模块 map，供控制器按前缀过滤。
     for (k, v) in &config.trail_settings.extra {
@@ -653,7 +653,7 @@ mod tests {
         assert!(matches!(id, EffectId::Lua(_)));
     }
 
-    /// ★ 回归锁（2026-09-28 用户报告「悬浮标实心圆调透明度没反应」）：模块层
+    /// ★ 回归锁（用户报告「悬浮标实心圆调透明度没反应」）：模块层
     /// `hover_params_for` 必须兼容裸 stem 键——UI/配置层存 `solid`，运行实例 id 是
     /// `HoverDot/solid`，缺回退时面板改任何参数都到不了脚本。
     #[test]

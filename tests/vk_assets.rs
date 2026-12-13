@@ -90,7 +90,7 @@ fn official_mouse_parts_render_without_text() {
     // 渲染层：鼠标角色没写有效文字时**不回退**到 default_label（图例为空）。
     let catalog = load_catalog(&asset_dir());
     // `game` 是键鼠混排：只对 `mouse.*` 角色断言无字，键盘键照常有图例。
-    for layout in ["mouse_1", "mouse_2", "mouse_3", "game"] {
+    for layout in ["mouse_1", "game"] {
         let cfg = VkConfig::load_with_catalog(
             &VirtualKeyboardSettings {
                 layout: layout.into(),
@@ -118,7 +118,11 @@ fn official_mouse_parts_render_without_text() {
 fn official_vk_assets_are_split_and_valid() {
     let layouts = layouts();
     let styles = styles();
-    assert_eq!(layouts.len(), 6, "官方布局应有 6 个：{layouts:?}");
+    assert_eq!(
+        layouts.len(),
+        5,
+        "官方布局应有 5 个（ansi_104 / ansi_60 / ansi_60_mouse 紧凑款 / game / mouse_1 渲染夹具）：{layouts:?}"
+    );
     assert_eq!(styles.len(), 9, "官方风格应有 9 个：{styles:?}");
 
     for (name, v) in &layouts {
@@ -165,7 +169,7 @@ fn official_vk_assets_are_split_and_valid() {
 #[test]
 fn official_layouts_resolve_with_every_official_style() {
     let catalog = load_catalog(&asset_dir());
-    assert_eq!(catalog.layouts.len(), 6);
+    assert_eq!(catalog.layouts.len(), 5);
     assert_eq!(catalog.styles.len(), 9);
     for layout in &catalog.layouts {
         for style in &catalog.styles {
@@ -207,7 +211,7 @@ fn official_mouse_panel_has_no_keyboard_only_options() {
     let catalog = load_catalog(&asset_dir());
     let cfg = VkConfig::load_with_catalog(
         &VirtualKeyboardSettings {
-            layout: "mouse_2".into(),
+            layout: "mouse_1".into(),
             style: "ansi_dual".into(),
             ..Default::default()
         },
@@ -1041,10 +1045,13 @@ fn control_default_equals_rendered_value() {
 ///
 /// 2026-11-29 起分成两份数据：
 /// - `PRESETS` = **方案下拉**里的起步模板，只列按键类三套（104 / 60 / 游戏）；
-/// - `MOUSE_WHOLE` = 零件库「＋ 整只鼠标」与 `loadPreset` 用的三套鼠标模板，不进下拉
-///   （整只鼠标一键添加，不需要三套成品布局占位）。
+/// - `MOUSE_WHOLE` = 零件库「＋ 整只鼠标」与 `loadPreset` 用的鼠标模板，不进下拉
+///   （整只鼠标一键添加，不需要成品布局占位）。
 ///
-/// 两份都必须与磁盘布局同源；磁盘上多出来的布局不要求出现在下拉里。
+/// 2026-12-09 起鼠标造型只存 HTML：磁盘 `layouts/` 仅保留 `mouse_1` 作渲染夹具，
+/// `mouse_2/3` 与新增的 `mouse_simple` 不再落盘。因此只对 PRESETS 三套与
+/// `MOUSE_WHOLE.mouse_1` 做逐字段同源核对；其余整只鼠标模板是零件库专属数据，
+/// 改它们只需重新内嵌 HTML，不需要磁盘文件。
 #[test]
 fn layouter_embedded_presets_match_official_layouts() {
     let html_path = asset_dir().join("虚拟键鼠布局器.html");
@@ -1071,27 +1078,31 @@ fn layouter_embedded_presets_match_official_layouts() {
     whole_ids.sort_unstable();
     assert_eq!(
         whole_ids.join(","),
-        "mouse_1,mouse_2,mouse_3",
-        "整只鼠标模板应为三套，实得 {whole_ids:?}"
+        "mouse_1,mouse_2,mouse_3,mouse_simple",
+        "整只鼠标模板应为三套官方 + mouse_simple（图片1.svg），实得 {whole_ids:?}"
     );
 
     let dir = asset_dir().join("layouts");
-    for (kind, entries) in [("方案预设", presets), ("整只鼠标模板", whole)] {
-        for (id, entry) in entries {
-            let disk_path = dir.join(format!("{id}.layout.json"));
-            let disk = fs::read_to_string(&disk_path)
-                .unwrap_or_else(|e| panic!("{kind} {id} 在磁盘上没有对应文件 {disk_path:?}：{e}"));
-            let disk: serde_json::Value = serde_json::from_str(&disk).expect("磁盘布局 JSON");
-            assert_eq!(
-                &entry["doc"], &disk,
-                "{kind} {id}：布局器内嵌数据与 {disk_path:?} 不一致（改磁盘后要重新内嵌，或反之）"
-            );
-            assert_eq!(
-                entry["label"].as_str(),
-                disk["name"].as_str(),
-                "{kind} {id}：内嵌 label 必须取磁盘布局自己的 name"
-            );
-        }
+    // 只有按键类方案三套 + 唯一鼠标夹具 mouse_1 落盘；其余鼠标模板是零件库专属。
+    let disk_backed: Vec<(&str, &serde_json::Value)> = presets
+        .iter()
+        .map(|(id, v)| (id.as_str(), v))
+        .chain(whole.get("mouse_1").map(|v| ("mouse_1", v)))
+        .collect();
+    for (id, entry) in disk_backed {
+        let disk_path = dir.join(format!("{id}.layout.json"));
+        let disk = fs::read_to_string(&disk_path)
+            .unwrap_or_else(|e| panic!("方案/夹具 {id} 在磁盘上没有对应文件 {disk_path:?}：{e}"));
+        let disk: serde_json::Value = serde_json::from_str(&disk).expect("磁盘布局 JSON");
+        assert_eq!(
+            &entry["doc"], &disk,
+            "方案/夹具 {id}：布局器内嵌数据与 {disk_path:?} 不一致（改磁盘后要重新内嵌，或反之）"
+        );
+        assert_eq!(
+            entry["label"].as_str(),
+            disk["name"].as_str(),
+            "方案/夹具 {id}：内嵌 label 必须取磁盘布局自己的 name"
+        );
     }
 }
 

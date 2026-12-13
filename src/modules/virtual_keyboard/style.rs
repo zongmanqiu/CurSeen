@@ -120,14 +120,14 @@ impl StyleResolver {
     /// 解析一个角色在某一状态下的最终外观。
     pub fn resolve(&self, role: &str, state: StyleState) -> ResolvedStyle {
         let mut active = self.resolve_paint(role, state);
-        // ★ 2026-11-25 用户口径：按下色**全透明** = 按下不变色（皮肤高亮染色的关闭档），
-        //   矢量回退路径同享——透明按下色不再把键帽按成"镂空"。非透明按下色语义不变。
+        // ★ 用户口径：按下色**全透明** = 按下不变色（皮肤高亮染色的关闭档），
+        // 矢量回退路径同享——透明按下色不再把键帽按成"镂空"。非透明按下色语义不变。
         if state == StyleState::Pressed && active.fill.a() == 0 {
             active.fill = self.resolve_paint(role, StyleState::Idle).fill;
         }
-        // ★ 2026-11-26 用户口径（推翻 2026-11-25「跟随文字色」）：文字描边色**默认黑色**——
-        //   未显式声明/覆盖 `text_outline` 时描边取纯黑（皮肤图上的稳妥底色）；
-        //   显式声明优先（含全透明 = 关闭）。只有皮肤渲染消费描边，矢量键帽无感。
+        // ★ 用户口径（推翻 「跟随文字色」）：文字描边色**默认黑色**——
+        // 未显式声明/覆盖 `text_outline` 时描边取纯黑（皮肤图上的稳妥底色）；
+        // 显式声明优先（含全透明 = 关闭）。只有皮肤渲染消费描边，矢量键帽无感。
         if active.text_outline.is_none() {
             active.text_outline = Some(Argb::BLACK);
         }
@@ -563,7 +563,7 @@ fn apply_paint_field(paint: &mut StylePaintDoc, field: &str, value: &ParamValue,
             }
         }
         "image" => {
-            // 皮肤图覆盖（2026-11-24）：面板「按键 · 皮肤图」下拉写入文件名；
+            // 皮肤图覆盖：面板「按键 · 皮肤图」下拉写入文件名；
             // 空串 = 选了「无（矢量绘制）」，清掉继承链上的图，回退矢量绘制。
             if let ParamValue::Str(s) = value {
                 paint.image = Some(s.clone());
@@ -621,7 +621,7 @@ fn string_value(value: &ParamValue) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// ★ 描边默认黑色（2026-11-26 用户口径，推翻「跟随文字色」）：未显式声明
+    /// ★ 描边默认黑色（用户口径，推翻「跟随文字色」）：未显式声明
     /// `text_outline` 时描边取纯黑；显式声明（含全透明 = 关闭）优先。
     #[test]
     fn text_outline_defaults_to_black_unless_declared() {
@@ -675,7 +675,7 @@ mod tests {
         assert_eq!(st.fill, Argb::parse_hex("#FF0000FF").expect("色值"));
     }
 
-    /// 皮肤声明（2026-11-24）：子角色继承父角色的 image；pressed 显式声明时覆盖 idle。
+    /// 皮肤声明：子角色继承父角色的 image；pressed 显式声明时覆盖 idle。
     #[test]
     fn skin_image_inherits_role_chain_and_pressed_overrides() {
         let b = body(
@@ -870,7 +870,7 @@ mod tests {
         }
         assert_eq!(role_label("custom.team_blue"), "custom.team_blue");
     }
-    /// ★ 按下色全透明 = 按下不变色（2026-11-25 用户口径）：pressed.fill 显式透明时
+    /// ★ 按下色全透明 = 按下不变色（用户口径）：pressed.fill 显式透明时
     /// 解析结果回落 idle 键帽色——矢量回退不镂空，皮肤染色判定（pressed==idle → 不染）
     /// 同享这一语义。
     #[test]

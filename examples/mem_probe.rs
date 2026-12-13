@@ -15,6 +15,7 @@
 //! ```text
 //! cargo run --release --example mem_probe -- idle     # 什么都不开
 //! cargo run --release --example mem_probe -- active   # 开鼠标拖尾（覆盖层需整屏缓冲）
+//! cargo run --release --example mem_probe -- pet      # 开键盘桌宠（出厂皮肤）
 //! ```
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -24,6 +25,7 @@ use std::time::Duration;
 use curseen_ui::core::config::Config;
 use curseen_ui::core::events::InputEvent;
 use curseen_ui::platform::display::virtual_screen;
+use curseen_ui::runtime::mem_stats;
 use curseen_ui::runtime::overlay::run_overlay;
 use curseen_ui::runtime::Runtime;
 use windows::Win32::System::ProcessStatus::{
@@ -60,29 +62,47 @@ fn snap() -> Snap {
 const MB: f64 = 1024.0 * 1024.0;
 
 fn show(tag: &str, s: Snap) {
-    // 覆盖层是否休眠 —— 休眠 = 整屏后备缓冲（1080p ≈ 8 MB）已释放。这是"整屏缓冲
-    // 到底在不在"的直接判据，比内存数字更能定位归因。
+    // 覆盖层是否休眠 —— 休眠 = 后备缓冲（1080p ≈ 8 MB）已释放。这是"缓冲到底在不在"
+    // 的直接判据，比内存数字更能定位归因。
     let parked = windui::platform::overlay_is_parked();
+    // ★ 覆盖层后备缓冲的**实占**（补丁 103）：窗口可以缩到内容区域那块，这块缓冲
+    // 的大小随之变 —— "整屏缓冲"不再是恒定值，只能现测（windui 直接发布）。
+    let overlay_mb = windui::platform::overlay_buffer_bytes() as f64 / MB;
+    // 两个"实占"数（`runtime::mem_stats`）：缓存上限是天花板不是实占，光看上限
+    // 猜不出"这十几 MB 花在哪"。桌宠那项再拆成五份，好定位是皮肤大还是缓存满。
+    let (cache_mb, pet) = (
+        mem_stats::render_cache_bytes() as f64 / MB,
+        mem_stats::pet_detail(),
+    );
     println!(
-        "{tag:<28} 私有工作集 {:>6.2} MB | 私有提交 {:>6.2} MB | 整屏缓冲 {}",
+        "{tag:<28} 私有工作集 {:>6.2} MB | 私有提交 {:>6.2} MB | 覆盖层缓冲 {:>5.2} MB {} | 位图缓存 {:>5.2} MB | 桌宠位图 {:>5.2} MB (皮肤 {:.2} 图集 {:.2} 脚表 {:.2} 手 {:.2} 绘制 {:.2})",
         s.pws as f64 / MB,
         s.commit as f64 / MB,
+        overlay_mb,
         if parked {
             "已释放(park)"
         } else {
             "常驻(活跃)"
-        }
+        },
+        cache_mb,
+        pet.total() as f64 / MB,
+        pet.skin as f64 / MB,
+        pet.sheets as f64 / MB,
+        pet.foot_rot as f64 / MB,
+        pet.hand as f64 / MB,
+        pet.paints as f64 / MB,
     );
 }
 
 fn main() {
-    let active = std::env::args().nth(1).as_deref() == Some("active");
     let scene = std::env::args().nth(1).unwrap_or_else(|| "idle".into());
+    let active = scene == "active";
     println!(
         "场景：{}",
         match scene.as_str() {
             "active" => "active（开鼠标拖尾 → 覆盖层需整屏缓冲）",
             "ai" => "ai（只开 AI 对话复合脚本 → 不该唤醒覆盖层）",
+            "pet" => "pet（开键盘桌宠 → 覆盖层常驻 + 桌宠位图）",
             _ => "idle（什么都不开 → 覆盖层应休眠）",
         }
     );
@@ -98,6 +118,10 @@ fn main() {
     show("M0 进程裸基线", snap());
 
     let mut config = Config::default();
+    // ★ 出厂默认**开着桌宠**（2026-12-11 用户拍板）。所以"什么都不开"必须显式关——
+    // 否则 idle 档其实带着一整只桌宠在跑，测出来的是"带桌宠"的数，档位名与内容对不上。
+    // 各档位因此互斥且显式：idle = 全关，active = 只开拖尾，pet = 只开桌宠。
+    config.keyboard_pet.enabled = scene == "pet";
     if active {
         config.trail.trail_enabled = true;
     }
@@ -119,7 +143,11 @@ fn main() {
     //   大量 UI 线程专有状态）；采样放子线程——它只读进程级计数器，不碰 Runtime。
     let plan: Vec<(u64, &'static str)> = vec![
         (2500, "M2 覆盖层+面板起窗 2.5s"),
-        (1500, "M3 稳态（+4.0s）"),
+        (2500, "M3 +5s"),
+        (5000, "M4 +10s"),
+        (10000, "M5 +20s"),
+        (20000, "M6 +40s"),
+        (20000, "M7 +60s"),
     ];
     std::thread::spawn(move || {
         for (wait, tag) in &plan {
@@ -132,9 +160,7 @@ fn main() {
             let _ = windows::Win32::System::ProcessStatus::EmptyWorkingSet(GetCurrentProcess());
         }
         std::thread::sleep(Duration::from_millis(300));
-        show("M4 EmptyWorkingSet 后", snap());
-        std::thread::sleep(Duration::from_millis(2000));
-        show("M5 稳态（+6.3s）", snap());
+        show("M8 EmptyWorkingSet 后", snap());
         std::process::exit(0);
     });
 

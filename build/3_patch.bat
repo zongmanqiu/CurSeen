@@ -59,6 +59,14 @@ for /d %%d in ("%PATCHES%\*") do (
     )
 )
 
+if "!APPLIED!"=="0" if !SKIPPED! GTR 0 (
+    echo.
+    echo   [ERROR] no patch directory matched a dependency under .3rdParty
+    echo           applied: 0  skipped: !SKIPPED! - check dependency names / step 2
+    pause
+    exit /b 1
+)
+
 echo.
 echo   applied: !APPLIED!  skipped: !SKIPPED!
 echo.

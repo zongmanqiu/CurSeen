@@ -231,7 +231,84 @@ body{padding-left:340px}
 </ul>
 
 <hr />
-<h2 id="五-屏幕">五、屏幕</h2>
+<h2 id="五-键盘桌宠">五、键盘桌宠</h2>
+
+<p>桌宠是一只待在键盘上的小 tee：打字时双手落到键帽、头顶按打字速度冒情绪符号；
+不打字时走动、跑步、发呆、坐下、跳跃、挥武器、钩锁摆荡、眨眼，久了就打盹。
+它在设置页有独立的一张卡，功能开关在卡片标题行。</p>
+
+<h3 id="组合方案">组合方案：选形象 / 布局 / 行为</h3>
+<p>桌宠卡里的「组合方案」子卡有六类下拉，每一类都是「一个文件 = 一个选项」：</p>
+<table>
+<thead><tr><th>下拉</th><th>选什么</th><th>随包自带</th></tr></thead>
+<tbody>
+<tr><td>形象</td><td><code>skins/*.png</code> 一张 PNG 一只 tee</td><td>default（蓝 tee）、twintri（绿猫耳，出厂）、froghat、generic、kirby_yoshi、P_Panda_OneTwo（熊猫）</td></tr>
+<tr><td>键盘布局</td><td><code>layouts/*.layout.json</code></td><td>game（出厂，游戏键位+左右鼠标键）、ansi_104、ansi_60、ansi_60_mouse</td></tr>
+<tr><td>行为方案</td><td><code>behaviors/*.json</code> 决定闲逛 / 概率 / 情绪 / 睡眠</td><td>default</td></tr>
+<tr><td>武器 / 表情 / 粒子图集</td><td><code>weapons|emotes|particles/*.png</code></td><td>各一份 default</td></tr>
+</tbody>
+</table>
+<div class="note">往对应目录丢一张新 PNG / 一份新 JSON，约 250ms 内面板就能选到，不用重开面板。
+桌宠的键盘布局与「虚拟键盘」各自独立：给桌宠换键位只改 <code>KeyboardPet/layouts/</code>，不影响虚拟键盘。</div>
+
+<h3 id="打字情绪">打字情绪（频率 → 表情符号）</h3>
+<p>桌宠会按你的操作快慢冒不同的头顶符号，符号一出现，眼睛也跟着变（这是 DDNet 本体的关联：
+符号决定眼睛表情，眨眼/睡觉再把眼睛压扁，两者互不打架）。<strong>键盘按键和鼠标左右键都计数</strong>，
+滚轮和光标移动不算。每秒操作数（cps）越高，情绪越强：</p>
+<table>
+<thead><tr><th>强度</th><th>情绪</th><th>大致手速</th><th>头顶符号</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>困倦</td><td>很少操作</td><td>zzz / 省略号 / 汗滴</td></tr>
+<tr><td>2</td><td>愉悦</td><td>悠闲</td><td>爱心 / 音符 / 笑眼</td></tr>
+<tr><td>3</td><td>惊讶</td><td>正常</td><td>感叹号 / 问号 / 幽灵 / WTF</td></tr>
+<tr><td>4</td><td>吃力</td><td>较快</td><td>OOP / SORRY</td></tr>
+<tr><td>5</td><td>愤怒</td><td>很快（约 ≥6 键/秒）</td><td><strong>红色怒气</strong> / 恶魔脸 / 炸毛 / 骂人</td></tr>
+</tbody>
+</table>
+<p>打得越快越容易冒愤怒——宠物"累了"就用红色怒气表达。空闲很久后第一下操作会冒感叹号（被惊到）。
+同一档内出哪枚符号是真随机（每次启动、每次触发都可能不同）。
+想调触发快慢或某档出什么符号，改行为方案的 <code>typing_emotion</code> 段即可，见下方「调参与进阶」。</p>
+
+<h3 id="闲暇动作">闲暇动作与睡眠</h3>
+<p>不打字时，桌宠每隔几秒抽一次签决定走动 / 跑步 / 发呆 / 挥武器 / 钩锁 / 跳跃；
+抽到发呆后有机会真的坐下，坐下前会先"走到某处停 3~5 秒"再继续。走路时脚尖跟着朝向翻转，
+身体带轻微 Q 弹形变（「Q弹速率」调到 0 可关）。</p>
+<ul>
+<li><strong>眨眼</strong>：独立计时器，每隔几秒把眼睛压扁一下，不受其他动作影响。</li>
+<li><strong>睡眠</strong>：空闲约 30 秒后坐下打盹，冒几枚 <code>zzz</code> 后<strong>会自动醒来活动一阵</strong>，
+  再过一会儿没操作才重新入睡——不会一睡不起。睡着后武器会换地方：<strong>收起 / 竖直靠在后背 /
+  游戏原版持握三选一随机</strong>；靠后背时所有武器统一竖直立起、被身体挡住一部分，持握则是
+  像游戏里那样手里拿着武器睡着。连续打盹延续上一次的摆法；想固定某一种改行为方案 <code>sleep</code>
+  段的 <code>weapon</code>。想改成"一直睡"或调整冒几枚 zzz 才醒，也改 <code>sleep</code> 段。</li>
+</ul>
+
+<h3 id="桌宠直播捕获">直播捕获（桌宠 + 键盘一起上直播）</h3>
+<p>桌宠卡底部有「直播捕获」子卡，和「虚拟键盘」卡里那张是<strong>同一份设置的两个入口</strong>——
+桌宠和虚拟键盘在底层走同一张直播画布，改任意一处另一处跟着变，不能只让一个上直播。
+画面来源三选一：<strong>桌面</strong>（出厂，都只在你屏幕上）、<strong>独立窗口</strong>（一起搬进
+<code>CurSeen 虚拟键盘</code> 小窗，直播软件用窗口捕获）、<strong>浏览器源</strong>（本机服务，桌面不出窗、
+带透明通道）。抠图底色、浏览器源地址（「复制地址」按钮）、来源尺寸一直显示。详见随包
+<code>assets/docs/键盘桌宠.md</code> §2.4 与 <code>配置说明.md</code> 的 <code>live.*</code> 段。</p>
+
+<h3 id="桌宠调参与进阶">调参与进阶（给 AI / modder）</h3>
+<p>桌宠的乐趣之一是可以深度定制。下面这些<strong>都不用改源码</strong>：</p>
+<ul>
+<li><strong>面板直接调</strong>：形象比例（0.1~5）、键帽大小、色相、Q弹速率、常驻表情、头顶符号开关、
+  键盘与气泡配色、3D 视角、位置偏移——都在桌宠卡的「形象调整 / 键盘风格 / 位置」子卡。</li>
+<li><strong>气泡</strong>：键帽字太小时按键自动在右侧冒气泡，没被新键顶替时约显示 <strong>5 秒</strong>；
+  气泡色可带不透明度（如出厂的半透明白），所设 alpha 真实生效。
+  想改存活时长：高级设置 <code>config.json</code> 的 <code>keyboard_pet.bubble_life_ms</code>（毫秒，面板不显示）。</li>
+<li><strong>改行为方案 JSON</strong>（<code>behaviors/default.json</code>）：走动 / 跑步 / 坐下 / 攻击 / 跳跃的
+  <code>chance</code> 和 <code>weight</code>、眨眼间隔、入睡时间、入睡武器摆放、切枪动画（换枪瞬间
+  武器转一圈归位的时长 / 角度 / 距离，<code>weapon_switch.ms=0</code> 关闭）、情绪强度阈值、睡眠上限——
+  复制一份改名再改，保留原件可切回。<strong>改完重启程序生效。</strong></li>
+</ul>
+<div class="note">接了 MCP 的 AI 可以自己查文档、改这些参数。给 AI / 进阶用户的完整参数表与改法示例，
+见随包文档 <code>assets/docs/键盘桌宠.md</code>；配置键全集见 <code>assets/docs/配置说明.md</code>；
+资产目录版图见 <code>assets/KeyboardPet/README.md</code>。</div>
+
+<hr />
+<h2 id="六-屏幕">六、屏幕</h2>
 
 <h3 id="屏幕标注">屏幕标注</h3>
 <ul>
@@ -278,7 +355,7 @@ body{padding-left:340px}
 </ul>
 
 <hr />
-<h2 id="六-工具">六、工具</h2>
+<h2 id="七-工具">七、工具</h2>
 
 <h3 id="便签">便签</h3>
 <ul>
@@ -305,7 +382,7 @@ body{padding-left:340px}
 </ul>
 
 <hr />
-<h2 id="七-脚本与资源包">七、脚本与资源包</h2>
+<h2 id="八-脚本与资源包">八、脚本与资源包</h2>
 <ul>
 <li>脚本页<strong>第一张卡是在线资源下载</strong>：搜索、下载、升级、卸载官方脚本包
   （鼠标特效、AI 写脚本、图片体检、OCR、条码等）。下载源在「设置 → 高级」。</li>
@@ -318,7 +395,7 @@ body{padding-left:340px}
 </ul>
 
 <hr />
-<h2 id="八-设置">八、设置</h2>
+<h2 id="九-设置">九、设置</h2>
 <ul>
 <li><strong>快捷键</strong>：所有可配置热键集中在这里。点一行进入捕获态，按下想要的键即完成绑定；
   清空即停用。面板、截图、录屏、放大镜、便签、剪贴板都在这里改。</li>
@@ -328,7 +405,7 @@ body{padding-left:340px}
 </ul>
 
 <hr />
-<h2 id="九-让-AI-帮你写脚本">九、★ 让 AI 帮你写脚本</h2>
+<h2 id="十-让-AI-帮你写脚本">十、★ 让 AI 帮你写脚本</h2>
 <p><strong>你不需要配置 MCP，也不用记任何命令。</strong>把下面这段话发给一个能读写本机文件、
 能运行命令的 AI（Qoder、WorkBuddy、Claude Code、Cursor 等），它会先读随包文档，
 自己把 CurSeen 接到 MCP，再按你的描述把脚本写出来、跑通、启用。</p>
@@ -353,7 +430,7 @@ judged=false 的明确告诉我需要真机验收；最后 set_active 启用，�
 如果 MCP 没接上，把 AI 报的错原样发回给它，它会按接入指南排查；你不需要自己看配置。</div>
 
 <hr />
-<h2 id="十-常见问题">十、常见问题</h2>
+<h2 id="十一-常见问题">十一、常见问题</h2>
 <h3 class="faq-q">按快捷键没反应？</h3>
 <p class="faq-a">先看对应功能卡片的开关是否打开、快捷键是否为空；再确认是否与别的软件冲突。
 绑定 / 修改都在「设置 → 快捷键」。</p>
@@ -402,7 +479,16 @@ judged=false 的明确告诉我需要真机验收；最后 set_active 启用，�
   </ul>
 </li>
 <li class="toc-l2 group">
-  <div class="row"><button class="toc-toggle" type="button" aria-expanded="true" aria-label="折叠或展开本章">▾</button><a href="#五-屏幕">五、屏幕</a></div>
+  <div class="row"><button class="toc-toggle" type="button" aria-expanded="true" aria-label="折叠或展开本章">▾</button><a href="#五-键盘桌宠">五、键盘桌宠</a></div>
+  <ul>
+    <li><a href="#组合方案">组合方案：选形象 / 布局 / 行为</a></li>
+    <li><a href="#打字情绪">打字情绪（频率 → 表情符号）</a></li>
+    <li><a href="#闲暇动作">闲暇动作与睡眠</a></li>
+    <li><a href="#桌宠调参与进阶">调参与进阶（给 AI / modder）</a></li>
+  </ul>
+</li>
+<li class="toc-l2 group">
+  <div class="row"><button class="toc-toggle" type="button" aria-expanded="true" aria-label="折叠或展开本章">▾</button><a href="#六-屏幕">六、屏幕</a></div>
   <ul>
     <li><a href="#屏幕标注">屏幕标注</a></li>
     <li><a href="#放大镜">放大镜</a></li>
@@ -412,17 +498,17 @@ judged=false 的明确告诉我需要真机验收；最后 set_active 启用，�
   </ul>
 </li>
 <li class="toc-l2 group">
-  <div class="row"><button class="toc-toggle" type="button" aria-expanded="true" aria-label="折叠或展开本章">▾</button><a href="#六-工具">六、工具</a></div>
+  <div class="row"><button class="toc-toggle" type="button" aria-expanded="true" aria-label="折叠或展开本章">▾</button><a href="#七-工具">七、工具</a></div>
   <ul>
     <li><a href="#便签">便签</a></li>
     <li><a href="#剪贴板历史">剪贴板历史</a></li>
     <li><a href="#计时器">计时器</a></li>
   </ul>
 </li>
-<li class="toc-l2"><a href="#七-脚本与资源包">七、脚本与资源包</a></li>
-<li class="toc-l2"><a href="#八-设置">八、设置</a></li>
-<li class="toc-l2"><a href="#九-让-AI-帮你写脚本" class="star">★ 九、让 AI 帮你写脚本</a></li>
-<li class="toc-l2"><a href="#十-常见问题">十、常见问题</a></li>
+<li class="toc-l2"><a href="#八-脚本与资源包">八、脚本与资源包</a></li>
+<li class="toc-l2"><a href="#九-设置">九、设置</a></li>
+<li class="toc-l2"><a href="#十-让-AI-帮你写脚本" class="star">★ 九、让 AI 帮你写脚本</a></li>
+<li class="toc-l2"><a href="#十一-常见问题">十一、常见问题</a></li>
 </ul>
 </nav>
 

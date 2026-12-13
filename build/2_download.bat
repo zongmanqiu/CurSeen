@@ -81,7 +81,26 @@ set "REST=%~2"
 
 REM Skip comments and blank lines.
 if "!NAME:~0,1!"=="#" exit /b 0
-if "!NAME!"=="" exit /b 0
+if "!NAME!"=="" (
+    echo     [ERROR] empty dependency name in %DEPS_FILE%
+    pause
+    exit /b 1
+)
+
+REM NAME is one directory component, never a path. The FOR /F delimiter set is
+REM an allowlist: a valid name consists only of A-Z/a-z/0-9/._- characters.
+REM Prefix/suffix "x" keeps the line non-empty after delimiter parsing; any
+REM other character leaves a token and sets NAME_INVALID.
+set "NAME_INVALID=0"
+for /f "delims=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" %%c in ("x!NAME!x") do set "NAME_INVALID=1"
+if "!NAME!"=="." set "NAME_INVALID=1"
+if not "!NAME!"=="!NAME:..=!" set "NAME_INVALID=1"
+if "!NAME_INVALID!"=="1" (
+    echo     [ERROR] invalid dependency name: !NAME!
+    echo             use one directory name with A-Z/a-z/0-9/._- only; "." and ".." are forbidden
+    pause
+    exit /b 1
+)
 
 REM Split "url|marker" (marker optional). Runs in a subroutine so the inner
 REM for /f's parent scope is this label, not the outer loop.
@@ -165,6 +184,27 @@ if not "!MARKER!"=="" if not exist "!EXTRACTED_DIR!\!MARKER!" (
 
 if exist "%THIRDPARTY%\!NAME!" rmdir /s /q "%THIRDPARTY%\!NAME!"
 move "!EXTRACTED_DIR!" "%THIRDPARTY%\!NAME!" >nul
+if !ERRORLEVEL! neq 0 (
+    echo     [ERROR] move failed: !NAME!
+    echo             extracted tree preserved at: !EXTRACTED_DIR!
+    pause
+    exit /b 1
+)
+
+REM The promoted tree is what later steps consume; verify it at the final path,
+REM not just in the scratch directory. On failure leave both trees in place.
+if not exist "%THIRDPARTY%\!NAME!\Cargo.toml" (
+    echo     [ERROR] Cargo.toml missing at final destination: %THIRDPARTY%\!NAME!
+    pause
+    exit /b 1
+)
+if not "!MARKER!"=="" if not exist "%THIRDPARTY%\!NAME!\!MARKER!" (
+    echo     [ERROR] marker missing at final destination: !MARKER!
+    echo             target: %THIRDPARTY%\!NAME!
+    pause
+    exit /b 1
+)
+
 rmdir /s /q "%THIRDPARTY%\!NAME!.extracting" 2>nul
 echo     extracted: !NAME!
 set /a DL_COUNT+=1

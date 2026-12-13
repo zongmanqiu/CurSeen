@@ -1,4 +1,3 @@
-// 本文件由 从 pin.rs 纯移动拆出（零行为改动）；共享状态与对外 API 留在 `mod.rs`。
 use crate::core::geometry::Rect as LRect;
 use crate::core::image::RgbaBitmap;
 use crate::platform::display::ScreenRect;
@@ -39,6 +38,7 @@ fn canvas() -> PinWidget {
         pct: Cell::new(100),
         wheel: Cell::new(0),
         hwnd: Cell::new(0),
+        corner: Cell::new(false),
         drag: Cell::new(None),
         hover: Cell::new(false),
         target_size: Cell::new(None),
@@ -51,6 +51,16 @@ fn canvas() -> PinWidget {
 
 fn ev(kind: PointerKind, button: MouseButton) -> Event {
     Event::Pointer(PointerEvent::single(kind, Point::new(1, 1), button))
+}
+
+#[test]
+fn image_rect_converts_physical_frame_to_logical_dp_at_high_dpi() {
+    let w = canvas();
+    w.0.borrow_mut().dpi = 2.0;
+    let img = w.0.borrow().image_rect(Rect::new(0, 0, 8, 8));
+    // 8dp 窗口 = 16 物理像素；四周各 2 物理像素描边 = 上下各 1dp，
+    // 图片区应为 6×6dp，而不是错误地按 2dp 描边扣成 4×4。
+    assert_eq!((img.x, img.y, img.w, img.h), (1, 1, 6, 6));
 }
 
 /// ★ 取色映射：窗口逻辑坐标 → 图片像素必须逐值正确（居中 fit 的偏移要吃掉）。
@@ -95,7 +105,7 @@ fn sample_rgb_reads_the_right_channels_and_rejects_out_of_range() {
     assert_eq!(sample_rgb(&bmp, (0, 2)), None);
 }
 
-/// 徽标分行文本：HEX/RGB/HSL 三行、带名字（用户口径 2026-10-02），复制过时首行加
+/// 徽标分行文本：HEX/RGB/HSL 三行、带名字（用户口径），复制过时首行加
 /// 「已复制 · 」前缀。
 #[test]
 fn pick_lines_formats_the_three_named_color_systems() {
@@ -369,6 +379,7 @@ fn render_pin_window(
         pct: Cell::new(pct),
         wheel: Cell::new(0),
         hwnd: Cell::new(0),
+        corner: Cell::new(false),
         drag: Cell::new(None),
         hover: Cell::new(false),
         target_size: Cell::new(target),
@@ -468,7 +479,7 @@ fn zoom_step_clamps_to_the_min_and_max() {
     assert_eq!(zoom_step(800, 100), ZOOM_MAX, "已 800% 还往上滚保持 800%");
 }
 
-// ── 右键菜单：列宽估算与锚点留白钳位（2026-09-26 子菜单防遮挡）──
+// ── 右键菜单：列宽估算与锚点留白钳位（子菜单防遮挡）──
 
 #[test]
 fn label_cols_counts_ascii_half_and_cjk_full() {
@@ -661,7 +672,7 @@ fn pin_image_fills_the_commanded_window_size() {
     );
 }
 
-/// ★ 2026-09-26 晚用户口径：贴图右键「脚本」子菜单**恒挂载**，没有脚本就"留空"。
+/// ★ 用户口径：贴图右键「脚本」子菜单**恒挂载**，没有脚本就"留空"。
 ///
 /// 这里是钉过一次的形状：此前菜单按脚本开关过滤（开关出厂全关 → 磁盘上明明有
 /// `图片体检 / 平均颜色`，菜单里却一项没有），用户报"有脚本但没显示"。
@@ -792,7 +803,7 @@ fn menu_command_ids_are_unique_and_reserve_zero() {
     assert!(restore != lock && restore != pick, "恢复原图与邻号撞了");
 }
 
-/// ★★ 「脚本按**当前图片**处理」的地基（2026-10-28 用户口径：镜像了，就按镜像后的图处理）。
+/// ★★ 「脚本按**当前图片**处理」的地基（用户口径：镜像了，就按镜像后的图处理）。
 ///
 /// 旋转 / 镜像 / 脚本回写全都走 `set_canvas_bitmap` 改**同一个** `canvas.bitmap`，
 /// 而 `run_lua_ext`（贴图右键）与 `Runtime::run_script_hotkey`（热键）读的都是

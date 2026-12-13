@@ -27,7 +27,7 @@
 //! # 窗口外壳：系统标题栏 + 可缩放
 //!
 //! 本窗**不再**是 `frameless`：留系统标题栏（`WS_OVERLAPPEDWINDOW`），因此自带最小化 /
-//! 最大化 / 关闭与拖动，用户能把它放大到看清画面（2026-09-30 用户报"裁剪窗没法放大"）。
+//! 最大化 / 关闭与拖动，用户能把它放大到看清画面（用户报"裁剪窗没法放大"）。
 //! 代价只是多一圈非客户区，内容布局按**当前客户区**算（见 [`layout`]），拉大时预览吃满
 //! 剩余高度。
 //!
@@ -37,7 +37,7 @@
 //! # 标题栏文案：**文档名 - 软件名**
 //!
 //! 与记事本（「新建文本文档.txt - 记事本」）同一套口径：用户在任务栏 / Alt-Tab 里先看到
-//! **自己那份文件**，再看到是哪个工具（2026-09-30 用户口径）。没打开文件时按记事本的
+//! **自己那份文件**，再看到是哪个工具（用户口径）。没打开文件时按记事本的
 //! 「无标题」惯例显示"未打开文件"。
 //!
 //! ★ 标题是**动态的**，而 `FindWindowW` 只认**完整标题**——所以本模块自己记一份当前标题
@@ -46,7 +46,7 @@
 //! # 保存：不冻 UI + 进度条
 //!
 //! 裁剪是**秒级**操作（13s/13MB 的录屏实测 0.3s；但几分钟的录像会长得多），跑在 UI 线程
-//! 上就是"点完保存整个程序没反应"（2026-09-30 用户报"保存卡死"）。所以：**另存为对话框**
+//! 上就是"点完保存整个程序没反应"（用户报"保存卡死"）。所以：**另存为对话框**
 //! 留在 UI 线程（原生对话框，本来就要 owner），**裁剪本身**起工作线程，进度写回
 //! `Arc<Mutex<SaveState>>`，窗口照常重画进度条。工作线程结束不直接碰 `Rc` 那一套，只把
 //! 结局放进 `SaveState::done`，由 [`spawn`] 挂的 `on_interval` 在 UI 线程里收尾。
@@ -144,7 +144,7 @@ const TRACK_HIT_H: f32 = 30.0;
 /// 轨道下面的**时间刻度行**（"0.0s" / 总长）。
 ///
 /// ★ 它必须**独立成一行**：刻度原本画在轨道命中框的末尾，而按钮顶边只比轨道底边低 6px，
-///   16px 高的数字直接压到按钮上（2026-09-30 用户报"数字快接触到按钮了"）。
+/// 16px 高的数字直接压到按钮上（用户报"数字快接触到按钮了"）。
 const TICK_H: f32 = 16.0;
 /// 刻度是轨道的注脚，贴得紧一点；它**与按钮**之间才用整 [`GAP`]。
 const TICK_GAP: f32 = 2.0;
@@ -219,7 +219,7 @@ struct Layout {
 /// 窗口当前尺寸 → 各块矩形。**随窗口缩放重算**，所以预览会跟着变大（见模块头）。
 ///
 /// 预览吃满"扣掉摘要/轨道/按钮之后的全部剩余高度"，下限 [`PREVIEW_MIN_H`]；
-/// 宽度同理跟客户区走。（★ 顶部不留页眉：提示行删掉后留白也一并删——2026-09-30 用户
+/// 宽度同理跟客户区走。（★ 顶部不留页眉：提示行删掉后留白也一并删—— 用户
 /// 定稿，报错改画在摘要行，见 [`TrimCanvas::paint`]。）
 fn layout(w: f32, h: f32) -> Layout {
     let content_w = (w - 2.0 * PAD).max(40.0);
@@ -230,7 +230,7 @@ fn layout(w: f32, h: f32) -> Layout {
     let track = Box2::new(PAD, summary.y + summary.h + GAP, content_w, TRACK_HIT_H);
     let ticks = Box2::new(PAD, track.y + track.h + TICK_GAP, content_w, TICK_H);
     // ★ 按钮顶边至少离刻度行一整个 [`GAP`]（旧版只留 6px，刻度文字压在按钮上）。
-    //   高度不够就往下压（宁可挤，也不让按钮出界）。
+    // 高度不够就往下压（宁可挤，也不让按钮出界）。
     let by = (h - PAD - BUTTON_H).max(ticks.y + ticks.h + GAP);
     let mut buttons = [Box2::new(0.0, 0.0, 0.0, 0.0); BUTTON_N];
     buttons[0] = Box2::new(PAD, by, BUTTON_W, BUTTON_H);
@@ -317,7 +317,7 @@ fn secs(ms: usize) -> String {
 /// 裁剪器的全部可变状态（时间单位一律**毫秒**）。
 struct TrimCore {
     path: Option<PathBuf>,
-    /// 纯音频文件（M4A， #3）：无画面可解，预览区画占位文案，时间轴照常。
+    /// 纯音频文件（M4A，#3）：无画面可解，预览区画占位文案，时间轴照常。
     audio_only: bool,
     /// 总时长（毫秒）。载入时读一次，之后不变。
     total: usize,
@@ -395,7 +395,7 @@ impl TrimCore {
     ///
     /// 靠"窗被销毁 → 控件树 drop → `TrimCanvas` drop → `TrimCore` drop"这条链理论上也会
     /// 释放，但它发生在 windui 内部、时间点不可控，而且**链尾没有任何人会调**
-    /// `EmptyWorkingSet`。2026-10-01 用户报的"录完、裁完、关掉所有模块，还停在 40MB"
+    /// `EmptyWorkingSet`。 用户报的"录完、裁完、关掉所有模块，还停在 40MB"
     /// 里最结实的一块就是它：页确实还了，只是还挂在私有工作集里，任务管理器照旧写着
     /// 写着那个数（原理见 `platform::working_set` 模块头）。这里显式置 `None` 是把释放
     /// 变成**此刻确定发生**的动作，随后由 [`crate::platform::working_set::request_trim_soon`]
@@ -471,8 +471,8 @@ impl TrimCore {
         let Some(p) = self.path.clone() else {
             return;
         };
-        // ★ 纯音频（M4A， #3）：无画面可解——占位标记置好即返回（画布按
-        //   `audio_only` 画提示文案），时间轴 / 区间 / 导出照常工作。
+        // ★ 纯音频（M4A，#3）：无画面可解——占位标记置好即返回（画布按
+        // `audio_only` 画提示文案），时间轴 / 区间 / 导出照常工作。
         if self.audio_only {
             self.preview = None;
             self.built_for = Some(q);
@@ -601,8 +601,8 @@ impl TrimCanvas {
     /// 「保存」= **另存为**：`trim_ranges` 流拷贝（不重新编码），原片只读。
     ///
     /// ★ 只有「另存为」对话框在 UI 线程（原生对话框要 owner，且它自己会泵消息）；
-    ///   真正的写盘**起工作线程**，否则整窗连同程序一起"点完没反应"（见模块头
-    ///   "保存：不冻 UI + 进度条"，2026-09-30 用户报"保存卡死"）。
+    /// 真正的写盘**起工作线程**，否则整窗连同程序一起"点完没反应"（见模块头
+    /// "保存：不冻 UI + 进度条"，用户报"保存卡死"）。
     fn save(&mut self, ctx: &mut EventCtx) {
         if let Ok(g) = self.save.lock() {
             if g.busy {
@@ -641,7 +641,7 @@ impl TrimCanvas {
         let core = self.core.clone();
         let save = self.save.clone();
         // ★ 工作线程读不到 thread_local 的 `CUR_TITLE`，先把**现在**这份标题字符串取走。
-        //   保存期间按钮全禁用，文件不会换，标题也就不会变。
+        // 保存期间按钮全禁用，文件不会换，标题也就不会变。
         let title = cur_title();
         ctx.defer_blocking(move || {
             let dst =
@@ -745,9 +745,9 @@ impl Widget for TrimCanvas {
         // 记住这一刻的客户区尺寸：窗口被拉大/最大化后，命中判定与布局都按它算。
         self.win.set((bw, bh));
         // ★ 把 `CUR_TITLE` 校准成**这个活窗**的标题：`.single()` 让"重复按快捷键"只聚焦、
-        //   不重建窗，而那条路上 `spawn` 仍会带着新文件名写一次 `CUR_TITLE`——若它就这么
-        //   留下，之后所有按标题的关窗/聚焦/重画都会落空（静默失效）。活窗每帧校准一次，
-        //   谁在画谁说了算。
+        // 不重建窗，而那条路上 `spawn` 仍会带着新文件名写一次 `CUR_TITLE`——若它就这么
+        // 留下，之后所有按标题的关窗/聚焦/重画都会落空（静默失效）。活窗每帧校准一次，
+        // 谁在画谁说了算。
         set_cur_title_raw(self.title.get());
 
         let lay = self.lay();
@@ -776,7 +776,7 @@ impl Widget for TrimCanvas {
                 canvas.draw_image(img, irect(r), Fit::Fill, 0.0, 1.0);
             }
             // 只有"载入了但这帧解不出来"才提示；空窗就是一块黑板——状态标题栏说了算
-            // （2026-09-30 用户定稿：提示太多余）。纯音频（M4A， #3）另有占位文案：
+            // （用户定稿：提示太多余）。纯音频（M4A，#3）另有占位文案：
             // 它不是"解不出来"，是本来就没有画面。
             None if st.audio_only => {
                 canvas.draw_text(
@@ -799,8 +799,8 @@ impl Widget for TrimCanvas {
             None => {}
         }
 
-        // ── 摘要 / 报错**同一行**：页眉整行删掉后顶部不再留白（2026-09-30 用户定稿），
-        //    有报错时红字顶替摘要画在这一行——报错本来就是当下最要紧的状态，不占独立空间。
+        // ── 摘要 / 报错**同一行**：页眉整行删掉后顶部不再留白（用户定稿），
+        // 有报错时红字顶替摘要画在这一行——报错本来就是当下最要紧的状态，不占独立空间。
         let kept = st.kept_ms();
         let summary = if let Some(s) = &st.status {
             s.clone()
@@ -1170,6 +1170,11 @@ pub fn open_blank(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>) -> bool {
     true
 }
 
+/// 当前是否已有 MP4/M4A 裁剪窗（动态标题，按本模块记录的完整标题查找）。
+pub fn window_exists() -> bool {
+    crate::platform::win_util::window_exists_by_title(&cur_title())
+}
+
 /// 两个入口共用的开窗动作（`.single("mp4_trim")` 保证重复按只聚焦，见 GIF 版注释）。
 fn spawn(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, core: TrimCore) {
     let win = (WIN_W as f32, WIN_H as f32);
@@ -1193,7 +1198,7 @@ fn spawn(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, core: TrimCore) {
 
     ctx.open_window(
         // ★ 留系统标题栏（不设 `frameless`）+ 可缩放：用户能最大化/拖大看画面，见模块头。
-        //   `min_size` 是下限——再小按钮两簇会撞上，布局也会退化成"只剩一条缝"。
+        // `min_size` 是下限——再小按钮两簇会撞上，布局也会退化成"只剩一条缝"。
         Window::new(TITLE, WIN_W, WIN_H)
             .single("mp4_trim")
             .title(title_sig)
@@ -1209,9 +1214,11 @@ fn spawn(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, core: TrimCore) {
                 }
             })
             .on_close_request(move |_ctx| {
-                rt_close.borrow_mut().close_gif_trim();
+                rt_close
+                    .borrow_mut()
+                    .close_trim(crate::runtime::TrimKind::Mp4);
                 // ★ 关窗就把最占地方那块（预览图，1080p ≈ 16 MB，两份）当场吐出来，
-                //   并请 `working_set` 顺带整一次工作集——理由见 TrimCore::release_memory。
+                // 并请 `working_set` 顺带整一次工作集——理由见 TrimCore::release_memory。
                 core_close.borrow_mut().release_memory();
                 crate::platform::working_set::request_trim_soon();
                 true
@@ -1228,7 +1235,7 @@ mod tests {
     use super::*;
 
     /// 关窗必须把预览图（1080p 两份 ≈ 16 MB 的那块）当场吐掉——回归锁：
-    /// 2026-10-01 用户报"录完裁完关掉所有模块仍停 40MB"，链路里最结实的一块就是它。
+    /// 用户报"录完裁完关掉所有模块仍停 40MB"，链路里最结实的一块就是它。
     #[test]
     fn release_memory_clears_the_preview() {
         let mut core = TrimCore::empty();
@@ -1318,7 +1325,7 @@ mod tests {
     }
 
     /// 刻度数字**不得贴着按钮**：它曾经画在轨道命中框的末尾，而按钮只比轨道低 6px，
-    /// 16px 高的字直接压到按钮上（2026-09-30 用户报"数字快接触到按钮了"）。
+    /// 16px 高的字直接压到按钮上（用户报"数字快接触到按钮了"）。
     #[test]
     fn tick_labels_keep_a_full_gap_from_the_buttons() {
         for (w, h) in [

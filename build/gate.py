@@ -19,6 +19,7 @@
 """
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -29,6 +30,10 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 CRATE = os.path.dirname(TOOLS)
 
 # 组名 → libtest 过滤子串。按**改动点**分组，一组就是一"你刚碰过的东西"。
+TEST_RESULT_RE = re.compile(
+    r"^test result:.*?\b(\d+) passed;\s*(\d+) failed;\s*(\d+) ignored;"
+)
+
 AREAS = {
     "paths": "core::paths",          # 便携路径 / 目录解析
     "config": "core::config",        # 配置字段、默认值、卡片 id
@@ -51,21 +56,47 @@ AREAS = {
     "runtime": "runtime::",          # 帧驱动 / 输入门
     "layout": "layout",              # 面板布局
     "script": "script",              # Lua 脚本宿主
+    "pet": "keyboard_pet",           # 键盘桌宠（2026-12-12 补：改桌宠后可按域跑）
+    # ★ 2026-12-13 全项目审计补：以下高风险域此前无对应组，改到只能 `python gate.py --all`
+    # 才知道结果，或干脆没有过滤器漏跑。前缀均已对照 `cargo test --lib -- --list` 核实。
+    "drawing": "modules::drawing",   # 画板（111 条）——此前无组
+    "update": "update::",            # 更新/安装/校验（39 条，含 installer 12）——此前无组
+    "app": "app::",                  # 托盘/热键/启动（2 条）——此前无组
+    "screenshot": "screenshot",      # 截图（11 条）——此前无组
+    "aichat": "ai_chat",             # AI 对话（21 条）——此前无组
+    "core_misc": "core::",           # core 兜底（gif_enc/hotkeys/... 除 paths/config/image 外）——
+                                     # 注意 paths/config/image 已有专属组，core_misc 会并集覆盖之，
+                                     # 用于"改了 core 其它文件"时的粗跑；按需改用专属组更精准。
 }
 
 
-def run(args, label):
+def run(args, label, require_test_results=False):
     t0 = time.time()
     r = subprocess.run(args, cwd=CRATE, capture_output=True, text=True,
                        errors="replace", env={**os.environ, "CARGO_INCREMENTAL": "0"})
     dt = time.time() - t0
-    ok = r.returncode == 0
+    passed = failed = ignored = 0
+    result_lines = 0
+    for line in (r.stdout + "\n" + r.stderr).splitlines():
+        m = TEST_RESULT_RE.match(line.strip())
+        if m:
+            result_lines += 1
+            passed += int(m.group(1))
+            failed += int(m.group(2))
+            ignored += int(m.group(3))
+    executed = passed + failed
+    tests_ok = not require_test_results or (executed > 0 and failed == 0)
+    ok = r.returncode == 0 and tests_ok
     # 只把"跑了几条/结果"抠出来，不把整页输出糊到屏幕上。
     summary = [l.strip() for l in r.stdout.splitlines()
                if l.startswith("test result:") or "panicked" in l or l.startswith("error")]
     print(f"--- {label}  [{dt:.1f}s]  {'OK' if ok else '✗ 失败'} ---")
     for s in summary[:6]:
         print("   " + s)
+    if require_test_results and result_lines:
+        print(f"   合计: {passed} passed; {failed} failed; {ignored} ignored")
+    if require_test_results and r.returncode == 0 and executed == 0:
+        print("   [ERROR] 没有执行任何测试（passed+failed=0，或缺少 test result 行）")
     if not ok:
         print("   （详细输出见下方 stderr / 重跑时不重定向 stdout）")
         tail = "\n".join(r.stdout.splitlines()[-25:])
@@ -91,7 +122,8 @@ def main():
         # ★ 全量必须含集成测试（2026-11-28 由 `--lib` 改 `--tests`）：docs_consistency
         #   那 18 条文档腐化门禁住在 tests/ 里，`--lib` 分支让它们永远不跑——
         #   "全量"名不副实。并行现在是安全的（测试隔离已按并行口径修过，见台账）。
-        ok, _ = run(["cargo", "test", "--release", "--tests"], "全量测试（集成 + lib）")
+        ok, _ = run(["cargo", "test", "--release", "--tests"], "全量测试（集成 + lib）",
+                    require_test_results=True)
         return 0 if ok else 1
 
     unknown = [p for p in picked if p not in AREAS]
@@ -102,7 +134,8 @@ def main():
     all_ok = True
     t0 = time.time()
     for p in picked:
-        ok, _ = run(["cargo", "test", "--release", "--lib", AREAS[p]], f"{p} ({AREAS[p]})")
+        ok, _ = run(["cargo", "test", "--release", "--lib", AREAS[p]], f"{p} ({AREAS[p]})",
+                    require_test_results=True)
         all_ok &= ok
     print(f"=== 合计 {time.time() - t0:.1f}s，{'全绿' if all_ok else '有失败'} ===")
     return 0 if all_ok else 1

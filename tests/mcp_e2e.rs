@@ -8,12 +8,14 @@
 
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value as Json};
 
 /// 一次会话：把所有请求写进 stdin 后关闭，再收集 stdout 的每一行。
 ///
-/// 服务端在 EOF 时正常退出，所以不需要读超时；顺序也由管道保证。
+/// 正常情况下服务端在 EOF 时退出；但等待必须有上限，否则“EOF 不退出”的回归
+/// 会把整个测试套件无限挂住。超时后杀掉子进程并 panic。
 fn session(requests: &[String]) -> Vec<Json> {
     let exe = env!("CARGO_BIN_EXE_curseen");
     let mut child = Command::new(exe)
@@ -29,7 +31,26 @@ fn session(requests: &[String]) -> Vec<Json> {
             writeln!(stdin, "{line}").expect("写请求");
         }
     }
-    let out = child.wait_with_output().expect("等待服务端退出");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let out = loop {
+        match child.try_wait().expect("轮询子进程") {
+            Some(_) => break child.wait_with_output().expect("收集子进程输出"),
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let out = child.wait_with_output().ok();
+                panic!(
+                    "curseen --mcp 在 EOF 后 30s 仍未退出（已杀死）；stdout={:?}",
+                    out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                );
+            }
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    assert!(
+        out.status.success(),
+        "MCP 服务端应以 0 退出，实际 {:?}；stderr 已丢弃，必要时手动复跑",
+        out.status.code()
+    );
     let text = String::from_utf8(out.stdout).expect("stdout 应是 UTF-8 协议帧");
     text.lines()
         .filter(|l| !l.trim().is_empty())
@@ -166,6 +187,12 @@ fn mcp_init_prints_a_pasteable_block() {
         .stdin(Stdio::null())
         .output()
         .expect("应能运行 --mcp-init");
+    assert!(
+        out.status.success(),
+        "--mcp-init 退出码异常 {:?}；stderr={}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
     let text = String::from_utf8(out.stdout).expect("--mcp-init 输出应是 UTF-8");
     assert!(
         text.contains("\"mcpServers\""),

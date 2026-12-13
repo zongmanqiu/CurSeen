@@ -8,8 +8,8 @@
 //!   · `images/ALiPay.svg` / `images/WeChatPay.svg` —— 赞助二维码（真码矢量）。
 //!
 //! 产物（机器生成，不要手改）：
-//!   · `icons/tray_<N>.rgba` / `icons/tray_<N>_red.rgba` —— 托盘托 five 档
-//!     非**非预乘** RGBA8 裸像素（N = 16/20/24/28/32，覆盖 100%–200% 系统缩放），
+//!   · `icons/tray_<N>.rgba` / `icons/tray_<N>_red.rgba` —— 托盘图标五档尺寸，
+//!     非预乘 RGBA8 裸像素（N = 16/20/24/28/32，覆盖 100%–200% 系统缩放），
 //!     `platform::icon` 按 DPI 挑档后 `include_bytes!` 内嵌；
 //!   · `icons/app.ico` —— 多尺寸容器（每档嵌 PNG），`build.rs` 经 `rc.exe` 编进 exe；
 //!   · `images/ALiPay.png` / `images/WeChatPay.png` —— 二维码渲染成品

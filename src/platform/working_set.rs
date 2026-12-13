@@ -10,16 +10,16 @@
 //! # 纪律（pecia 实测踩过坑，别重踩）
 //!
 //! - **不做无条件 idle/定时轮询**：反复裁剪会把马上要用的页也逐出工作集，下次激活触发
-//!   soft-fault 风暴，"切回来变卡"。但完全不做也不行——纯空闲时事件边沿永不发生，工作集
-//!   就一直停在"上次用过的样子"（用户 2026-10-24 实测：只开截图/贴图/剪贴板时后台约
-//!   17 MB，开一下再关面板才掉到 0.2 MB）。折中是 [`idle_tick`]：只有「覆盖层休眠 +
-//!   面板全关 + 真的静置够久 + 工作集确实胖」才整理，且两次之间至少隔 2 分钟。
+//! soft-fault 风暴，"切回来变卡"。但完全不做也不行——纯空闲时事件边沿永不发生，工作集
+//! 就一直停在"上次用过的样子"（用户实测：只开截图/贴图/剪贴板时后台约
+//! 17 MB，开一下再关面板才掉到 0.2 MB）。折中是 [`idle_tick`]：只有「覆盖层休眠 +
+//! 面板全关 + 真的静置够久 + 工作集确实胖」才整理，且两次之间至少隔 2 分钟。
 //! - **延迟 2 秒**：等释放真正落地、页进入 standby 再裁，避免裁掉即将复用的页。
-//!   系统侧的释放还会更慢（见 [`SWEEP_WAIT`]），所以在 12 秒处补第二刀。
+//! 系统侧的释放还会更慢（见 [`SWEEP_WAIT`]），所以在 12 秒处补第二刀。
 //! - **录制中跳过这一刀，等下一刀**：录制缓冲是全项目最大的常驻块（DXGI 帧纹理 +
-//!   编码器队列），逐出后每帧采集都要往回缺页。用 `capture_share::is_enabled()`（录制
-//!   会话存活期置位）做忙判。**忙判绝不能写成"放弃"**——一次请求被丢掉之后没有人会
-//!   再来第二次，这一刀就要等到下一次无关事件才发生。
+//! 编码器队列），逐出后每帧采集都要往回缺页。用 `capture_share::is_enabled()`（录制
+//! 会话存活期置位）做忙判。**忙判绝不能写成"放弃"**——一次请求被丢掉之后没有人会
+//! 再来第二次，这一刀就要等到下一次无关事件才发生。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -31,7 +31,7 @@ static TRIM_GEN: AtomicU64 = AtomicU64::new(0);
 
 /// 一轮里要做的**两刀**，以及各自之前等多久（相对于请求时刻 / 上一刀）。
 ///
-/// # 为什么是两刀（2026-10-01 实测）
+/// # 为什么是两刀（实测）
 ///
 /// 本项目自己的内存都是"同步释放"的（`Vec` / `Box` 的 drop），敲一下 `EmptyWorkingSet`
 /// 就干净了。唯独**系统侧**不全如此：`examples/mem_attrib.rs` 的 `d3d-wait` 档显示，
@@ -60,8 +60,8 @@ pub fn request_trim_soon() {
                     return; // 期间又来了新请求，让位给最新的那个线程
                 }
                 // ★ 录制中 → **重排**（跳过这一刀、等下一刀），而不是放弃：录制缓冲
-                //   是全项目最大的常驻块，此刻逐出会令每帧采集都往回缺页；而旧实现在
-                //   这里直接 return，那一次请求就**永久丢失**了（此后不会再有人请求）。
+                // 是全项目最大的常驻块，此刻逐出会令每帧采集都往回缺页；而旧实现在
+                // 这里直接 return，那一次请求就**永久丢失**了（此后不会再有人请求）。
                 if crate::platform::capture_share::is_enabled() {
                     continue;
                 }
@@ -98,7 +98,7 @@ fn memory_counters() -> Option<windows::Win32::System::ProcessStatus::PROCESS_ME
     Some(pmc)
 }
 
-// ── 空闲回收（2026-10-24）────────────────────────────────────────────────
+// ── 空闲回收────────────────────────────────────────────────
 //
 // 只在**真闲着**时整理：静置不足、面板还开着、或者工作集本来就不大，都不动。
 // 上一次整理之后至少隔 2 分钟，避免"刚裁完→用一下→又裁"的抖动。
@@ -137,7 +137,7 @@ fn idle_trim_due(idle_for: Duration, since_last: Option<Duration>, ws_kb: u64) -
 /// 250ms 对账每拍调用一次：`eligible` = 覆盖层已休眠且没有面板/会话需要交互。
 ///
 /// ★ 只从 UI 线程调用，锁不跨线程竞争。工作集采样按 [`IDLE_PROBE_EVERY`] 节流：
-///   空闲时每 250ms 问一次系统内存没有意义，还正好制造我们要消除的"偷偷在跑"。
+/// 空闲时每 250ms 问一次系统内存没有意义，还正好制造我们要消除的"偷偷在跑"。
 pub fn idle_tick(eligible: bool) {
     let now = Instant::now();
     let Ok(mut st) = idle_state().lock() else {
@@ -175,18 +175,21 @@ pub fn idle_tick(eligible: bool) {
 
 /// 立即把进程工作集交还系统。只摘页、不释放内存，随时调用都安全；正常走
 /// [`request_trim_soon`] 的延迟路径，直接调用只给测试/诊断用。
-pub fn trim_working_set() {
-    unsafe {
+pub fn trim_working_set() -> bool {
+    let ok = unsafe {
         // GetCurrentProcess() 返回伪句柄（常量），不需要 Close。
         // ★ windows 0.62 里 Psapi 已改名 ProcessStatus（EmptyWorkingSet 链接的仍是 psapi.dll）。
-        if let Err(e) = windows::Win32::System::ProcessStatus::EmptyWorkingSet(
+        windows::Win32::System::ProcessStatus::EmptyWorkingSet(
             windows::Win32::System::Threading::GetCurrentProcess(),
-        ) {
-            log::warn!("EmptyWorkingSet 失败: {e}");
-            return;
-        }
+        )
+        .is_ok()
+    };
+    if ok {
+        log::info!("工作集已整理（空闲页交还系统）");
+    } else {
+        log::warn!("EmptyWorkingSet 失败");
     }
-    log::info!("工作集已整理（空闲页交还系统）");
+    ok
 }
 
 #[cfg(test)]
@@ -195,9 +198,9 @@ mod tests {
 
     #[test]
     fn trim_working_set_is_safe_to_call_and_returns_ok() {
-        // 真调一次：EmptyWorkingSet 对自己的进程恒合法（伪句柄），只摘页不释放，
-        // 断言它不报错就算通路。不支持的环境（极老系统）会走 warn 分支，不炸。
-        trim_working_set();
+        // 真调一次：EmptyWorkingSet 对自己的进程恒合法（伪句柄），只摘页不释放。
+        // 返回 false 说明 API 通路真的失败了，不能再以“没 panic”冒充成功。
+        assert!(trim_working_set(), "EmptyWorkingSet 应对自身进程成功");
     }
 
     #[test]

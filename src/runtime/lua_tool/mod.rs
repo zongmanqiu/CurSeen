@@ -1,10 +1,10 @@
 //! 发行版自带的 **Lua 工具台**：给外部 AI agent / CI 一个"不开窗、不提权、不抢单实例"的入口。
 //!
 //! ```text
-//! curseen.exe --lua-check assets/lua/HoverDot/foo.lua      # 能不能加载、schema 有没有隐患
-//! curseen.exe --lua-trace assets/lua/HoverDot/foo.lua      # 跑 300 帧，返回 pass/fail + 逐帧账本
-//! curseen.exe --lua-shot  assets/lua/HoverDot/foo.lua      # 离屏出图（深/浅底四块，看对比度）
-//! curseen.exe --mcp                                        # 同一套能力包成 MCP（stdio）
+//! curseen.exe --lua-check assets/lua/HoverDot/foo.lua # 能不能加载、schema 有没有隐患
+//! curseen.exe --lua-trace assets/lua/HoverDot/foo.lua # 跑 300 帧，返回 pass/fail + 逐帧账本
+//! curseen.exe --lua-shot assets/lua/HoverDot/foo.lua # 离屏出图（深/浅底四块，看对比度）
+//! curseen.exe --mcp # 同一套能力包成 MCP（stdio）
 //! ```
 //!
 //! # 为什么要内建在 exe 里
@@ -16,12 +16,12 @@
 //! # 三条硬约束（踩过才知道）
 //!
 //! 1. **必须在 `main()` 最前面分流**：晚于 `claim_instance` 就会被单实例仲裁 Handoff 掉，
-//!    表象是"命令行敲完什么都没发生"；晚于提权分支就会为一台无头工具拉起 UAC。
+//! 表象是"命令行敲完什么都没发生"；晚于提权分支就会为一台无头工具拉起 UAC。
 //! 2. **GUI 子系统的 stdout 不是终端**：`windows_subsystem = "windows"` 的进程从 cmd 直接
-//!    启动时没有控制台，必须 `AttachConsole(ATTACH_PARENT_PROCESS)` + 打开 `CONOUT$`，
-//!    否则 AI 拿到零字节输出（"命令跑了但没结果"）。
+//! 启动时没有控制台，必须 `AttachConsole(ATTACH_PARENT_PROCESS)` + 打开 `CONOUT$`，
+//! 否则 AI 拿到零字节输出（"命令跑了但没结果"）。
 //! 3. **只认相对程序目录的路径**（便携铁律）：输入 `assets/lua/...`，输出 `temp/...`。
-//!    绝对路径只接受落在程序目录内的，`..` 一律拒绝——工具不该成为越界读写的口子。
+//! 绝对路径只接受落在程序目录内的，`..` 一律拒绝——工具不该成为越界读写的口子。
 //!
 //! # 退出码
 //!
@@ -368,9 +368,9 @@ pub(crate) fn cmd_check(ctx: &Ctx, path: &str, flags: &Flags) -> (i32, Json) {
             .unwrap_or_default()
     };
     // ★ `schema()` 是**可选**的：没有它就等于"这个脚本没有参数面板"，宿主照跑
-    //   （`lua_effect` 里 `call_schema` 失败也只是退化成空默认值）。所以要先分清
-    //   "没写 schema"（合法）与 "schema 抛异常"（真坏），否则一个最简脚本会被报成
-    //   `ok:false`，AI 立刻去查一个不存在的毛病。
+    // （`lua_effect` 里 `call_schema` 失败也只是退化成空默认值）。所以要先分清
+    // "没写 schema"（合法）与 "schema 抛异常"（真坏），否则一个最简脚本会被报成
+    // `ok:false`，AI 立刻去查一个不存在的毛病。
     let has_schema = eng
         .lua()
         .globals()
@@ -577,7 +577,10 @@ pub(crate) fn cmd_shot(ctx: &Ctx, path: &str, flags: &Flags) -> (i32, Json) {
     let (root, id, host) = ctx.locate(&resolved, flags.mode);
     let opt = flags.opt(host);
     // 默认取"最后一个移动帧"：粒子/尾迹都还在，最有信息量。不取末帧——特效落尽后是空白。
-    let at = flags.at.unwrap_or_else(|| opt.default_shot_frame());
+    let at = flags
+        .at
+        .unwrap_or_else(|| opt.default_shot_frame())
+        .min(19_999);
     let canvas = (960u32, 540u32);
     let scale = 0.5f32;
     let img = match trace::render_frame(&root, &id, &opt, at, canvas, scale) {
@@ -593,6 +596,19 @@ pub(crate) fn cmd_shot(ctx: &Ctx, path: &str, flags: &Flags) -> (i32, Json) {
         Ok(p) => p,
         Err(e) => return (2, json!({ "ok": false, "error": e })),
     };
+    // `out` 是生成图片的去向，不是任意文件写入原语：调用方可能传 `config.json`
+    // 或脚本路径，一次成功渲染就会把用户数据截断成 PNG 字节。只允许 .png 后缀；
+    // 未显式指定 out 时仍走默认的 temp/lua_shot。
+    if dest
+        .extension()
+        .and_then(|s| s.to_str())
+        .map_or(true, |ext| !ext.eq_ignore_ascii_case("png"))
+    {
+        return (
+            2,
+            json!({ "ok": false, "error": "lua_shot 的 out 必须以 .png 结尾" }),
+        );
+    }
     if let Some(dir) = dest.parent() {
         if let Err(e) = std::fs::create_dir_all(dir) {
             return (
@@ -726,6 +742,14 @@ pub const DOCS: &[(&str, &str)] = &[
     (
         "assets/docs/虚拟键盘.md",
         "击键回显 / 击键音效 / 键盘方案 JSON / 直播捕获（窗口与浏览器源）",
+    ),
+    (
+        "assets/docs/键盘桌宠.md",
+        "桌宠组合方案 / 行为方案 JSON（概率 / 情绪强度 / 睡眠）/ config 微调：能改什么、怎么改、要不要重启",
+    ),
+    (
+        "assets/docs/性能与内存规范.md",
+        "新增常驻模块的必读约定：三条铁律 / 五种已验证省内存手法 / 惰性构建边界 / 测量与像素 A/B 方法论",
     ),
     (
         "assets/docs/屏幕与捕获.md",

@@ -1,4 +1,5 @@
-// 本文件由 从 vk_config.rs 纯移动拆出（零行为改动）。
+//! 虚拟键盘配置的旧值迁移：风格改名、`scale` 下沉、`hold` → `highlight`、`press_sink`
+//! 全局化等。每个迁移都幂等，重复启动不会重复改写。
 
 use std::collections::BTreeMap;
 
@@ -18,14 +19,14 @@ use super::control::*;
 ///
 /// 只有目标布局/风格资产确实存在时才改选择，避免把 2.2 的用户切到一个不存在的
 /// 风格上。旧 `params` 里的窗口项（键帽大小等）保留在新布局键下。
-/// 风格 id 一次性改名（2026-11-25）：`ddnet` → `skin-ddnet`（面板名「皮肤-ddnet」，
+/// 风格 id 一次性改名：`ddnet` → `skin-ddnet`（面板名「皮肤-ddnet」，
 /// 与后续「地图-ddnet」素材包对齐）。只动官方风格 id：`style` 选择与
 /// `style_overrides` 的键一起搬；目标键已存在时以新键为准、旧键摘除。
 /// 幂等：改名后旧键不复存在，再次调用零改动。
 pub fn migrate_skin_style_rename(settings: &mut VirtualKeyboardSettings) -> bool {
     const OLD: &str = "ddnet";
     const NEW: &str = "skin-ddnet";
-    /// 2026-11-25 二次口径：皮肤-ddnet 只随包 5 件 CC0/CC BY SVG——tee.png（游戏自带
+    /// 二次口径：皮肤-ddnet 只随包 5 件 CC0/CC BY SVG——tee.png（游戏自带
     /// 示例）与用户临时图 J_JuShiFu_XJ.png 退役；风格声明图改为 kitty_twintri.svg（见
     /// skin-ddnet.style.json），引用退役图的旧覆盖直接删除回落声明默认图。
     const RETIRED_IMAGES: [&str; 2] = ["tee.png", "J_JuShiFu_XJ.png"];
@@ -40,7 +41,7 @@ pub fn migrate_skin_style_rename(settings: &mut VirtualKeyboardSettings) -> bool
         }
         changed = true;
     }
-    // 退役皮肤图：**直接删除覆盖**（2026-11-25 面板对账判决：改指新默认 kitty_twintri.svg
+    // 退役皮肤图：**直接删除覆盖**（面板对账判决：改指新默认 kitty_twintri.svg
     // 与风格声明同值，覆盖会被对账当"回到默认"删掉——不如迁移时就删，回落声明默认图；
     // 含 ddnet 旧键一步搬过来的情况；幂等：删过一次后旧图名不复存在，再次调用零改动）。
     if let Some(ov) = settings.style_overrides.get_mut(NEW) {
@@ -56,8 +57,8 @@ pub fn migrate_skin_style_rename(settings: &mut VirtualKeyboardSettings) -> bool
             ov.remove(&k);
             changed = true;
         }
-        // ★ 2026-11-25 二次口径上线、2026-11-26 改判：旧实验留下的**全透明描边覆盖**
-        //   一次性清掉，回落出厂默认（现为黑色，不再跟随文字色）；此后全透明仍是合法的显式关闭。
+        // ★ 二次口径上线、 改判：旧实验留下的**全透明描边覆盖**
+        // 一次性清掉，回落出厂默认（现为黑色，不再跟随文字色）；此后全透明仍是合法的显式关闭。
         let stale_outline: Vec<String> = ov
             .iter()
             .filter(|(k, v)| {
@@ -195,13 +196,14 @@ pub fn migrate_style(settings: &mut VirtualKeyboardSettings, catalog: &VkCatalog
         settings.style = new_style.clone();
         changed = true;
     }
-    let mut new_params = if already_migrated {
-        settings.params.clone()
-    } else {
-        BTreeMap::new()
-    };
-    if !already_migrated && !kept_window.is_empty() {
-        new_params.insert(new_layout.clone(), kept_window);
+    // 无论当前风格是否已迁移，都必须保留**其他布局**的参数桶。过去未迁移分支
+    // 从空表重建，会在启动落盘时清掉用户为别的布局保存的全部设置。
+    let mut new_params = settings.params.clone();
+    if !already_migrated {
+        new_params.remove(&old_layout);
+        if !kept_window.is_empty() {
+            new_params.insert(new_layout.clone(), kept_window);
+        }
     }
     if settings.params != new_params {
         settings.params = new_params;
@@ -212,17 +214,17 @@ pub fn migrate_style(settings: &mut VirtualKeyboardSettings, catalog: &VkCatalog
         changed = true;
     }
 
-    // ★ 2026-11-26：地图风格里把**角色级皮肤图覆盖搬进地图图**。
+    // ★ 地图风格里把**角色级皮肤图覆盖搬进地图图**。
     //
-    //   起因（用户实测）：在「地图-ddnet」里从「皮肤图」下拉选了张图，屏幕毫无变化——
-    //   地图图接管键帽底面，角色级皮肤图渲染层根本不吃（mod.rs draw 里 map 优先）。
-    //   同一文件夹的图同时出现在两个下拉里，用户选了老的那个 → 选了等于没选。
+    // 起因（用户实测）：在「地图-ddnet」里从「皮肤图」下拉选了张图，屏幕毫无变化——
+    // 地图图接管键帽底面，角色级皮肤图渲染层根本不吃（mod.rs draw 里 map 优先）。
+    // 同一文件夹的图同时出现在两个下拉里，用户选了老的那个 → 选了等于没选。
     //
-    //   现在角色级皮肤图控件在地图风格里已退场（composed.rs），但**存量配置**里那条
-    //   覆盖还在。它表达的意图很清楚：「这张图当键盘的图」——在地图风格里唯一对应
-    //   的就是地图图（一张整图被所有键分割）。故：用户没显式选过地图图时，把角色级
-    //   image 覆盖搬进 `tokens.map_image`，让已选的那张图**立刻按地图图生效**。
-    //   幂等：搬完角色级那条不复存在；显式选过地图图的以用户选择为准，不动。
+    // 现在角色级皮肤图控件在地图风格里已退场（composed.rs），但**存量配置**里那条
+    // 覆盖还在。它表达的意图很清楚：「这张图当键盘的图」——在地图风格里唯一对应
+    // 的就是地图图（一张整图被所有键分割）。故：用户没显式选过地图图时，把角色级
+    // image 覆盖搬进 `tokens.map_image`，让已选的那张图**立刻按地图图生效**。
+    // 幂等：搬完角色级那条不复存在；显式选过地图图的以用户选择为准，不动。
     {
         let mut moved = 0usize;
         for (sid, map) in settings.style_overrides.iter_mut() {
@@ -270,11 +272,11 @@ pub fn migrate_style(settings: &mut VirtualKeyboardSettings, catalog: &VkCatalog
         }
     }
 
-    // ★ 清理孤儿/未声明字段覆盖（2026-11-23）：面板只列风格**显式声明**的字段，
-    //   所以配置里那些未声明的旧覆盖既没有控件可调，又会压住「整体」的同名值
-    //   （典型：roles.key.idle.radius 让「整体 · 圆角」拖了没反应）。
-    //   按 (角色, 状态, 字段) 三元组逐条核对风格声明；tokens/states 保留。
-    //   ★ 必须放在上面 `overrides` 写回之后，否则旧副本会把清理结果盖回去。
+    // ★ 清理孤儿/未声明字段覆盖：面板只列风格**显式声明**的字段，
+    // 所以配置里那些未声明的旧覆盖既没有控件可调，又会压住「整体」的同名值
+    // （典型：roles.key.idle.radius 让「整体 · 圆角」拖了没反应）。
+    // 按 (角色, 状态, 字段) 三元组逐条核对风格声明；tokens/states 保留。
+    // ★ 必须放在上面 `overrides` 写回之后，否则旧副本会把清理结果盖回去。
     let mut orphan = 0usize;
     for (sid, map) in settings.style_overrides.iter_mut() {
         let Some(body) = catalog.style(sid).map(|e| e.body.clone()) else {
@@ -283,10 +285,10 @@ pub fn migrate_style(settings: &mut VirtualKeyboardSettings, catalog: &VkCatalog
         if body.roles.is_empty() {
             continue;
         }
-        // ★ 2026-11-26：地图风格（声明了 `tokens.map_image`）里，**地图图接管键帽底面**，
-        //   角色级皮肤图（每键各一张、整图拉伸）渲染层根本不吃（mod.rs draw 里 map 优先）。
-        //   所以角色级 image/切边覆盖在地图图生效时是**死设置**：面板不列它们（composed.rs
-        //   同款判定），这里也不该把它们当成"有效覆盖"留着。
+        // ★ 地图风格（声明了 `tokens.map_image`）里，**地图图接管键帽底面**，
+        // 角色级皮肤图（每键各一张、整图拉伸）渲染层根本不吃（mod.rs draw 里 map 优先）。
+        // 所以角色级 image/切边覆盖在地图图生效时是**死设置**：面板不列它们（composed.rs
+        // 同款判定），这里也不该把它们当成"有效覆盖"留着。
         let map_on = match map.get("tokens.map_image").and_then(|v| v.as_str()) {
             // 用户显式选过：空串 = 关闭地图图 → 角色皮肤图照常生效。
             Some(s) => !s.trim().is_empty(),
@@ -305,7 +307,7 @@ pub fn migrate_style(settings: &mut VirtualKeyboardSettings, catalog: &VkCatalog
             let rest = path.strip_prefix("roles.").unwrap_or("");
             let mut parts: Vec<&str> = rest.split('.').collect();
             // 原先两次 `parts.pop().unwrap()` 虽被 len 守卫挡住，但违反
-            // §六.1 硬禁；改为先取出两个末段再截断，零 unwrap 且语义不变。
+            // 硬禁在别处；这里改为先取出两个末段再截断，零 unwrap 且语义不变。
             let (state, field) = if parts.len() >= 3 {
                 let st = parts[parts.len() - 2];
                 let f = parts[parts.len() - 1];
@@ -341,7 +343,7 @@ pub fn migrate_style(settings: &mut VirtualKeyboardSettings, catalog: &VkCatalog
     changed
 }
 
-/// 缩放全局化（2026-11-24）：`tokens.scale` 曾按风格存覆盖，切风格缩放跟着变，
+/// 缩放全局化：`tokens.scale` 曾按风格存覆盖，切风格缩放跟着变，
 /// 与"缩放是全局设置"矛盾。一次性把覆盖抬升进 `settings.scale`（当前风格优先），
 /// 然后删掉所有风格的该条覆盖。用户已改过 `settings.scale` 的（非默认值）以它为准，
 /// 抬升值只作兜底。返回是否改动了配置；幂等，重跑无覆盖即返回 false。
@@ -384,7 +386,7 @@ pub fn migrate_scale_to_settings(settings: &mut VirtualKeyboardSettings) -> bool
     true
 }
 
-/// 按键高亮由「时长」改「开关」（2026-11-24）：清掉 params 里遗留的 `defaults.hold`。
+/// 按键高亮由「时长」改「开关」：清掉 params 里遗留的 `defaults.hold`。
 ///
 /// 旧值无论多少都按「开」处理——旧口径没有"关闭高亮"语义，`hold=0` 只是松开即灭。
 /// 幂等：没有旧键返回 false。
@@ -398,7 +400,7 @@ pub fn migrate_hold_to_highlight(settings: &mut VirtualKeyboardSettings) -> bool
     changed
 }
 
-/// 按下下沉全局化（2026-11-24）：`tokens.press_sink` 曾按风格存覆盖，和"下沉是全局
+/// 按下下沉全局化：`tokens.press_sink` 曾按风格存覆盖，和"下沉是全局
 /// 反馈"矛盾。一次性把覆盖抬升进 `settings.press_sink`（当前风格优先），再删掉所有
 /// 风格的该条覆盖。用户已改过全局值的（非默认值）以它为准。幂等：无覆盖即返回 false。
 pub fn migrate_press_sink_to_settings(settings: &mut VirtualKeyboardSettings) -> bool {
@@ -496,9 +498,9 @@ pub(crate) fn list_skin_pngs(style_dir: &std::path::Path, style_id: &str) -> Vec
 
 pub(crate) fn is_window_bind(bind: &Bind) -> bool {
     // ★ 按下下沉是全局设置（面板写 params["defaults.pressSink"]，style_path=None），
-    //   与透明度/高亮/缩放同通道。2026-11-24 审查 BUG-9：原漏了 PressSink →
-    //   全新配置（style_overrides 空）只调下沉时，重启触发 !already_migrated 的
-    //   params 重建，pressSink 落 dropped 被丢弃、值回默认。补进来走 kept_window 保留。
+    // 与透明度/高亮/缩放同通道。 审查 BUG-9：原漏了 PressSink →
+    // 全新配置（style_overrides 空）只调下沉时，重启触发 !already_migrated 的
+    // params 重建，pressSink 落 dropped 被丢弃、值回默认。补进来走 kept_window 保留。
     matches!(
         bind,
         Bind::Opacity

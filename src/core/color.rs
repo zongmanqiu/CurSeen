@@ -21,7 +21,7 @@ impl Rgba {
     ///
     /// ★★ 8 位的字节顺序是 **R,G,B,A**（不是 A,R,G,B）。全项目（`config.json`、
     /// Lua 脚本 `default = "#FF000040"`、windui `Color::to_hex_string`、配置里的
-    /// `[R,G,B,A]` 数组）都是这个口径；2026-09-25 之前这里是 `#AARRGGBB`，
+    /// `[R,G,B,A]` 数组）都是这个口径；之前这里是 `#AARRGGBB`，
     /// 结果脚本里"红 + 25% 透明"被读成不透明深蓝、`#00FFCCBF` 被读成全透明。
     pub fn parse_hex(s: &str) -> Option<Rgba> {
         let s = s.trim_start_matches('#');
@@ -89,6 +89,11 @@ impl Rgba {
     /// HSV → RGBA。h: [0,360), s/v: `[0,1]`。
     #[allow(clippy::if_same_then_else)]
     pub fn from_hsv(h: f32, s: f32, v: f32, a: u8) -> Rgba {
+        // ★ 入口归一：契约 h ∈ [0,360)，但 h=360（文档写明的合法上界）
+        // 与负值会算出错色（h=360 落末段分支得蓝）。在此 rem_euclid 一行兜底——
+        // rotate_hue / hue_color 等调用方各自的预归一成为冗余但无害，
+        // 新增调用方不必再记得防御。
+        let h = h.rem_euclid(360.0);
         let c = v * s;
         let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
         let m = v - c;
@@ -191,7 +196,7 @@ mod tests {
 
     /// ★ 回归锁：8 位串是 `#RRGGBBAA`，alpha 在**末尾**。
     ///
-    /// 2026-09-25 前这里是 `#AARRGGBB`，于是 Lua 里"红 + 25% 透明"（`#FF000040`）
+    /// 前这里是 `#AARRGGBB`，于是 Lua 里"红 + 25% 透明"（`#FF000040`）
     /// 被读成不透明深蓝、`#00FFCCBF` 被读成全透明——颜色悄悄错却不报错。
     #[test]
     fn parse_hex_rgba8() {
@@ -292,13 +297,13 @@ mod tests {
 
 // ─── Argb（u32，0xAARRGGBB）── 用于 DrawList，与 Python 版配置文件一致 ───
 
-/// 32 位 ARGB 颜色（0xAARRGGBB）。用于绘制指令表，与 §6 设计令牌一致。
+/// 32 位 ARGB 颜色（0xAARRGGBB）。用于绘制指令表，与设计令牌一致。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Argb(pub u32);
 
 impl Argb {
     pub const TRANSPARENT: Argb = Argb(0);
-    /// 纯黑不透明（描边出厂默认色，2026-11-26 用户拍板：文字描边未声明时取黑）。
+    /// 纯黑不透明（描边出厂默认色，用户拍板：文字描边未声明时取黑）。
     pub const BLACK: Argb = Argb(0xFF00_0000);
 
     pub fn new(a: u8, r: u8, g: u8, b: u8) -> Self {
@@ -322,7 +327,7 @@ impl Argb {
     ///
     /// ★★ 8 位串的字节顺序是 **R,G,B,A**：与 `config.json`、Lua 脚本、windui
     /// `Color::to_hex_string` 一致。这里早年写成 `#AARRGGBB`，与脚本端对不上
-    /// （`#FF000040` 读成不透明深蓝而非"红 + 25% 透明"），2026-09-25 统一改回。
+    /// （`#FF000040` 读成不透明深蓝而非"红 + 25% 透明"），统一改回。
     pub fn parse_hex(s: &str) -> Option<Argb> {
         let s = s.trim_start_matches('#');
         match s.len() {

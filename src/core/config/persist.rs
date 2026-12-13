@@ -1,4 +1,7 @@
-// 本文件由 从 config.rs 纯移动拆出（零行为改动）。
+//! 配置的读写与旧值迁移：`Config::load` / `save` / `reset_to_defaults`，
+//! 以及一串 `migrate_*`（旧结构 → 新结构，逐个幂等，重复启动不会叠加改写）。
+//!
+//! ★ 三条不变量：老配置能读（缺字段补默认、未知键忽略）、迁移只做一次、写盘失败要带路径与操作名。
 
 use std::collections::HashMap;
 use std::fs;
@@ -43,7 +46,7 @@ impl Config {
             .unwrap_or(false)
     }
 
-    /// 悬浮标是否有实际在显示的内容（帧门判据，2026-09-26 多开改造）。
+    /// 悬浮标是否有实际在显示的内容（帧门判据，多开改造）。
     ///
     /// 总闸开着但**一个启用脚本都没有** = 空转，不该让覆盖层保持唤醒。
     /// （旧版单选语义下"总闸开 = 必有 hover_type"，不存在这个中间态。）
@@ -57,21 +60,21 @@ impl Config {
     /// 各自标题栏的开关就是唯一开关，运行时的帧门/输入门/休眠判定一律以本判据为准。
     /// 历史上这里只看 `global.enabled_trail`，导致悬浮标等三张卡片的开关是「死开关」
     /// （开了没反应，覆盖层始终休眠）。
-    /// ★★ 2026-09-25：波纹/声音加了总开关（AND 闸），这里的贡献也要跟着乘上——
+    /// ★★ 波纹/声音加了总开关（AND 闸），这里的贡献也要跟着乘上——
     /// 总开关关着时，即使某键 enabled=true 也不该让覆盖层保持唤醒。
     pub fn trail_module_active(&self) -> bool {
         self.trail_visual_active()
-            // ★ 复合脚本（2026-09-26）：宿主住在 TrailModule 里，运行列表非空 = 模块
-            //   有活干。漏了这条 = 其它功能全关时只开复合脚本，覆盖层 park、帧门与
-            //   鼠标输入门全关（桥接线程把 MouseMove 整条丢弃）→「勾了没反应」。
-            //   ★★ 只按"列表非空"给的是**配置侧**的粗判据：运行期还得问一句这些脚本
-            //   到底要不要覆盖层的帧（见 `runtime::frame` 的 `composite_needs_frame`）。
+            // ★ 复合脚本：宿主住在 TrailModule 里，运行列表非空 = 模块
+            // 有活干。漏了这条 = 其它功能全关时只开复合脚本，覆盖层 park、帧门与
+            // 鼠标输入门全关（桥接线程把 MouseMove 整条丢弃）→「勾了没反应」。
+            // ★★ 只按"列表非空"给的是**配置侧**的粗判据：运行期还得问一句这些脚本
+            // 到底要不要覆盖层的帧（见 `runtime::frame` 的 `composite_needs_frame`）。
             || self.lua_ext.composite_running()
     }
 
     /// 只算**四张视觉卡片**（拖尾 / 悬浮标 / 点击效果 / 点击声音），不含复合脚本。
     ///
-    /// ★ 拆分的原因（2026-09-30 内存归因）：复合脚本里有一类是**一次性 / 开窗脚本**
+    /// ★ 拆分的原因（内存归因）：复合脚本里有一类是**一次性 / 开窗脚本**
     /// （如 `scripts/AI/ai_chat`，只声明 `schema()` + `run()`，不碰覆盖层）。它们进了
     /// `composite_active` 就会把 [`Self::trail_module_active`] 顶成 true —— 覆盖层
     /// 于是**整屏缓冲常驻 + 60fps 整屏重绘**（1920×1080 实测私有工作集 +8.8 MB），
@@ -82,13 +85,14 @@ impl Config {
     pub fn trail_visual_active(&self) -> bool {
         self.trail.trail_enabled
             || self.hover_running()
-            || (self.trail.ripple_enabled
-                && self.trail.ripple_bindings.values().any(|b| b.enabled))
+            || (self.trail.ripple_enabled && self.trail.ripple_bindings.values().any(|b| b.enabled))
             || (self.trail.sound_enabled
-                && self.trail.sound_bindings.values().any(|s| s.enabled))
-            // 迁移期的老字段也要看：老配置在第一次落盘前只有 sound_left/right_enabled。
-            || self.trail.sound_left_enabled
-            || self.trail.sound_right_enabled
+                && (self.trail.sound_bindings.values().any(|s| s.enabled)
+                    // 迁移尚未执行/新表为空时，旧左右字段仍可点亮；但必须服从总开关，
+                    // 否则用户关掉声音后旧字段会让覆盖层永远无法休眠。
+                    || (self.trail.sound_bindings.is_empty()
+                        && (self.trail.sound_left_enabled
+                            || self.trail.sound_right_enabled))))
     }
 
     /// 老配置 → 每键波纹绑定的一次性迁移：ripple_* 旧字段 → ripple_bindings。
@@ -102,7 +106,7 @@ impl Config {
         if !self.trail.ripple_bindings.is_empty() {
             return;
         }
-        // §39/§40：波纹颜色出厂统一 #FF0000，不再继承 1.0 的 ripple_*_color（黄/蓝）——
+        // /波纹颜色出厂统一 #FF0000，不再继承 1.0 的 ripple_*_color（黄/蓝）——
         // 脚本颜色参数由各 lua 的 schema 默认接管，此字段仅剩 Rust Ripple 兜底外观用。
         let size = self.trail.ripple_size;
         let duration = self.trail.ripple_duration;
@@ -130,16 +134,22 @@ impl Config {
         }
     }
 
-    /// ★ §40 一次性清洗：清空全部波纹绑定的 `script_params`（见字段注释）。
+    /// ★ 一次性清洗：清空全部波纹绑定的 `script_params`（见字段注释）。
     /// 幂等靠 `ripple_params_reset` 标记：只执行一次，之后用户调参照常持久化。
-    pub fn reset_ripple_script_params(&mut self) {
+    ///
+    /// 返回**本次是否真的执行了重置**（`true` = 标记从 false 翻成 true，需要落盘）。
+    /// 调用方（`load()`）必须把返回值 OR 进"changed"再决定 save——否则标记不落盘，
+    /// 下次启动又以 flag=false 重跑一遍、把 AI 通过 MCP 写进 `config.json` 的
+    /// `script_params` 反复清空（字段注释承诺的"只执行一次"就不成立）。
+    pub fn reset_ripple_script_params(&mut self) -> bool {
         if self.trail.ripple_params_reset {
-            return;
+            return false;
         }
         for b in self.trail.ripple_bindings.values_mut() {
             b.script_params.clear();
         }
         self.trail.ripple_params_reset = true;
+        true
     }
 
     /// 老配置 → 每键声音绑定的一次性迁移：`sound_left_*` / `sound_right_*` / 全局
@@ -184,10 +194,10 @@ impl Config {
     ///
     /// 迁移规则（对齐用户要求的三套参数）：
     /// - cursor_mode：0 → 关；1 → solid；2 → ring；3 → png（hover_enabled 同步）
-    /// - solid/ring：颜色=旧颜色**含 alpha 折成 8 位 #RRGGBBAA**（2026-10-09 修正：
-    ///   现行 schema 的透明度在颜色里，独立的 opacity 参数已删除——旧迁移播种
-    ///   6 位色 + opacity 键，脚本两者都不读，`hex_to_rgb` 对 6 位色取 a=255，
-    ///   于是每次启动都"复活"一个不透明的 #FF0000 实心圆）
+    /// - solid/ring：颜色=旧颜色**含 alpha 折成 8 位 #RRGGBBAA**（修正：
+    /// 现行 schema 的透明度在颜色里，独立的 opacity 参数已删除——旧迁移播种
+    /// 6 位色 + opacity 键，脚本两者都不读，`hex_to_rgb` 对 6 位色取 a=255，
+    /// 于是每次启动都"复活"一个不透明的 #FF0000 实心圆）
     /// - png：缩放=1.0（旧迁移写的 size 键 schema 里根本没有）、透明度沿用
     pub fn migrate_hover_settings(&mut self) {
         if !self.trail.hover_params.is_empty() {
@@ -226,9 +236,9 @@ impl Config {
             ("png".to_string(), png),
         ]);
         // ★ cursor_mode 只在**非零**（老配置真的开了悬浮标）时才接管开关与类型。
-        //   新架构落盘的配置里 cursor_mode 是不再更新的遗留快照（UI 从不写它，
-        //   见 ui/model/tests_more.rs 的架构注记），拿它覆盖 hover_enabled 会把用户开着的悬浮标
-        //   在每次启动时静默关掉（磁盘 true → 内存 false，日志里"enabled=false"）。
+        // 新架构落盘的配置里 cursor_mode 是不再更新的遗留快照（UI 从不写它，
+        // 见 ui/model/tests_more.rs 的架构注记），拿它覆盖 hover_enabled 会把用户开着的悬浮标
+        // 在每次启动时静默关掉（磁盘 true → 内存 false，日志里"enabled=false"）。
         match self.trail.cursor_mode {
             3 => {
                 self.trail.hover_type = "png".to_string();
@@ -249,13 +259,13 @@ impl Config {
     /// 虚拟键盘方案迁移。
     ///
     /// 1. 旧配置里方案名 `"default"`（改名前的默认方案）一律 → `"ansi_104_dark"`：该方案只是
-    ///    改了配色的纯样式方案；2.3.0 起该 id 已被 `vk_config::migrate_style` 续迁到
-    ///    布局 `ansi_104` + 风格 `ansi_dual`，不再依赖内嵌兜底（注记）。
+    /// 改了配色的纯样式方案；该 id 已被 `vk_config::migrate_style` 续迁到
+    /// 布局 `ansi_104` + 风格 `ansi_dual`，不再依赖内嵌兜底（注记）。
     /// 2. 只保留**当前所选方案**的一整套控件值：老配置若累积了多套（每个用过的方案都记了
-    ///    一组），这里把非当前方案的键全部清掉 —— 配置只留"哪种方案 + 一整套该方案的配置"，
-    ///    不出现字段爆炸（见请求 2）。落盘端 `PanelModel::apply_to` 也只会写当前方案那一个键。
+    /// 一组），这里把非当前方案的键全部清掉 —— 配置只留"哪种方案 + 一整套该方案的配置"，
+    /// 不出现字段爆炸（见请求 2）。落盘端 `PanelModel::apply_to` 也只会写当前方案那一个键。
     pub fn migrate_vk_layout(&mut self) {
-        // 2026-10-08：四套外来样式方案按「几何前缀_样式」规则改名（文件名即方案 id），
+        // 四套外来样式方案按「几何前缀_样式」规则改名（文件名即方案 id），
         // 旧配置里的旧方案名在这里迁到新名（部分新名方案的文件已退役出 assets，由 registry 的内置 legacy 承接）。
         let mut old_layout_name = None;
         if let Some(new) = match self.virtual_keyboard.layout.as_str() {
@@ -269,16 +279,16 @@ impl Config {
             old_layout_name = Some(self.virtual_keyboard.layout.clone());
             self.virtual_keyboard.layout = new.to_string();
         }
-        // ★ 2026-11-28 修正：旧版无条件 `retain(|k| k == cur)` 会在**每次启动**
+        // ★ 不能无条件 `retain(|k| k == cur)` 会在**每次启动**
         // 删掉所有非当前布局的 params 桶——与 `VirtualKeyboardSettings::params`
         // 字段注释的承诺（"每个布局各存一桶、互不干涉，切换布局不重置别的布局"）
         // 直接冲突：用户切到 B、重启、切回 A 时 A 的窗口项已经没了。
         // 只需清掉**本次真正改过名的旧方案桶**（legacy rename 一次性的）。
-        // ★★ 2026-11-28 二次修正（14.txt 外审）：改名时不能把旧桶**一删了之**——
-        //   下游 `migrate_style`（lib.rs 在 Config::load 之后调用）读的是
-        //   `params[layout]`（改名后的新 ID）。旧桶里 2.2 用户改过的配色若在此丢掉，
-        //   migrate_style 读到空桶，配色静默回退。正确做法：把旧桶的值**搬进新桶**
-        //   再删旧桶；新桶已有同名键时以新桶为准（幂等，且新值优先于 migration 残留）。
+        // ★★ 二次修正：改名时不能把旧桶**一删了之**——
+        // 下游 `migrate_style`（lib.rs 在 Config::load 之后调用）读的是
+        // `params[layout]`（改名后的新 ID）。旧桶里 2.2 用户改过的配色若在此丢掉，
+        // migrate_style 读到空桶，配色静默回退。正确做法：把旧桶的值**搬进新桶**
+        // 再删旧桶；新桶已有同名键时以新桶为准（幂等，且新值优先于 migration 残留）。
         if let Some(old) = old_layout_name {
             if let Some(old_bucket) = self.virtual_keyboard.params.remove(&old) {
                 let new_id = self.virtual_keyboard.layout.clone();
@@ -298,9 +308,9 @@ impl Config {
     ///
     /// - `off` → `off`（原样）。
     /// - `spectral` / `rnnoise` → `medium`（RNNoise 默认强度；旧强度字段已并入取值，这里不再
-    ///   区分，避免引入一个只在迁移时用的临时字段）。
+    /// 区分，避免引入一个只在迁移时用的临时字段）。
     /// - `gate` → `medium`：噪声门已被删除，其「切掉说话间隙」的能力本就被 RNNoise 覆盖，
-    ///   直接并入中等强度最贴近用户原意（想降噪，而不是想完全关掉）。
+    /// 直接并入中等强度最贴近用户原意（想降噪，而不是想完全关掉）。
     /// - 其它（手滑写错、未来未知值）→ `off`，安全兜底。
     ///
     /// 删除的 `noise_gate` 字段在反序列化时被忽略（本结构体没开 `deny_unknown_fields`），
@@ -314,7 +324,7 @@ impl Config {
         };
     }
 
-    /// 录屏分辨率档**显示顺序**调整的一次性迁移（2026-09-30）：
+    /// 录屏分辨率档**显示顺序**调整的一次性迁移：
     /// 旧顺序 `原始 / 1080p / 720p / 1440p / 2160p`（下标 0/1/2/3/4）→
     /// 新顺序 `原始 / 720p / 1080p / 1440p / 2160p`。
     ///
@@ -337,7 +347,7 @@ impl Config {
         self.record.resolution = new.min(RECORD_RESOLUTION_LABELS.len() as u32 - 1);
     }
 
-    /// Lua 出厂脚本 id 的一次性迁移（2026-09-26）：脚本最终归档在 **`assets/lua/scripts/`**
+    /// Lua 出厂脚本 id 的一次性迁移：脚本最终归档在 **`assets/lua/scripts/`**
     /// （通用扩展脚本统一放这一个文件夹，id = `scripts/<英文文件名>`）。当天先后迭代过
     /// 四版形态（裸中文名、中文功能文件夹、`script/<名>/<名>` 双层、根目录平铺），
     /// 四者的存量 id 都要能迁移到终态。
@@ -347,7 +357,7 @@ impl Config {
     /// 三处的旧 id 一并改成新 id，幂等（改名后旧键不复存在，下次调用零改动）。
     /// 只认**出厂脚本**的旧名；用户自己放的自定义脚本 id 不动（没有标准答案）。
     pub fn migrate_lua_script_folders(&mut self) {
-        /// (旧 id, 新 id) —— 出厂脚本 2026-09-26 归档对照表（终态 = `scripts/<名>`）。
+        /// (旧 id, 新 id) —— 出厂脚本归档对照表（终态 = `scripts/<名>`）。
         const RENAMES: [(&str, &str); 18] = [
             // 出厂最初的裸中文名。
             ("统一音效", "KeySound/unified_sound"),
@@ -370,7 +380,7 @@ impl Config {
             // 当天中间版③：根目录平铺裸名。
             ("unified_sound", "KeySound/unified_sound"),
             ("class_sound", "KeySound/class_sound"),
-            // 2026-10-30 从通用 scripts/ 迁到键音专属目录；旧终态 id 也要接力。
+            // 从通用 scripts/ 迁到键音专属目录；旧终态 id 也要接力。
             ("scripts/unified_sound", "KeySound/unified_sound"),
             ("scripts/class_sound", "KeySound/class_sound"),
             ("image_info", "scripts/image_report"),
@@ -408,14 +418,14 @@ impl Config {
         }
     }
 
-    /// 拆开「截图」与「截图并贴图」的**撞弦**（2026-09-23）。
+    /// 拆开「截图」与「截图并贴图」的**撞弦**。
     ///
     /// 见 `runtime::resolve_snap_hotkey`：判定是"本体优先"，所以当 `hotkey`
     /// 恰好等于 `with_ctrl(hotkey_pin)` 时，"截图并贴图"的 Ctrl 变体被截图本体整条抢走
     /// —— 用户怎么按都落到"纯截图"，而他想要的编辑态一次都拿不到。这种组合不可能是本意，
     /// 一律把截图键清空停用（并记日志），让「截图并贴图」的两条路都通。
     ///
-    /// ★ 2026-09-26 起出厂快捷键全留空，出厂配置不再可能撞弦；这里只处理**用户自己配出来**
+    /// ★ 起出厂快捷键全留空，出厂配置不再可能撞弦；这里只处理**用户自己配出来**
     /// 的撞弦（典型病例：`hotkey = Ctrl+F3` + `hotkey_pin = F3`）。还原目标也顺势从
     /// "出厂键位"改成"清空停用"——出厂已无键位可还原，且替用户硬塞一把键同样是不打招呼的改动。
     pub fn migrate_snap_hotkey_shadowing(&mut self) {
@@ -440,9 +450,9 @@ impl Config {
         self.screenshot.hotkey = fallback;
     }
 
-    /// ★ 全局热键的**裸键清洗**（2026-10-01）：加载后把不合 `global_safe` 的全局键位
-    ///   清空停用并留 warn。捕获路径（面板）已经拦住新值，这里兜住**手改 config.json**
-    ///   的存量——用户拿记事本把截图键写成 `A`，重启后那把键必须失效而不是"打字就截图"。
+    /// ★ 全局热键的**裸键清洗**：加载后把不合 `global_safe` 的全局键位
+    /// 清空停用并留 warn。捕获路径（面板）已经拦住新值，这里兜住**手改 config.json**
+    /// 的存量——用户拿记事本把截图键写成 `A`，重启后那把键必须失效而不是"打字就截图"。
     ///
     /// 标注态工具键（`drawing.hotkeys` 里的 `1`..`9`/`0`）**不清洗**——它们只在标注
     /// 开着时生效，裸键是设计意图；两把 toggle（`draw_hk_screen`/`draw_hk_white`）
@@ -542,7 +552,8 @@ impl Config {
     }
 
     /// 读盘。文件不存在 → 用默认值并立刻写盘。
-    /// 解析失败 → 把坏文件重命名为 `.bak-<时间戳>`，用默认值。
+    /// 解析失败 → 先把坏文件重命名为 `.bak-<时间戳>`，确认备份成功后才用默认值并落盘；
+    /// 备份失败则返回错误，由调用方进入只读模式，绝不能用默认值覆盖未备份的原文件。
     /// 老口径 `#AARRGGBB` → 新口径 `#RRGGBBAA`（首字节的 alpha 移到末尾）。
     ///
     /// 只接受 8 位纯 hex；6 位 `#RRGGBB` 在两种口径下等价，返回 None（不改动）。
@@ -591,6 +602,72 @@ impl Config {
         true
     }
 
+    /// `desk_pet` → `keyboard_pet`（含 `ui.expanded` 里的两张卡 id）。
+    ///
+    /// ★ 在 **JSON 层**做而不是只靠 serde alias：alias 能把旧键读进来，但下一次
+    /// `save()` 会写出新键、旧键残留成"看着还在用其实没人读"的噪音；展开态的
+    /// 两张卡 id 是 `CARD_IDS` 的落盘键，serde 根本不认识"改名前的 id"，不迁
+    /// 就会静默丢掉用户的折叠现场。两个都在这里一次搬完，返回是否改动。
+    pub(crate) fn migrate_keyboard_pet_namespace(v: &mut Value) -> bool {
+        let Some(obj) = v.as_object_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        if let Some(old) = obj.remove("desk_pet") {
+            // 两边都在时以新键为准：用户/手工改配置造成的冲突不该反过来被旧键覆盖。
+            obj.entry("keyboard_pet").or_insert(old);
+            changed = true;
+        }
+        if let Some(expanded) = obj
+            .get_mut("ui")
+            .and_then(Value::as_object_mut)
+            .and_then(|ui| ui.get_mut("expanded"))
+            .and_then(Value::as_object_mut)
+        {
+            for (old, new) in [
+                ("desk_pet", "keyboard_pet"),
+                ("desk_pet.parts", "keyboard_pet.parts"),
+            ] {
+                if let Some(val) = expanded.remove(old) {
+                    expanded.entry(new).or_insert(val);
+                    changed = true;
+                }
+            }
+        }
+        // 资产统一改名 `default`（2026-12-09）：老配置里的随包 id 换成同名新 id，
+        // 用户自己放的第三方文件名一个不动。空串是历史"跟随包"口径，也归到 default。
+        // 只认**确切的旧随包名**，不碰用户自建的同名之外方案。
+        if let Some(pet) = obj.get_mut("keyboard_pet").and_then(Value::as_object_mut) {
+            for (key, old) in [
+                ("skin", "tee-default"),
+                ("layout", "game"),  // 随包 game 布局：2026-12-09 恢复为桌宠出厂方案，空串归到它
+                ("behavior", "calm"),
+                ("weapon_sheet", "ddnet"),
+                ("emote_sheet", "ddnet"),
+                ("particle_sheet", "ddnet"),
+            ] {
+                let is_old = pet
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| v.is_empty() || v == old);
+                if is_old {
+                    let new: &str = if key == "layout" { "game" } else { "default" };
+                    // 同值不置 changed：幂等要求第二次迁移不再报告改动（命名空间测试钉这条）。
+                    // 2026-12-09 定稿：layout 的随包 id 仍是 `game`（桌宠出厂方案），
+                    // 空串归一到它；game→game 同值，不触发写盘。
+                    if pet.get(key).and_then(Value::as_str) != Some(new) {
+                        pet.insert(key.to_string(), Value::String(new.to_string()));
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            log::info!("config.json 的键盘桌宠配置已迁移（命名空间 / 随包资产 id → default）");
+        }
+        changed
+    }
+
     /// 递归轮转 JSON 里的颜色串，返回改动处数。
     pub(crate) fn migrate_color_hex_in_value(v: &mut Value, n: &mut usize) {
         match v {
@@ -617,6 +694,31 @@ impl Config {
         }
     }
 
+    /// 解析失败时先备份原文件。备份失败必须向上返回，不能继续默认落盘。
+    fn backup_unreadable(path: &Path) -> Result<PathBuf> {
+        let ts = chrono::Local::now().format("%Y%m%d%H%M%S");
+        let mut bak = path.with_extension(format!("json.bak-{ts}"));
+        // 同一秒内连续坏文件不应互相覆盖备份；极端碰撞再追加序号。
+        let mut seq = 0u32;
+        while bak.exists() {
+            seq += 1;
+            bak = path.with_extension(format!("json.bak-{ts}-{seq}"));
+        }
+        fs::rename(path, &bak)
+            .map_err(|e| CurSeenError::io_at(path, "备份坏配置（rename 到 .bak）", e))?;
+        log::warn!("坏配置已备份到 {}", bak.display());
+        Ok(bak)
+    }
+
+    /// 带新口径迁移标记的出厂配置。
+    fn fresh_default() -> Config {
+        Config {
+            color_hex_v2: true,
+            resolution_order_v2: true,
+            ..Config::default()
+        }
+    }
+
     pub fn load() -> Result<Config> {
         let path = Self::config_path();
         if !path.exists() {
@@ -629,125 +731,150 @@ impl Config {
             cfg.save()?;
             return Ok(cfg);
         }
-        match fs::read_to_string(&path) {
-            Ok(s) => match serde_json::from_str::<Value>(&s) {
-                Ok(mut v) => {
-                    // ★ 一次性迁移：8 位颜色串 #AARRGGBB → #RRGGBBAA。
-                    //   在 **JSON 层**做，只动文件里真实存在的键 —— serde 为缺字段补的
-                    //   出厂默认值（已是新口径）不会经过这里，不会被误轮转。
-                    let mut migrated =
-                        if v.get("color_hex_v2").and_then(Value::as_bool) == Some(true) {
-                            false
-                        } else {
-                            let mut n = 0usize;
-                            Self::migrate_color_hex_in_value(&mut v, &mut n);
-                            if let Some(obj) = v.as_object_mut() {
-                                obj.insert("color_hex_v2".into(), Value::Bool(true));
-                            }
-                            if n > 0 {
-                                log::warn!(
-                                    "config.json 里的 8 位颜色串已按 #RRGGBBAA 重排（{n} 处）：\
-                             旧口径 #AARRGGBB 会让颜色悄悄变错（如 #FF000040 被读成深蓝）"
-                                );
-                            }
-                            n > 0
-                        };
-                    // ★ 三选一迁移（B15）：旧的 live.enabled / live.browser 两个布尔 →
-                    //   live.mode。只在 `mode` 键**不存在**时做（幂等靠这个键）；两个都开着
-                    //   的（面板曾允许）按更"隐形"的浏览器源收口——它不在桌面上出现任何窗。
-                    migrated |= Self::migrate_live_mode(&mut v);
-                    match serde_json::from_value::<Config>(v) {
-                        Ok(mut cfg) => {
-                            // 老配置迁移：cursor_* → 悬浮标；ripple_* → 每键波纹；sound_* → 每键声音
-                            cfg.migrate_hover_settings();
-                            cfg.migrate_ripple_bindings();
-                            cfg.migrate_sound_bindings();
-                            cfg.migrate_vk_layout();
-                            cfg.migrate_denoise();
-                            // §脚本归档（2026-09-26）：出厂脚本搬进功能子文件夹，旧裸名 id 改写。
-                            cfg.migrate_lua_script_folders();
-                            // §40：波纹脚本参数一次性重置（清除历史播种的毒值，见字段注释）。
-                            cfg.reset_ripple_script_params();
-                            // ★ 截图两把键的"按住 Ctrl 进编辑态"这一路：撞弦的拆开，没有变体的报一句。
-                            //   两者都只影响这一个效果，症状又恰好是"没反应"，不在这里说一声，
-                            //   就再也没有别的地方会说了。
-                            cfg.migrate_snap_hotkey_shadowing();
-                            // ★ 全局热键的裸键清洗（2026-10-01）：手改 config.json 塞进来的
-                            //   裸键在这里兜住（面板捕获路径另有拦截，见 try_capture_hotkey）。
-                            cfg.sanitize_global_hotkeys();
-                            for name in cfg.snap_keys_missing_ctrl_variant() {
-                                log::warn!(
-                                    "{name} 的规格里已含 Ctrl，拼不出 Ctrl 变体 —— \
-                                 这把键进不了截图编辑态（按住 Ctrl 不会多出任何效果）。\
-                                 想用它编辑，换一个不含 Ctrl 的键即可（如出厂值）"
-                                );
-                            }
-                            // ★ 迁移过就必须立刻落盘：幂等靠文件里的标记（color_hex_v2 /
-                            //   resolution_order_v2）。分辨率档顺序调整（2026-09-30）只在老配置
-                            //   （无 `resolution_order_v2` 标记）上做一次，避免把新口径的 `1`(720p)
-                            //   误映射成 `2`(1080p)。
-                            let mut changed = migrated;
-                            if !cfg.resolution_order_v2 {
-                                cfg.migrate_resolution_order();
-                                cfg.resolution_order_v2 = true;
-                                changed = true;
-                            }
-                            if changed {
-                                let _ = cfg.save();
-                            }
-                            Ok(cfg)
-                        }
-                        Err(e) => {
-                            log::error!("config.json 解析失败: {e}");
-                            let ts = chrono::Local::now().format("%Y%m%d%H%M%S");
-                            let bak = path.with_extension(format!("json.bak-{ts}"));
-                            let _ = fs::rename(&path, &bak);
-                            log::info!("已备份坏文件到 {}", bak.display());
-                            // ★ 兜底用的出厂配置本就是新口径：标记必须置位并立刻落盘，
-                            //   否则这份默认值（含 7 处 8 位色）下次 load 会被当旧口径轮转。
-                            let cfg = Config {
-                                color_hex_v2: true,
-                                ..Config::default()
-                            };
-                            let _ = cfg.save();
-                            Ok(cfg)
-                        }
-                    }
+        // ★ 读取重试（CP1）：同步盘 / 杀软短暂独占文件时 `read_to_string` 会失败。
+        // 读取失败与"解析失败"是两回事——后者已有备份+回落出厂值的完整处理，前者若
+        // 直接冒泡到 `lib.rs` 的 `unwrap_or_default()`，回落出的**无标记**默认值会被
+        // 后续任何一次 `save()` 写回，覆盖用户的原配置且不留备份。重试 3 次（100ms）
+        // 覆盖短暂独占；仍失败由调用方决定是否置只读模式（见 `set_config_read_only`）。
+        let mut text = None;
+        let mut last_err = None;
+        for attempt in 0..3 {
+            match fs::read_to_string(&path) {
+                Ok(s) => {
+                    text = Some(s);
+                    break;
                 }
                 Err(e) => {
-                    log::error!("config.json 不是合法 JSON: {e}");
-                    let ts = chrono::Local::now().format("%Y%m%d%H%M%S");
-                    let bak = path.with_extension(format!("json.bak-{ts}"));
-                    let _ = fs::rename(&path, &bak);
-                    log::info!("已备份坏文件到 {}", bak.display());
-                    // 同上：出厂兜底配置必须带新口径标记（见上一段注释）。
-                    let cfg = Config {
-                        color_hex_v2: true,
-                        ..Config::default()
-                    };
-                    let _ = cfg.save();
-                    Ok(cfg)
+                    last_err = Some(e);
+                    if attempt + 1 < 3 {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
                 }
-            },
-            // ★ 带上路径与操作名：`From<io::Error>` 的自动转换在这里会把"读的是
-            //   config.json"这件事抹掉，日志里只剩 `io error: ...`。
-            Err(e) => Err(CurSeenError::io_at(&path, "read", e)),
+            }
+        }
+        let s = match text {
+            Some(s) => s,
+            None => {
+                // 循环跑满 3 次仍失败 ⇒ last_err 必为 Some；这里仍不写 `expect`
+                // （生产数据路径上禁 panic），缺错对象时给一个明确的 IO 错误。
+                let err = last_err.unwrap_or_else(|| std::io::Error::other("配置读取重试耗尽"));
+                return Err(CurSeenError::io_at(&path, "read（已重试 3 次）", err));
+            }
+        };
+        match serde_json::from_str::<Value>(&s) {
+            Ok(mut v) => {
+                // ★ 一次性迁移：8 位颜色串 #AARRGGBB → #RRGGBBAA。
+                // 在 **JSON 层**做，只动文件里真实存在的键 —— serde 为缺字段补的
+                // 出厂默认值（已是新口径）不会经过这里，不会被误轮转。
+                let mut migrated = if v.get("color_hex_v2").and_then(Value::as_bool) == Some(true) {
+                    false
+                } else {
+                    let mut n = 0usize;
+                    Self::migrate_color_hex_in_value(&mut v, &mut n);
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("color_hex_v2".into(), Value::Bool(true));
+                    }
+                    if n > 0 {
+                        log::warn!(
+                            "config.json 里的 8 位颜色串已按 #RRGGBBAA 重排（{n} 处）：\
+                             旧口径 #AARRGGBB 会让颜色悄悄变错（如 #FF000040 被读成深蓝）"
+                        );
+                    }
+                    n > 0
+                };
+                // ★ 三选一迁移：旧的 live.enabled / live.browser 两个布尔 →
+                // live.mode。只在 `mode` 键**不存在**时做（幂等靠这个键）；两个都开着
+                // 的（面板曾允许）按更"隐形"的浏览器源收口——它不在桌面上出现任何窗。
+                migrated |= Self::migrate_live_mode(&mut v);
+                migrated |= Self::migrate_keyboard_pet_namespace(&mut v);
+                match serde_json::from_value::<Config>(v) {
+                    Ok(mut cfg) => {
+                        // 老配置迁移：cursor_* → 悬浮标；ripple_* → 每键波纹；sound_* → 每键声音
+                        cfg.migrate_hover_settings();
+                        cfg.migrate_ripple_bindings();
+                        cfg.migrate_sound_bindings();
+                        cfg.migrate_vk_layout();
+                        cfg.migrate_denoise();
+                        // 脚本归档：出厂脚本搬进功能子文件夹，旧裸名 id 改写。
+                        cfg.migrate_lua_script_folders();
+                        // 波纹脚本参数一次性重置（清除历史播种的毒值，见字段注释）。
+                        // ★ 捕获返回值：标记从 false→true 也是一次"脏"，必须落盘，
+                        // 否则每次启动都重跑、把直写进 config.json 的参数反复清空。
+                        let ripple_reset = cfg.reset_ripple_script_params();
+                        // ★ 截图两把键的"按住 Ctrl 进编辑态"这一路：撞弦的拆开，没有变体的报一句。
+                        // 两者都只影响这一个效果，症状又恰好是"没反应"，不在这里说一声，
+                        // 就再也没有别的地方会说了。
+                        cfg.migrate_snap_hotkey_shadowing();
+                        // ★ 全局热键的裸键清洗：手改 config.json 塞进来的
+                        // 裸键在这里兜住（面板捕获路径另有拦截，见 try_capture_hotkey）。
+                        cfg.sanitize_global_hotkeys();
+                        for name in cfg.snap_keys_missing_ctrl_variant() {
+                            log::warn!(
+                                "{name} 的规格里已含 Ctrl，拼不出 Ctrl 变体 —— \
+                                 这把键进不了截图编辑态（按住 Ctrl 不会多出任何效果）。\
+                                 想用它编辑，换一个不含 Ctrl 的键即可（如出厂值）"
+                            );
+                        }
+                        // ★ 迁移过就必须立刻落盘：幂等靠文件里的标记（color_hex_v2 /
+                        // resolution_order_v2）。分辨率档顺序调整只在老配置
+                        // （无 `resolution_order_v2` 标记）上做一次，避免把新口径的 `1`(720p)
+                        // 误映射成 `2`(1080p)。
+                        let mut changed = migrated || ripple_reset;
+                        if !cfg.resolution_order_v2 {
+                            cfg.migrate_resolution_order();
+                            cfg.resolution_order_v2 = true;
+                            changed = true;
+                        }
+                        if changed {
+                            let _ = cfg.save();
+                        }
+                        Ok(cfg)
+                    }
+                    Err(e) => {
+                        log::error!("config.json 解析失败: {e}");
+                        Self::backup_unreadable(&path)?;
+                        // 备份成功后才允许出厂默认值落盘；保存失败只影响本次默认配置，
+                        // 原坏文件已经安全改名，不会再被覆盖。
+                        let cfg = Self::fresh_default();
+                        if let Err(save_err) = cfg.save() {
+                            log::error!("坏配置已备份，但默认配置写盘失败：{save_err}");
+                        }
+                        Ok(cfg)
+                    }
+                }
+            }
+            Err(e) => {
+                log::error!("config.json 不是合法 JSON: {e}");
+                Self::backup_unreadable(&path)?;
+                let cfg = Self::fresh_default();
+                if let Err(save_err) = cfg.save() {
+                    log::error!("坏配置已备份，但默认配置写盘失败：{save_err}");
+                }
+                Ok(cfg)
+            }
         }
     }
 
     /// 写盘。**耐久原子写**：临时文件 → 文件 fsync → 原子替换 → 父目录 fsync。
     ///
-    /// 四步缺一不可（总纲 §7.2）：
-    ///   ① 写临时文件——直接覆写的话，写到一半断电就留下一个 0 字节的 `config.json`；
-    ///   ② **文件 fsync**——`rename` 只保证"目录项原子切换"，不保证数据已落盘，
-    ///      少了这步断电后可能读到新名字 + 旧内容/半截内容；
-    ///   ③ `rename` 覆盖（同分区原子替换，Windows 上即 `MoveFileEx(REPLACE_EXISTING)`）；
-    ///   ④ **父目录 fsync**——让 ③ 这个目录项本身也落盘。
+    /// 四步缺一不可（设计总纲）：
+    /// ① 写临时文件——直接覆写的话，写到一半断电就留下一个 0 字节的 `config.json`；
+    /// ② **文件 fsync**——`rename` 只保证"目录项原子切换"，不保证数据已落盘，
+    /// 少了这步断电后可能读到新名字 + 旧内容/半截内容；
+    /// ③ `rename` 覆盖（同分区原子替换，Windows 上即 `MoveFileEx(REPLACE_EXISTING)`）；
+    /// ④ **父目录 fsync**——让 ③ 这个目录项本身也落盘。
     ///
     /// ★ 第 ④ 步由 [`set_dir_sync`] 注入：`core` 不得碰 Win32（分层硬规则），而目录
-    ///   fsync 必须 `CreateFileW` + `GENERIC_WRITE`。**未注册时跳过**——目录项丢了
-    ///   只是"回到上一版配置"，而第 ①② 步保证了它永远是**完整的一版**，不会损坏。
+    /// fsync 必须 `CreateFileW` + `GENERIC_WRITE`。**未注册时跳过**——目录项丢了
+    /// 只是"回到上一版配置"，而第 ①② 步保证了它永远是**完整的一版**，不会损坏。
     pub fn save(&self) -> Result<()> {
+        // ★ 只读模式（CP1）：`Config::load()` 读取失败且重试耗尽时由调用方置位。
+        // 此时内存里可能是回落的出厂值，写回去会覆盖用户原配置且不留备份——
+        // 宁可本次会话不落盘（改动只活在内存、退出即失），也不毁用户的文件。
+        if super::config_read_only() {
+            log::warn!("配置处于只读模式（读取失败），本次 save 跳过写盘以保护原配置");
+            return Ok(());
+        }
         let dir = Self::config_dir();
         let path = Self::config_path();
         let json = serde_json::to_string_pretty(self)?;
@@ -763,7 +890,7 @@ impl Config {
         fs::create_dir_all(dir).map_err(|e| CurSeenError::io_at(dir, "create_dir_all", e))?;
         let tmp = path.with_extension("json.tmp");
         // ① + ②：同一个句柄写完立刻 fsync（`File::sync_all` 需要写权限，
-        //    所以这里用 `OpenOptions::write` 而不是 `fs::write`）。
+        // 所以这里用 `OpenOptions::write` 而不是 `fs::write`）。
         {
             use std::io::Write;
             let mut f = fs::OpenOptions::new()
@@ -788,31 +915,6 @@ impl Config {
         Ok(())
     }
 
-    /// 深路径覆值 + 立刻保存。
-    pub fn set_and_save(&mut self, path: &[&str], value: serde_json::Value) -> Result<()> {
-        // 空路径会让下面 `path.len() - 1` 在 usize 下溢 panic；显式挡掉。
-        if path.is_empty() {
-            return Err(CurSeenError::Config("set_and_save: empty path".into()));
-        }
-        let mut current = serde_json::to_value(&*self)?;
-        let mut obj = current.as_object_mut().ok_or_else(|| {
-            CurSeenError::Config("set_and_save: config root is not object".into())
-        })?;
-        let last = path.len() - 1;
-        for key in &path[..last] {
-            obj = obj
-                .entry(*key)
-                .or_insert_with(|| serde_json::json!({}))
-                .as_object_mut()
-                .ok_or_else(|| {
-                    CurSeenError::Config(format!("set_and_save: {key} is not object"))
-                })?;
-        }
-        obj.insert(path[last].to_string(), value);
-        *self = serde_json::from_value(current)?;
-        self.save()
-    }
-
     /// 恢复默认。
     pub fn reset_to_defaults() -> Result<Config> {
         let path = Self::config_path();
@@ -820,7 +922,7 @@ impl Config {
             fs::remove_file(&path)?;
         }
         // ★ 与 `load()` 新建配置同一纪律：出厂值本身就是新口径，两个迁移标记必须
-        //   置位，否则下次 load 会把 8 位颜色当旧口径再轮转一遍（画笔 1 变全透明）。
+        // 置位，否则下次 load 会把 8 位颜色当旧口径再轮转一遍（画笔 1 变全透明）。
         let cfg = Config {
             color_hex_v2: true,
             resolution_order_v2: true,

@@ -50,6 +50,13 @@ canvas{display:block;touch-action:none;image-rendering:pixelated}
    只留 1px 细边框用来界定图的范围。 */
 #stage{border:1px solid var(--line);border-radius:0;background:#fbfbf9;margin:auto}
 canvas:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* 三个保存入口：选区=虚拟键盘键帽；皮肤=桌宠整图；全部=zip。 */
+.saves{display:flex;gap:6px;align-items:center;flex-shrink:0}
+.saves button{font:14px var(--ui-font);padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink);cursor:pointer}
+.saves button:hover:not(:disabled){background:var(--accentbg)}
+.saves button:disabled{opacity:.45;cursor:not-allowed}
+.saves #btnSaveAll{border-color:var(--accent);color:var(--accent)}
 .center-foot{flex:none;margin-top:8px;padding-top:10px;display:flex;justify-content:space-between;align-items:flex-end;gap:10px;flex-wrap:wrap}
 /* 三工具统一：底部操作按钮同高（与地图工具同款）。 */
 .center-foot button{height:38px;padding:0 18px;font-size:14px}
@@ -179,7 +186,11 @@ canvas:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
         </div>
         <div class="hint" style="font-size:12px">请保存到 <code>.\assets\VirtualKeyboards\styles\skin-ddnet</code>（相对 exe 目录）</div>
       </div>
-      <button class="primary" id="btnSave" disabled>另存为…</button>
+      <div class="saves">
+        <button id="btnSave" disabled title="裁切当前选框，存成键帽 PNG，给虚拟键盘皮肤用">保存选区</button>
+        <button id="btnSaveSkin" disabled title="整张 2:1 图集原图，有 UHD 自动用 UHD，给键盘桌宠用">保存皮肤</button>
+        <button id="btnSaveAll" title="按官方索引抓全部皮肤（有 UHD 优先），浏览器内打包 skins.zip">保存全部皮肤…</button>
+      </div>
     </div>
   </div>
 </div>
@@ -410,7 +421,7 @@ function loadOfficial(r){
     // url = 真正命中的那个地址（旧版一律记候选表第 1 条，回退命中时 info 里是个 404 链接）。
     S.current={name,creator:r[1]||'',lic:r[2],raw:r[6]||'',date:r[5]||'',url};
     acceptImage(img,url,name+'.png');renderInfo();
-    $('btnSave').disabled=false;status('已加载 '+name);
+    $('btnSave').disabled=false;$('btnSaveSkin').disabled=false;status('已加载 '+name);
   };
   const hit=origCache.get(name);
   if(hit){apply(hit.img,hit.url);return;}
@@ -575,7 +586,7 @@ function setSel(patch){
   S.sel={x,y,s};syncSel();scheduleDraw();
 }
 function syncSel(){
-  $('btnSave').disabled=!S.img;
+  $('btnSave').disabled=!S.img;$('btnSaveSkin').disabled=!S.img;
 }
 /* 默认选区落在 2:1 图集的**身体分区**（DDNet 官方分区：256 图集下 96×96）。 */
 function defaultSel(img){
@@ -681,7 +692,7 @@ function loadFile(f){
     const base=(f.name||'skin').replace(/\.[^.]+$/,'');
     acceptImage(img,'本地文件：'+f.name,base+'.png');
     $('localName').textContent=f.name;renderInfo();
-    $('btnSave').disabled=false;status('已载入 '+f.name);
+    $('btnSave').disabled=false;$('btnSaveSkin').disabled=false;status('已载入 '+f.name);
   };
   img.onerror=()=>{status('图片解码失败：'+f.name,'error');URL.revokeObjectURL(url);};
   img.src=url;
@@ -752,6 +763,138 @@ $('btnSave').onclick=async()=>{
     if(n==='SecurityError')status('导出失败：画布被跨域限制污染。请把这张皮肤另存到本地后用「本地 PNG」导入再导出。','error');
     else status('导出失败：'+((e&&e.message)||e),'error');
   }finally{btn.disabled=!S.img;}
+};
+
+/* ---------- 整图保存 / 全部打包 ----------
+   选区保存给虚拟键盘键帽；整图保存给键盘桌宠（一张 2:1 图集，丢进
+   assets/KeyboardPet/skins/ 即换形象）；全部打包给离线留档。
+   原图带 Access-Control-Allow-Origin: *，浏览器可直取字节，不经本地代理。
+   高清优先已由 skinUrls(r) 的第一个候选保证（r[4]===1 时先试 uhd/）。 */
+
+/* 下载 Blob：优先 showSaveFilePicker 让用户选位置，回退 <a download>。 */
+async function saveBlob(blob,name,desc){
+  const clean=String(name||'skin.png').replace(/[\\/:*?"<>|]/g,'_');
+  if(window.showSaveFilePicker){
+    try{
+      const h=await window.showSaveFilePicker({suggestedName:clean,
+        types:[{description:desc||'PNG 图片',accept:{'image/png':['.png']}}]});
+      const w=await h.createWritable();await w.write(blob);await w.close();
+      return h.name;
+    }catch(e){if(e&&e.name==='AbortError')return null;/* 其余落回下载 */}
+  }
+  const a=document.createElement('a'),u=URL.createObjectURL(blob);
+  a.href=u;a.download=clean;a.click();setTimeout(()=>URL.revokeObjectURL(u),4000);
+  return clean;
+}
+
+/* 在线整图：直接取原 URL 的字节（不重编码，保真 + 自带元数据）；本地图走 canvas。 */
+async function wholeSkinBlob(){
+  if(!S.img)throw new Error('没有已加载的皮肤');
+  const c=S.current;
+  let blob;
+  if(c&&c.url&&/^https?:/.test(c.url)){
+    const r=await fetch(c.url,{cache:'no-store'});
+    if(!r.ok)throw new Error('原图取回失败（HTTP '+r.status+'）');
+    blob=await r.blob();
+  }else{
+    blob=await new Promise((resolve,reject)=>{
+      try{S.img.toBlob?.(b=>b?resolve(b):reject(new Error('编码失败')),'image/png');}
+      catch(e){reject(e);}
+    });
+  }
+  if(c&&c.name)blob=await pngWithText(blob,[
+    ['Software','CurSeen 皮肤-ddnet 整图'],
+    ['Author',c.creator||''],
+    ['License',c.raw||(LIC_NAME[c.lic]||'')],
+    ['Source',c.url||'']]);
+  return blob;
+}
+$('btnSaveSkin').onclick=async()=>{
+  if(!S.img)return;
+  const btn=$('btnSaveSkin');btn.disabled=true;
+  try{
+    const blob=await wholeSkinBlob();
+    const name=(S.current&&S.current.name||S.defaultName||'skin').replace(/\.[^.]+$/,'')+'.png';
+    const saved=await saveBlob(blob,name,'PNG 图片');
+    if(saved)status('已保存整图 '+saved+'（'+Math.round(blob.size/1024)+' KB，键盘桌宠可用）');
+    else status('已取消保存');
+  }catch(e){status('整图保存失败：'+((e&&e.message)||e),'error');}
+  finally{btn.disabled=!S.img;}
+};
+
+/* 极简 ZIP（store 模式：PNG 已压缩，再压无收益）：
+   local header + data + central directory + EOCD，复用文件里的 crc32。 */
+function zipStore(files){
+  const enc=new TextEncoder(),parts=[],central=[];let offset=0;
+  const u16=v=>[v&255,(v>>8)&255],u32=v=>[v&255,(v>>8)&255,(v>>16)&255,(v>>24)&255];
+  const dosTime=0,dosDate=0x5821;  // 固定 1980-01-01，取回后时间戳稳定可比对
+  for(const f of files){
+    const name=enc.encode(f.name),data=f.data,crc=crc32(data),sz=data.length;
+    const lh=new Uint8Array(30+name.length),dv=new DataView(lh.buffer);
+    dv.setUint32(0,0x04034b50,true);dv.setUint16(4,20,true);
+    dv.setUint16(6,0x0800,true);     // UTF-8 文件名
+    dv.setUint16(8,0,true);dv.setUint16(10,dosTime,true);dv.setUint16(12,dosDate,true);
+    dv.setUint32(14,crc,true);dv.setUint32(18,sz,true);dv.setUint32(22,sz,true);
+    dv.setUint16(26,name.length,true);dv.setUint16(28,0,true);
+    lh.set(name,30);parts.push(lh,data);
+    const ch=new Uint8Array(46+name.length),cv=new DataView(ch.buffer);
+    cv.setUint32(0,0x02014b50,true);cv.setUint16(4,20,true);cv.setUint16(6,20,true);
+    cv.setUint16(8,0x0800,true);cv.setUint16(10,0,true);
+    cv.setUint16(12,dosTime,true);cv.setUint16(14,dosDate,true);
+    cv.setUint32(16,crc,true);cv.setUint32(20,sz,true);cv.setUint32(24,sz,true);
+    cv.setUint16(28,name.length,true);cv.setUint32(42,offset,true);
+    ch.set(name,46);central.push(ch);
+    offset+=lh.length+sz;
+  }
+  const cdSize=central.reduce((n,c)=>n+c.length,0);
+  const eocd=new Uint8Array(22),ev=new DataView(eocd.buffer);
+  ev.setUint32(0,0x06054b50,true);
+  ev.setUint16(8,files.length,true);ev.setUint16(10,files.length,true);
+  ev.setUint32(12,cdSize,true);ev.setUint32(16,offset,true);
+  return new Blob([...parts,...central,eocd],{type:'application/zip'});
+}
+async function fetchBytes(url){
+  const r=await fetch(url,{cache:'no-store'});
+  if(!r.ok)throw new Error('HTTP '+r.status);
+  return new Uint8Array(await r.arrayBuffer());
+}
+let bulkJob=null;   // {cancel:boolean}
+$('btnSaveAll').onclick=async()=>{
+  const rows=SKIN_INDEX;
+  if(!rows.length){status('索引为空，先刷新索引','error');return;}
+  if(bulkJob){bulkJob.cancel=true;return;}
+  const job={cancel:false};bulkJob=job;
+  const btn=$('btnSaveAll');btn.textContent='取消下载';status('准备抓取 '+rows.length+' 张皮肤…');
+  const files=[],failed=[];let done=0;let next=0;const CONC=16;
+  const one=async()=>{
+    while(!job.cancel&&next<rows.length){
+      const r=rows[next++];
+      const urls=skinUrls(r);
+      if(!urls.length){failed.push(r[0]);done++;continue;}
+      let got=null;
+      // 与缩略图一致：优先高清；整链失败退避重试一次（CDN 会瞬时限流）。
+      for(let attempt=0;attempt<2&&!got;attempt++){
+        for(const u of urls){
+          try{got={name:r[0]+'.png',data:await fetchBytes(u)};break;}
+          catch(e){/* 下一个候选 */}
+        }
+      }
+      if(got)files.push(got);else failed.push(r[0]);
+      done++;
+      if(done%50===0||done===rows.length)
+        status('抓取中 '+done+'/'+rows.length+'（成功 '+files.length+'，失败 '+failed.length+'）');
+    }
+  };
+  try{
+    await Promise.all(Array.from({length:CONC},one));
+    if(job.cancel){status('已取消全部下载');return;}
+    if(!files.length){status('一张都没抓到，请检查网络','error');return;}
+    status('打包 '+files.length+' 张皮肤…');
+    const blob=zipStore(files);
+    const saved=await saveBlob(blob,'skins.zip','ZIP 压缩包');
+    if(saved)status('已保存 '+saved+'：'+files.length+' 张'+(failed.length?'，失败 '+failed.length+' 张':'')+'（'+Math.round(blob.size/1048576)+' MB）');
+  }catch(e){status('全部下载失败：'+((e&&e.message)||e),'error');}
+  finally{bulkJob=null;btn.textContent='保存全部皮肤…';}
 };
 
 /* ---------- 索引刷新 ----------

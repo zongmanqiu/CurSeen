@@ -2,7 +2,7 @@
 
 > 小而美的教学演示辅助工具 (Win10 2004+)
 
-**⬇️ 下载 2.3.4: [Gitee](https://gitee.com/qiuzongman/curseen/releases/download/2.3.4/CurSeen_2.3.4.zip) | [GitHub](https://github.com/zongmanqiu/CurSeen/releases/download/2.3.4/CurSeen_2.3.4.zip)**
+**⬇️ 下载 2.4.0: [Gitee](https://gitee.com/qiuzongman/curseen/releases/download/2.4.0/CurSeen_2.4.0.zip) | [GitHub](https://github.com/zongmanqiu/CurSeen/releases/download/2.4.0/CurSeen_2.4.0.zip)**
 
 > 仓库: [Gitee](https://gitee.com/qiuzongman/curseen) | [GitHub](https://github.com/zongmanqiu/CurSeen)
 
@@ -11,6 +11,7 @@
 ## 功能一览
 - **鼠标轨迹**：鼠标拖尾、悬浮标、点击波纹与特效。
 - **键盘呈现**：点击声音、击键回显与虚拟键盘。
+- **键盘桌宠 - Tee**：待在键盘上的小 tee——打字时双手落键、按手速冒情绪符号，闲时走动 / 跳跃 / 挥武器，累了打盹；形象 / 布局 / 行为方案均可换，概率与情绪强度可在 JSON 深度定制。
 - **屏幕标注**：透明 / 白板画笔，截图后可进编辑态标注。
 - **截图与贴图**：截图进剪贴板或钉到桌面，贴图按「剪贴板」历史顺序取图文。
 - **录制**：MP4 视频录制 + GIF 录制 + 仅录音，支持裁剪。
@@ -65,6 +66,7 @@ build\full.bat
 | 发版流程 | `docs/RELEASE_CHECKLIST.md` |
 | 面板组件 / UI 与 Lua API | `docs/UI_COMPONENTS.md` |
 | 写 Lua 脚本 | `assets/docs/接入指南.md` + `assets/lua/API.md` |
+| 键盘桌宠 - Tee 怎么配（AI / modder） | `assets/docs/键盘桌宠.md`（+ `assets/KeyboardPet/README.md` 资产版图） |
 | 版本历史 / 踩坑与教训 | `HISTORY.md` + `docs/踩坑记录*.md` |
 
 ## License

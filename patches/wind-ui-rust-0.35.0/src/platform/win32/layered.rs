@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use tiny_skia::Pixmap;
@@ -95,6 +95,106 @@ pub fn is_parked() -> bool {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// ★ 覆盖层按内容区域缩放（**CurSeen 补丁 103**）
+//
+// # 为什么必须是"窗口本身变小"
+//
+// 分层窗的后备缓冲就是**客户区**那么大：DIB section 按 `w × h × 4` 分配。
+// 1080p 整屏 = 8.3 MB，4K = 33 MB —— 这是覆盖层常驻私有内存里最大的一块。
+//
+// ★ 而 `UpdateLayeredWindow` 的 `psize` **就是窗口自身的尺寸**，分层窗不支持
+// 子矩形更新（补丁 013/032 的注释里记着 2026-09-20 同族回归：把脏区递给 `psize`
+// 的首版把整窗压成一小块，其余内容全部消失）。所以"窗口尺寸不变、DIB 变小"
+// 这条路**不成立**——唯一走得通的是**窗口本身缩到内容那块**，DIB 跟着客户区走。
+//
+// # 机制
+//
+// 宿主（CurSeen 覆盖层）声明一块**内容区域**（屏幕物理坐标的矩形），本后端：
+//
+// 1. 按区域的尺寸分配后备缓冲（`ensure`）；
+// 2. 呈现时把 `pptDst` 指向区域的左上角、`psize` 给区域的尺寸——
+//    `UpdateLayeredWindow` 会**同时**移动并缩放窗口；
+// 3. 宿主据此把"世界坐标 → 窗口本地坐标"的平移量改成**窗口原点**而不是虚拟屏原点。
+//
+// # 时序铁律
+//
+// - 区域必须在**分配缓冲之前**读：缓冲尺寸决定 `handler.render` 拿到的画布尺寸，
+//   画布尺寸决定宿主这一帧画在哪儿。
+// - 窗口尺寸变化会引发 `WM_SIZE`，而 `WM_SIZE` 的默认处理会**同步补一帧**。
+//   那次补画发生在**外层 `UpdateLayeredWindow 还没返回**的时候（尺寸是它改的），
+//   重入呈现会破坏分层窗状态 → 由 [`suppress_resize_paint`] 显式抑制。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 覆盖层内容区域（**屏幕物理像素**）：左上角 + 尺寸。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContentRegion {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// 宿主声明的内容区域。`None` = 不限（保持整窗）。
+static CONTENT_REGION: Mutex<Option<ContentRegion>> = Mutex::new(None);
+
+/// 声明覆盖层窗口应当覆盖的区域（屏幕物理坐标）。**下一帧生效**。
+///
+/// 宿主只在"覆盖层上确实只有那一小块内容"时声明小块区域；任何时候回到 `None`
+/// 或整屏矩形，覆盖层就恢复成铺满虚拟桌面。
+pub fn set_content_region(region: Option<ContentRegion>) {
+    if let Ok(mut slot) = CONTENT_REGION.lock() {
+        *slot = region;
+    }
+}
+
+/// 本帧生效的内容区域（宿主据此算世界 → 窗口的平移量）。
+pub fn content_region() -> Option<ContentRegion> {
+    CONTENT_REGION.lock().ok().and_then(|s| *s)
+}
+
+/// 「下一次尺寸变化不要同步补画」的标记（补丁 103）。
+///
+/// 见上面「时序铁律」：`WM_SIZE` 的默认处理会同步补一帧，而那帧会重入正在进行的
+/// `UpdateLayeredWindow`。由呈现路径在改尺寸**之前**置位、`WM_SIZE` 处取走。
+static SUPPRESS_RESIZE_PAINT: AtomicBool = AtomicBool::new(false);
+
+/// 置位「下一次尺寸变化不要同步补画」。
+pub(super) fn suppress_resize_paint() {
+    SUPPRESS_RESIZE_PAINT.store(true, Ordering::Relaxed);
+}
+
+/// 取走「下一次尺寸变化不要同步补画」的标记。
+pub(super) fn take_resize_paint_suppressed() -> bool {
+    SUPPRESS_RESIZE_PAINT.swap(false, Ordering::Relaxed)
+}
+
+/// 清掉可能残留的抑制标记（每帧开头调用）。
+///
+/// 正常路径下标记在同一次呈现里就被 `WM_SIZE` 取走了；这里防的是"置位了但那次
+/// `UpdateLayeredWindow` 失败、尺寸没变"的残留——那会让**下一次真正的**尺寸变化
+/// 少画一帧。
+pub(super) fn clear_resize_paint_suppressed() {
+    SUPPRESS_RESIZE_PAINT.store(false, Ordering::Relaxed);
+}
+
+/// 覆盖层后备缓冲的**实占字节**（DIB section 的大小）。
+///
+/// ★ 补丁 103：窗口可以缩到内容区域那块，这块缓冲的大小随之变——所以"整屏缓冲
+/// 有多大"必须**现测**，不能按"窗口 = 整屏"推。宿主把它并进内存归因（见
+/// `runtime::mem_stats`），探针直接打印，缩窗效果就不必靠推算。
+static OVERLAY_BUFFER_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// 覆盖层后备缓冲的实占字节（0 = 未分配 / 已释放）。
+pub fn overlay_buffer_bytes() -> usize {
+    OVERLAY_BUFFER_BYTES.load(Ordering::Relaxed) as usize
+}
+
+/// 发布覆盖层后备缓冲的实占字节。
+fn publish_buffer_bytes(bytes: usize) {
+    OVERLAY_BUFFER_BYTES.store(bytes as u64, Ordering::Relaxed);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // ★ 局部呈现（**CurSeen 补丁 032**）
 //
 // `UpdateLayeredWindow` 本就支持**子矩形更新**：`pptDst`/`psize` 给出比整窗小的一块、
@@ -170,6 +270,7 @@ impl LayeredBackend {
         self.dib_h = 0;
         self.fresh = true;
         bump_generation();
+        publish_buffer_bytes(0);
     }
 
     /// 确保 DIB section 匹配目标尺寸。
@@ -235,6 +336,7 @@ impl LayeredBackend {
 
         self.fresh = true;
         bump_generation();
+        publish_buffer_bytes((self.buf_w as usize) * (self.buf_h as usize) * 4);
     }
 
     /// 后备缓冲的字节视图（长度 = 宽 × 高 × 4）。
@@ -326,17 +428,27 @@ impl WinRenderBackend for LayeredBackend {
     /// 休眠中（[`is_parked`]）走单独分支：把窗口刷成全透明后释放缓冲，`handler.render`
     /// 只渲染进草稿缓冲（见 [`Self::render_scratch`]），空闲时的整屏开销因此彻底为 0。
     unsafe fn paint(&mut self, hwnd: HWND, bg: Color, handler: &mut dyn AppHandler) -> bool {
+        // ★ 补丁 103：抑制标记若上一帧没被 `WM_SIZE` 取走（那次 ULW 失败、尺寸没变），
+        // 这里清掉，别让它白吃下一次真正的尺寸变化。
+        clear_resize_paint_suppressed();
+
         // 取客户区尺寸
         let mut rc = RECT::default();
         let _ = GetClientRect(hwnd, &mut rc);
-        let w = rc.right - rc.left;
-        let h = rc.bottom - rc.top;
-        if w <= 0 || h <= 0 {
+        let cw = rc.right - rc.left;
+        let ch = rc.bottom - rc.top;
+        if cw <= 0 || ch <= 0 {
             // 0×0（最小化）无内容可呈现，但**更新区仍须校验**：不校验则 WM_PAINT
             // 被反复合成，见本文件末尾的长注释。
             let _ = ValidateRect(Some(hwnd), None);
             return false;
         }
+
+        // ★ 补丁 103：宿主声明了内容区域 → 后备缓冲按**那块**尺寸分配。
+        // 必须在这里（`ensure` 之前）取：缓冲尺寸决定 `handler.render` 拿到的
+        // 画布尺寸，画布尺寸决定宿主这一帧把内容画在哪儿。
+        let region = content_region().filter(|r| r.w > 0 && r.h > 0);
+        let (w, h) = region.map_or((cw, ch), |r| (r.w, r.h));
 
         if is_parked() {
             // 过渡帧：先把整块刷成透明再呈现，然后释放。跳过这一步的话，最后一次
@@ -347,7 +459,10 @@ impl WinRenderBackend for LayeredBackend {
                 if let Some(buf) = self.dib_slice() {
                     buf.fill(0);
                 }
-                self.present(hwnd);
+                // ★ 补丁 103：休眠过渡帧**不搬窗口**——这一帧只负责把上一次的画面
+                // 擦掉，窗口挪到哪、尺寸多少都无所谓（缓冲马上要释放）。搬了反而会
+                // 让"窗口位置"与"缓冲尺寸"对不上（缓冲还是旧尺寸）。
+                self.present(hwnd, None);
             }
             self.release();
             // 仍然跑一次宿主渲染：通道消息的排空、周期回调、控件 `on_update` 都靠它。
@@ -404,7 +519,7 @@ impl WinRenderBackend for LayeredBackend {
                 }
             }
         }
-        self.present(hwnd);
+        self.present(hwnd, region);
 
         let _ = ValidateRect(Some(hwnd), None);
         false // layered 后端永不失败
@@ -416,7 +531,12 @@ impl LayeredBackend {
     ///
     /// 从 `paint` 里拆出来，好让「休眠过渡帧」复用同一条呈现链路。缓冲缺失（建造失败
     /// 或已释放）时静默返回——呈现不了比崩掉好。
-    unsafe fn present(&mut self, hwnd: HWND) {
+    ///
+    /// `dst` = 窗口左上角（**屏幕物理坐标**）。`Some` 时本次呈现会**同时**把窗口
+    /// 移到那个位置并缩到 `psize`（★ 补丁 103：`psize` 就是窗口自身的尺寸，
+    /// 分层窗不支持子矩形更新——见本文件「覆盖层按内容区域缩放」一节）。
+    /// `None` = 位置不动（保持现状），尺寸仍由 `psize` 决定。
+    unsafe fn present(&mut self, hwnd: HWND, dst: Option<ContentRegion>) {
         if self.buf_w <= 0 || self.buf_h <= 0 || self.dib_bits.is_null() {
             return;
         }
@@ -448,10 +568,21 @@ impl LayeredBackend {
             SourceConstantAlpha: 255, // 不透明
             AlphaFormat: AC_SRC_ALPHA,
         };
+        // ★ 补丁 103：窗口尺寸 = 后备缓冲尺寸（`psize` 就是窗口自身的尺寸）。
+        // 本次呈现会把窗口缩到 `size_win` → 必然引发 `WM_SIZE`；而 `WM_SIZE` 的
+        // 默认处理会**同步补一帧**，那帧会重入正在进行的这次 ULW（外层还没返回）
+        // → 破坏分层窗状态。故先置抑制标记，让 `WM_SIZE` 只重画不补画。
+        let mut cur = RECT::default();
+        let _ = GetClientRect(hwnd, &mut cur);
+        if cur.right - cur.left != self.buf_w || cur.bottom - cur.top != self.buf_h {
+            suppress_resize_paint();
+        }
+        // 窗口左上角（屏幕物理坐标）。`None` = 位置不动。
+        let pt_dst = dst.map(|r| POINT { x: r.x, y: r.y });
         let _ = UpdateLayeredWindow(
             hwnd,
             Some(hdc_screen),
-            None,
+            pt_dst.as_ref().map(|p| p as *const POINT),
             Some(&mut size_win as *const SIZE),
             Some(hdc_mem),
             Some(&pt_src as *const POINT),

@@ -1,4 +1,6 @@
-// 本文件由 从 vk_config.rs 纯移动拆出（零行为改动）。
+//! `VkConfig`：布局 + 风格合成后的**运行时配置**——控件取值、视觉解析与缓存。
+//!
+//! 资产解析在 `asset` / `registry`；本文件只负责"把一次 catalog 快照变成每帧可用的几何与外观"。
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -326,9 +328,9 @@ impl VkConfig {
     /// 按下下沉幅度（逻辑像素，已含整体缩放）。**全局唯一真值**：
     /// `settings.press_sink`（经 params 覆盖）× 整体缩放，0 = 关闭。
     ///
-    /// 2026-11-24 起下沉与高亮拆成两个独立反馈：
+    /// 起下沉与高亮拆成两个独立反馈：
     /// - 本函数只回答"沉多深"，**何时沉**由调用方按真实按住状态（`KeyOverlay::held`/
-    ///   脉冲窗口）判定 —— 按住即沉、松开即弹，不受「按键高亮」开关影响。
+    /// 脉冲窗口）判定 —— 按住即沉、松开即弹，不受「按键高亮」开关影响。
     /// - 高亮（按下色/发光/按下图切换）走 `glow`：按住亮、松开灭。
     /// - 鼠标 poly 零件恒 0：异形轮廓不吃皮肤/不写 side depth，只靠变色反馈。
     pub fn press_sink_for(&self, role: &str) -> f32 {
@@ -368,11 +370,11 @@ impl VkConfig {
         let slice = st.image_slice;
         let dir = self.composition.style_dir.as_ref()?;
         let path = skin::resolve_skin_path(dir, &self.composition.style_id, &decl)?;
-        // ★ 按下反馈 = 按下色相偏移（2026-11-25 用户拍板）：普通按下色叠层会遮蔽
-        //   图案（P_Panda 实测），改按住时把图案 hue 旋转 tokens.press_hue 度——
-        //   图案全貌保留、颜色明显变化；0 = 不偏（只剩几何下压）。与全局「整体色相」
-        //   独立：按下 hue = 全局 hue + press_hue（超 ±180 折回一圈内）。普通按下色
-        //   叠层路径整体废弃（SkinDraw.tint 已删）。换按下图仍按图表达按下态。
+        // ★ 按下反馈 = 按下色相偏移（用户拍板）：普通按下色叠层会遮蔽
+        // 图案（P_Panda 实测），改按住时把图案 hue 旋转 tokens.press_hue 度——
+        // 图案全貌保留、颜色明显变化；0 = 不偏（只剩几何下压）。与全局「整体色相」
+        // 独立：按下 hue = 全局 hue + press_hue（超 ±180 折回一圈内）。普通按下色
+        // 叠层路径整体废弃（SkinDraw.tint 已删）。换按下图仍按图表达按下态。
         let hue = self.hue_shift()
             + if state == StyleState::Pressed {
                 self.resolver.press_hue()
@@ -383,7 +385,7 @@ impl VkConfig {
         skin::paint(&path, slice, rect, shift, hue)
     }
 
-    /// **地图图**绘制计划（2026-11-26，用户拍板）：style 声明 `tokens.map_image` 时，
+    /// **地图图**绘制计划：style 声明 `tokens.map_image` 时，
     /// 每颗键按自己在**最终屏幕几何**里的位置，从那张整图上切一块当键帽底面。
     ///
     /// 与 [`Self::skin_paint`] 的分工：
@@ -393,13 +395,13 @@ impl VkConfig {
     /// 键帽与键帽**之间不画图**（留空、透明），只有键帽本身显示从图上切下来的那块。
     ///
     /// ★ `canvas` 是键帽在屏幕上的**最终**包围盒（含 gap 带来的实际位移），`key_rect`
-    ///   是本键的**最终**矩形：整张图按 cover 映射到这个最终画布上，间隔/键帽大小
-    ///   一变，图就跟着重新分配（2026-11-26 用户第 3 条：不要固定在旧位置）。
+    /// 是本键的**最终**矩形：整张图按 cover 映射到这个最终画布上，间隔/键帽大小
+    /// 一变，图就跟着重新分配（用户第 3 条：不要固定在旧位置）。
     /// ★ `state` 参与色相：按下时叠加 `tokens.press_hue`（按下色相偏移），与
-    ///   role 级皮肤图同口径（2026-11-26 用户第 2 条：地图图此前完全没有按压反馈）。
+    /// role 级皮肤图同口径（用户第 2 条：地图图此前完全没有按压反馈）。
     /// ★ `radius` 是圆角半径（物理像素）：切出来的位图裁成圆角矩形。
     /// ★ `poly` 是异形轮廓：鼠标剪影件按自己的形状裁（用户要求「按键和鼠标都要有」
-    ///   图片——鼠标件也吃地图图）。
+    /// 图片——鼠标件也吃地图图）。
     pub(crate) fn map_paint(
         &self,
         key_rect: Rect,
@@ -417,7 +419,7 @@ impl VkConfig {
             canvas, key_rect.x, key_rect.y, key_rect.w, key_rect.h, asset.w, asset.h,
         );
         // ★ 按压反馈 = 按下色相偏移（与 role 级皮肤图同款）：叠色会遮蔽地图纹理，
-        //   色相旋转保留图案全貌；0 = 不偏（只剩几何下压）。
+        // 色相旋转保留图案全貌；0 = 不偏（只剩几何下压）。
         let hue = self.hue_shift()
             + if state == StyleState::Pressed {
                 self.resolver.press_hue()
@@ -431,15 +433,15 @@ impl VkConfig {
     pub fn resolve_label(&self, kd: &KeyDef, shift: bool, caps: bool) -> String {
         let label = layout::legend(kd, shift, caps);
         // 纯空白（如历史版本导出的 text:" "）不算有效图例：回退到按 code 派生的默认字母，
-        // 否则键帽会整体空白——2026-11-25 用户实测旧导出方案不显示字母的根因。
+        // 否则键帽会整体空白—— 用户实测旧导出方案不显示字母的根因。
         if !label.trim().is_empty() {
             return label.to_string();
         }
-        // ★ **鼠标件默认不给文字**（2026-11-26 用户要求：「鼠标的组件不要有
-        //   文字，至少我们官方提供的不要有文字，以后用户可以自己添加」）：
-        //   鼠标角色没写有效文字时**不回退**到 `default_label`（那会给出
-        //   "LMB / 滚轮上 / 侧键1" 这类字样），直接空着——用户在自己的布局里写
-        //   `text` 就显示，不写就没有。
+        // ★ **鼠标件默认不给文字**（用户要求：「鼠标的组件不要有
+        // 文字，至少我们官方提供的不要有文字，以后用户可以自己添加」）：
+        // 鼠标角色没写有效文字时**不回退**到 `default_label`（那会给出
+        // "LMB / 滚轮上 / 侧键1" 这类字样），直接空着——用户在自己的布局里写
+        // `text` 就显示，不写就没有。
         if kd.role.starts_with("mouse") {
             return String::new();
         }
@@ -523,8 +525,8 @@ pub(crate) fn style_field_declared(body: &StyleBody, role: &str, state: &str, fi
             "image" => p.image.is_some(),
             // 九宫格切片：面板写入的覆盖键是 slice_left/top/right/bottom 四个独立
             // 字段（Bind::StyleSlice*，见 style_path），风格 JSON 里则是数组 image_slice。
-            // ★ 这里必须认覆盖键的四个名字（2026-11-24 审查 BUG-1）：白名单漏它们会让
-            //   孤儿清理把用户调过的切边覆盖当"风格未声明的失效字段"删掉，重启即丢。
+            // ★ 这里必须认覆盖键的四个名字（审查 BUG-1）：白名单漏它们会让
+            // 孤儿清理把用户调过的切边覆盖当"风格未声明的失效字段"删掉，重启即丢。
             "image_slice" | "slice_left" | "slice_top" | "slice_right" | "slice_bottom" => {
                 p.image_slice.is_some()
             }
@@ -554,7 +556,7 @@ pub(crate) fn is_skin_picker_field(field: &str) -> bool {
 /// 皮肤图 / 九宫格切边是特例（`controls_of` 的控件生成条件）：面板只要在该风格
 /// 目录里发现 PNG/SVG 就会生成「皮肤图 + 四行切边」控件，即使风格 JSON 没有
 /// 声明 `image`。若这里只认 JSON 声明，用户选的图 / 调过的切边会在下次启动被
-/// 当"失效覆盖"删掉（2026-11-24 审查 BUG-1 衍生项）。故对这四个字段，声明为
+/// 当"失效覆盖"删掉（审查 BUG-1 衍生项）。故对这四个字段，声明为
 /// 假时再查一次该风格目录是否真有皮肤图——与控件生成条件对齐。
 pub(crate) fn style_field_is_live(
     catalog: &VkCatalog,
@@ -585,10 +587,10 @@ pub(crate) fn style_field_is_live(
 /// 风格**声明**的九宫格切片（沿 role 前缀继承链取第一个，无声明 = 全 0）。
 ///
 /// ★ 控件 default 必须用这个静态声明值，不能用 `defaults.resolve()`（含用户覆盖）：
-///   面板对账只写"与 default 不同"的项，若 default 随覆盖一起变（拖到 20 → default
-///   也变 20），下一帧 `cur==default` 就把覆盖当"回到默认"删除 → 重启后归 0
-///   （2026-11-24 用户实测切边丢失的真凶）。颜色控件没这问题是因为它们的 default
-///   取自 `body.tokens` 静态声明，与此处同口径。
+/// 面板对账只写"与 default 不同"的项，若 default 随覆盖一起变（拖到 20 → default
+/// 也变 20），下一帧 `cur==default` 就把覆盖当"回到默认"删除 → 重启后归 0
+/// （用户实测切边丢失的真凶）。颜色控件没这问题是因为它们的 default
+/// 取自 `body.tokens` 静态声明，与此处同口径。
 pub(crate) fn declared_slice(
     body: &crate::modules::virtual_keyboard::asset::StyleBody,
     role: &str,
@@ -623,7 +625,7 @@ pub(crate) fn controls_of(
     // 调整入口的理由——换一套布局就能用到的参数，应该在任何布局下都可改。
 
     // 全局卡「风格/位置/窗口」：风格选择由面板固定行负责；这里放所有与布局、风格无关的
-    // 全局行为项 —— 按键高亮、按下下沉、不透明度、缩放（2026-11-24 用户拍板：高亮是开关、
+    // 全局行为项 —— 按键高亮、按下下沉、不透明度、缩放（用户拍板：高亮是开关、
     // 下沉是深度，两个独立反馈共用这一个全局卡；行序也按用户口径）。缩放/下沉不依赖风格
     // `overall` 声明，任何风格都恒定可见（见 overall_bind）。
     for bind in [
@@ -650,7 +652,7 @@ pub(crate) fn controls_of(
         .clone()
         .unwrap_or_else(|| legacy_overall_fields(&composition.style, roles.is_empty()));
     // ★ 整体项只在**没有被角色级同名设置盖住**时才列。否则用户在整体调了没反应，
-    //   正是"参数无效"的来源。角色声明过的颜色/圆角/侧壁/按下，整体那一项一律不出现在面板。
+    // 正是"参数无效"的来源。角色声明过的颜色/圆角/侧壁/按下，整体那一项一律不出现在面板。
     let role_declares = |field: &str, state: &str| -> bool {
         roles.iter().any(|r| {
             composition
@@ -693,15 +695,15 @@ pub(crate) fn controls_of(
         out.push(ControlDef::new(bind, String::new(), default));
     }
 
-    // ★ 图片（2026-11-26，用户拍板）：style 级 `tokens.map_image` —— 一张整图当虚拟画布，
-    //   每颗键按自己在**最终几何**里的位置从图上切一块当底面（键与键之间留空、透明）。
-    //   出在「整体」卡里（不分角色）：整张图是**所有键共用**的一张，天然是全局项。
-    //   ★ 只在**声明了地图图的风格**里出（2026-11-26 用户实测修）：否则「图片」和
-    //   「皮肤图」两个下拉会列出同一批文件（用户选了「皮肤图」那张图却毫无变化——
-    //   地图风格里 map 优先于 skin，角色皮肤图根本不吃），摆两个指向同一批文件的
-    //   下拉就是骗人。地图风格里角色皮肤图退场（见下），只留这一个入口。
-    //   ★ 行名改「图片」（2026-11-26 用户第 1 条）：面板上「地图图」太绕，
-    //     而它就是"这张图片"——行名直说，不带实现术语。
+    // ★ 图片：style 级 `tokens.map_image` —— 一张整图当虚拟画布，
+    // 每颗键按自己在**最终几何**里的位置从图上切一块当底面（键与键之间留空、透明）。
+    // 出在「整体」卡里（不分角色）：整张图是**所有键共用**的一张，天然是全局项。
+    // ★ 只在**声明了地图图的风格**里出（用户实测修）：否则「图片」和
+    // 「皮肤图」两个下拉会列出同一批文件（用户选了「皮肤图」那张图却毫无变化——
+    // 地图风格里 map 优先于 skin，角色皮肤图根本不吃），摆两个指向同一批文件的
+    // 下拉就是骗人。地图风格里角色皮肤图退场（见下），只留这一个入口。
+    // ★ 行名改「图片」（用户第 1 条）：面板上「地图图」太绕，
+    // 而它就是"这张图片"——行名直说，不带实现术语。
     {
         let declared = composition
             .style
@@ -735,28 +737,28 @@ pub(crate) fn controls_of(
 
     // 角色组：只列风格**显式声明**、且渲染上真会用到的字段。
     // ★ 用户配置里遗留的字段覆盖不算声明：否则「整体 · 圆角」会被
-    //   `roles.key.idle.radius` 压住，用户调整体却看不到任何变化。
+    // `roles.key.idle.radius` 压住，用户调整体却看不到任何变化。
     // ★ 鼠标是 poly 异形轮廓、没有图例：文字色/侧壁色/侧壁厚度/圆角即使声明也不画，
-    //   列出来只会让人以为"调了没反应"。
+    // 列出来只会让人以为"调了没反应"。
     for role in roles {
         let is_mouse = role.starts_with("mouse");
         let declared = |state: &str, field: &str| {
             style_field_declared(&composition.style, &role, state, field)
         };
         let mut colors: Vec<(Bind, &str)> = Vec::new();
-        // ★ 三类外观来源的**接管关系**（2026-11-26 用户第 4/5 条 + 2026-11-26 补充）：
-        //   · role 级皮肤图（每键各一张、整图拉伸）：接管键帽底面 → 键帽色/按下色/描边色
-        //     全退场（皮肤就是外观；颜色只在缺图回退时由 style 文件兜底，不进面板）。
-        //   · 地图图（一张整图被所有键分割）：接管**键帽底面**（矩形键与鼠标组件都算）
-        //     → 键帽色/按下色退场（底面归图；按下反馈走色相偏移），但**描边色保留**
-        //     ——描边画在图之上，是真描边（用户第 4 条：地图方案也要有按键描边与圆角）。
-        //     ★ 鼠标的键帽色仍保留：地图图只接管鼠标的**按键组件**，机身（backdrop）
-        //       仍是矢量绘制，机身的底色由这个控件调——鼠标卡因此不是空卡。
-        //   · 鼠标造型件（poly）：**吃地图图**（用户：「按键和鼠标都要有」），
-        //     按自己的轮廓裁形；但机身不吃图。
+        // ★ 三类外观来源的**接管关系**（用户第 4/5 条 + 补充）：
+        // · role 级皮肤图（每键各一张、整图拉伸）：接管键帽底面 → 键帽色/按下色/描边色
+        // 全退场（皮肤就是外观；颜色只在缺图回退时由 style 文件兜底，不进面板）。
+        // · 地图图（一张整图被所有键分割）：接管**键帽底面**（矩形键与鼠标组件都算）
+        // → 键帽色/按下色退场（底面归图；按下反馈走色相偏移），但**描边色保留**
+        // ——描边画在图之上，是真描边（用户第 4 条：地图方案也要有按键描边与圆角）。
+        // ★ 鼠标的键帽色仍保留：地图图只接管鼠标的**按键组件**，机身（backdrop）
+        // 仍是矢量绘制，机身的底色由这个控件调——鼠标卡因此不是空卡。
+        // · 鼠标造型件（poly）：**吃地图图**（用户：「按键和鼠标都要有」），
+        // 按自己的轮廓裁形；但机身不吃图。
         //
-        //   `map_on` 由调用方按**当前有效值**算好（含用户覆盖）：风格声明了地图图
-        //   不代表此刻开着——用户在「整体 · 图片」选了「无（键帽纯色）」就是关掉了。
+        // `map_on` 由调用方按**当前有效值**算好（含用户覆盖）：风格声明了地图图
+        // 不代表此刻开着——用户在「整体 · 图片」选了「无（键帽纯色）」就是关掉了。
         let bitmap_on = declared("idle", "image");
         // 地图图接管底面：矩形键帽（键帽色被盖住）；鼠标组件（键帽色留给机身）。
         let map_covers_cap = map_on && !is_mouse;
@@ -788,13 +790,13 @@ pub(crate) fn controls_of(
                 ParamValue::Color(default),
             ));
         }
-        // ★ skin image picker (2026-11-24): only on the 「按键」card; options =
-        //   PNGs in styles/<style_id>/ + 无（矢量绘制）. Hidden entirely when the
-        //   folder has no images and the style declares none (no dead controls).
-        //   Mouse stays vector-only: poly silhouettes cannot take a stretched image.
-        //   ★ 地图图生效时**整个不出现**（2026-11-26 用户实测修）：地图图优先级高于角色
-        //   皮肤图，这个下拉在地图风格里选了也没用——摆出来就是骗人的控件。用户想换整图
-        //   请用「整体 · 图片」；这里只保留「图片关掉」时的角色级皮肤图。
+        // ★ skin image picker (): only on the 「按键」card; options =
+        // PNGs in styles/<style_id>/ + 无（矢量绘制）. Hidden entirely when the
+        // folder has no images and the style declares none (no dead controls).
+        // Mouse stays vector-only: poly silhouettes cannot take a stretched image.
+        // ★ 地图图生效时**整个不出现**（用户实测修）：地图图优先级高于角色
+        // 皮肤图，这个下拉在地图风格里选了也没用——摆出来就是骗人的控件。用户想换整图
+        // 请用「整体 · 图片」；这里只保留「图片关掉」时的角色级皮肤图。
         if role == "key" && !map_on {
             let pngs = composition
                 .style_dir
@@ -1016,12 +1018,36 @@ pub(crate) fn color_of(resolver: &StyleResolver, bind: &Bind) -> Argb {
     }
 }
 
+/// 键盘桌宠自己的布局下拉数据源（2026-12-09 与虚拟键盘解耦）。
+///
+/// 只列 `assets/KeyboardPet/layouts/` 里**真实存在的磁盘文件**——`load_catalog`
+/// 会补内置布局，那些不在文件夹里的项必须滤掉，否则"文件夹里有什么就列什么"的
+/// 契约就被内置兜底破坏（用户往文件夹丢文件才出现新项）。
+pub fn pet_scheme_list() -> Vec<SchemeEntry> {
+    let root = crate::core::paths::keyboard_pet_dir().join("layouts");
+    let v: Vec<SchemeEntry> = load_catalog_cached(&root)
+        .layouts
+        .into_iter()
+        .filter(|e| matches!(e.source, crate::modules::virtual_keyboard::registry::AssetSource::Disk(_)))
+        .map(|e| SchemeEntry {
+            id: e.id,
+            label: e.name,
+        })
+        .collect();
+    disambiguate(v)
+}
+
 /// 当前目录下所有可用布局（下拉数据源）。
+///
+/// ★ 纯鼠标布局（`mouse_*`）不进下拉：没有用户会单独展示一只鼠标，鼠标造型由布局器
+/// 零件库「＋ 整只鼠标」拼进键盘布局，磁盘只留 `mouse_1` 作渲染夹具。过滤只作用于
+/// 下拉列表；`VkConfig::load` 仍按 id 直取 catalog，旧配置里的 `mouse_1` 照常可用。
 pub fn scheme_list() -> Vec<SchemeEntry> {
     let root = crate::core::paths::asset_dir("VirtualKeyboards");
     let v: Vec<SchemeEntry> = load_catalog_cached(&root)
         .layouts
         .into_iter()
+        .filter(|e| !e.id.starts_with("mouse_"))
         .map(|e| SchemeEntry {
             id: e.id,
             label: e.name,
@@ -1082,9 +1108,9 @@ mod skin_tint_tests {
         }
     }
 
-    /// ★ 回归（2026-11-25 用户拍板「皮肤按下反馈=色相偏移」）：skin-ddnet 声明的
-    ///   tokens.press_hue 必须让按下计划的 hue = 全局色相 + 偏移——位图与 idle
-    ///   分缓存（hue 进合成缓存键）、像素必然不同（图案全貌保留，无叠色遮蔽）。
+    /// ★ 回归（用户拍板「皮肤按下反馈=色相偏移」）：skin-ddnet 声明的
+    /// tokens.press_hue 必须让按下计划的 hue = 全局色相 + 偏移——位图与 idle
+    /// 分缓存（hue 进合成缓存键）、像素必然不同（图案全貌保留，无叠色遮蔽）。
     #[test]
     fn skin_paint_applies_press_hue_when_pressed() {
         let mut c = cfg();
@@ -1107,8 +1133,8 @@ mod skin_tint_tests {
         );
     }
 
-    /// ★ 回归（2026-11-25 用户实测「皮肤按下色无反应」）：整条 draw 链下，按下帧
-    ///   的位图集合必须出现 idle 帧没有的新条目（被按键的色相偏移位图）。
+    /// ★ 回归（用户实测「皮肤按下色无反应」）：整条 draw 链下，按下帧
+    /// 的位图集合必须出现 idle 帧没有的新条目（被按键的色相偏移位图）。
     #[test]
     fn skin_press_hue_reaches_draw_list() {
         let mut base = cfg();
@@ -1153,7 +1179,7 @@ mod skin_tint_tests {
     }
 
     /// tick(KeyDown) 后 layout_boxes 的 glow/down 点亮（皮肤叠色依赖这条链）。
-    /// ★ 回归（2026-11-26）：**地图图**走完整 draw 链时，每颗键必须切到**不同**的
+    /// ★ 回归：**地图图**走完整 draw 链时，每颗键必须切到**不同**的
     /// 图块——若都切同一块（缓存键漏了源矩形 / 切图位置算错），整张键盘会显示同一块
     /// 地图，肉眼一眼看出。这里断言位图**份数**等于键数（每键一份独立小图）。
     #[test]
@@ -1189,10 +1215,10 @@ mod skin_tint_tests {
         );
     }
 
-    /// ★ 回归（2026-11-26 用户第 2 条）：**地图图**的按压反馈此前完全没有——
-    ///   map_paint 只传了全局色相，没带 `tokens.press_hue`，按下时地图纹丝不动。
-    ///   现在按下要叠加按下色相偏移（与 role 级皮肤图同口径）：位图与 idle 分缓存
-    ///   （hue 进合成缓存键）、像素必然不同（图案全貌保留、无叠色遮蔽）。
+    /// ★ 回归（用户第 2 条）：**地图图**的按压反馈此前完全没有——
+    /// map_paint 只传了全局色相，没带 `tokens.press_hue`，按下时地图纹丝不动。
+    /// 现在按下要叠加按下色相偏移（与 role 级皮肤图同口径）：位图与 idle 分缓存
+    /// （hue 进合成缓存键）、像素必然不同（图案全貌保留、无叠色遮蔽）。
     #[test]
     fn map_paint_applies_press_hue_when_pressed() {
         let mut c = cfg();
@@ -1221,8 +1247,8 @@ mod skin_tint_tests {
         );
     }
 
-    /// ★ 回归（2026-11-26 用户第 4 条）：圆角半径要进切图结果——
-    ///   半径 0 与半径 8 的切图必须不同（圆角外的像素被裁成透明）。
+    /// ★ 回归（用户第 4 条）：圆角半径要进切图结果——
+    /// 半径 0 与半径 8 的切图必须不同（圆角外的像素被裁成透明）。
     #[test]
     fn map_paint_applies_round_radius() {
         let mut c = cfg();
@@ -1250,9 +1276,9 @@ mod skin_tint_tests {
         assert_eq!(round.parts[0].0.rgba[3], 0, "圆角版左上角应被裁成透明");
     }
 
-    /// ★ 回归（2026-11-26 ）：**鼠标组件也吃地图图**——用户明确要求
-    ///   「按键和鼠标都要有图片」。断言：鼠标布局在地图风格下，每只鼠标件都有一份
-    ///   独立的地图切片（位图份数 ≥ 鼠标件数）；此前鼠标件不吃图（只吃矢量）。
+    /// ★ 回归**鼠标组件也吃地图图**——用户明确要求
+    /// 「按键和鼠标都要有图片」。断言：鼠标布局在地图风格下，每只鼠标件都有一份
+    /// 独立的地图切片（位图份数 ≥ 鼠标件数）；此前鼠标件不吃图（只吃矢量）。
     #[test]
     fn map_image_covers_mouse_parts() {
         let mut c = cfg();
@@ -1290,7 +1316,7 @@ mod skin_tint_tests {
         );
     }
 
-    /// ★ 回归（2026-11-26 ）：地图风格下**鼠标机身（backdrop）也要有图**。
+    /// ★ 回归地图风格下**鼠标机身（backdrop）也要有图**。
     /// 此前只有左右键/滚轮/侧键切图，机身画纯色——用户指出不合理。断言：mouse_1
     /// 布局在 map-ddnet 下，Image 位图份数 > 鼠标键件数（多出来的一份即机身切片）。
     #[test]
@@ -1348,7 +1374,7 @@ mod skin_tint_tests {
         assert!(a.glow > 0.9, "A 应全亮，实际 {}", a.glow);
         assert!(a.down, "A 应处于物理按住");
     }
-    /// ★ 回归（2026-11-25 用户实测「松开了色相也还在」； 松开即灭）：
+    /// ★ 回归（用户实测「松开了色相也还在」；松开即灭）：
     /// 按下→松开，**松开那一帧**的位图集合必须与纯 idle 完全一致（色相回退走事件，
     /// 不再有"松开后还亮 50ms"的定时帧—— 证明它会在宿主机负载下饿成 ~0.9s 残留）。
     #[test]

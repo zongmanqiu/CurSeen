@@ -14,11 +14,11 @@
 //!
 //! 关键约定：
 //! - `1u` = 一个标准键的边长。非标准键全靠 `w` 表达（Tab 1.5 / Caps 1.75 / Enter 2.25 /
-//!   LShift 2.25 / RShift 2.75 / Space 6.25 / 底排修饰键 1.25），**不需要多边形**；
+//! LShift 2.25 / RShift 2.75 / Space 6.25 / 底排修饰键 1.25），**不需要多边形**；
 //! - `h = 2` 表达"竖着占两行"的键（小键盘 `+` 与 `Enter`），渲染时就是一个高矩形；
 //! - `pad` = 本键之前的额外留白，用于功能键行分组与导航区/小键盘的分栏。
 //!
-//! # 资产模型（2.3.0 起， 随实现更新本头注）
+//! # 资产模型（随实现更新本头注）
 //!
 //! 正式位置是**子文件夹分家**：`assets/VirtualKeyboards/layouts/<id>.layout.json`
 //! （几何）与 `styles/<id>.style.json`（外观），另有把两者写死的自包含
@@ -179,7 +179,7 @@ pub struct Layout {
     /// 装饰底盘（可选）。画在所有键位**之下**。
     pub backdrop: Option<Backdrop>,
     /// 鼠标移动方向指示器（可选）。★ **最后一个画**：压在机身与所有键帽之上
-    /// （2026-11-28 用户口径：侧键 / 滚轮 / 指示器不许被左右键遮挡）。
+    /// （用户口径：侧键 / 滚轮 / 指示器不许被左右键遮挡）。
     pub indicator: Option<DirectionIndicator>,
     /// 已废弃字段：旧布局可能带 `outline:true`，现仅保留解析兼容、**渲染忽略**
     /// （曾把所有部件只描边不填色，并无声顶掉 style 的 fill——见 `mod.rs` 绘制处注）。
@@ -202,7 +202,7 @@ pub struct KeyDefJson {
     /// Shift 态图例。省略 = 与 `text` 相同。**这就是"Shift 按下以后的名称"**。
     ///
     /// ★ 字段名统一走**下划线**（与 `state_styles` / `font_size` / `corner_radius` 一致）；
-    ///   `shiftText` 作为别名保留，免得早期手写的方案忽然失效。
+    /// `shiftText` 作为别名保留，免得早期手写的方案忽然失效。
     #[serde(alias = "shiftText")]
     pub shift_text: Option<String>,
     pub w: Option<f32>,
@@ -242,7 +242,7 @@ pub struct LayoutJson {
 
 /// 内嵌的旧格式方案：`(方案 id, 出厂 JSON 全文)`。
 ///
-/// ★ 2.3.0 起"目录被清空也要有键盘"的兜底已由
+/// ★ "目录被清空也要有键盘"的兜底已由
 /// `registry::BUILTIN_LAYOUTS`（新格式）承担，这套旧格式副本**只服务单测**
 /// （解析回归 / legacy 迁移断言）。此前它编进发布二进制，既白背 4 份旧 JSON，
 /// 又与现行 `scan`/下拉口径分叉——现在整个区块 `#[cfg(test)]`，不再出货。
@@ -983,13 +983,13 @@ mod tests {
         assert_eq!(col(0, KeyCode::PrtSc), 15.5, "系统键列应在 15.5u");
     }
 
-    /// ★ 游戏 WASD 板（2026-09-26 新增，同日改版）：7 颗键（WASD + 空格在左，
-    ///   鼠标左/右键**并排**在右），2 行、最宽 5.5u；鼠标键码要在 JSON 写法
-    ///   与键名往返之间闭环。
+    /// ★ 游戏 WASD 板（新增，同日改版）：7 颗键（WASD + 空格在左，
+    /// 鼠标左/右键**并排**在右），2 行、最宽 5.5u；鼠标键码要在 JSON 写法
+    /// 与键名往返之间闭环。
     ///
-    /// ★★ 改版的判据（2026-09-26 用户报"左键和右键是鼠标的，应该平行，和 W 同一行"）：
-    ///   旧版把鼠标两键排成**竖着的一列**（右键在上行、左键在下行），同一只鼠标的两个键
-    ///   被拆到两行，看着像两件事；现在它们并排、且与 W 同一行。
+    /// ★★ 改版的判据（用户报"左键和右键是鼠标的，应该平行，和 W 同一行"）：
+    /// 旧版把鼠标两键排成**竖着的一列**（右键在上行、左键在下行），同一只鼠标的两个键
+    /// 被拆到两行，看着像两件事；现在它们并排、且与 W 同一行。
     #[test]
     fn wasd_gaming_scheme_shape() {
         let g = builtin_layout("wasd_gaming").expect("游戏板必须能解析");
@@ -1019,7 +1019,7 @@ mod tests {
         assert_eq!(m.h, 2.0);
 
         // ★ 鼠标两键**并排在同一行**（左键在左、右键在右，与物理鼠标同向），且这一行
-        //   就是 W 所在的行 —— 这是 2026-09-26 用户定的排法：一只鼠标的两个键要平行。
+        // 就是 W 所在的行 —— 这是用户定的排法：一只鼠标的两个键要平行。
         let r1 = &g.rows[0];
         let r2 = &g.rows[1];
         let mouse_row = r1
@@ -1047,8 +1047,8 @@ mod tests {
         );
 
         // ★ 鼠标键帽上的文字必须与「击键回显」同一套缩写（LMB / RMB），
-        //   来源是 `KeyCode::display_name` —— 2026-09-26 用户指出写中文"左键/右键"
-        //   与击键回显的 LMB/RMB 不一致。写成中文这里会红。
+        // 来源是 `KeyCode::display_name` —— 用户指出写中文"左键/右键"
+        // 与击键回显的 LMB/RMB 不一致。写成中文这里会红。
         let text_of = |code: KeyCode| {
             g.rows
                 .iter()
@@ -1104,7 +1104,7 @@ mod tests {
                 // 它物理上是 61 个键位，但"60"是形态名，不写真实键数（见需求 4）。
                 assert_eq!(label, "ANSI 60", "60% 方案按规范命名为 ANSI 60");
             } else if *id == "wasd_gaming" {
-                // 迷你游戏板不是 ANSI 配列，走自己的命名（2026-09-26 用户定名 "WASD"）。
+                // 迷你游戏板不是 ANSI 配列，走自己的命名（用户定名 "WASD"）。
                 assert_eq!(label, "WASD");
             } else {
                 assert!(
@@ -1175,7 +1175,7 @@ mod tests {
         let list = discover(&dir);
         let ids: Vec<&str> = list.iter().map(|e| e.id.as_str()).collect();
         // ★ 按文件名排序：`ansi_104_dark` 紧跟在它改的 `ansi_104` 后面（用户要求）；
-        //   出厂的 `wasd_gaming` 与目录新增的 `my_board` 也按字母序混排 —— 不做出厂优先。
+        // 出厂的 `wasd_gaming` 与目录新增的 `my_board` 也按字母序混排 —— 不做出厂优先。
         assert_eq!(
             ids,
             vec![

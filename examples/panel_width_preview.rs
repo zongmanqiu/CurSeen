@@ -91,6 +91,8 @@ fn render_page(page: usize, w: i32) -> Pixmap {
     let model = PanelModel::from_config(&cfg);
     let root = build_content(
         signal(page),
+        // ★ 内容区按页惰性建树：要渲染哪页，就把哪页记成"访问过"。
+        signal(vec![page]),
         &model,
         UpdateState::new(),
         StoreState::new(0),

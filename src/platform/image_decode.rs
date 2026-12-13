@@ -19,7 +19,7 @@
 //! · 文件不存在 / 读不到；· 0 字节；· 超过 [`MAX_IMAGE_FILE_BYTES`]（与缩略图**同一个**上限）；
 //! · 解出来的尺寸超过 [`MAX_DECODE_PIXELS`]（整张 BGRA 会吃掉 4 字节/像素，必须有头）；
 //! · 格式不认识 / 本机缺该格式解码器 / 文件损坏（WIC 的失败一律归到这一句，因为
-//!   `CreateDecoderFromFilename` 不区分"没解码器"与"文件坏了"——别假装分得清）。
+//! `CreateDecoderFromFilename` 不区分"没解码器"与"文件坏了"——别假装分得清）。
 
 use std::path::Path;
 use std::sync::mpsc::Sender;
@@ -38,7 +38,7 @@ use super::screenshot::Shot;
 pub const MAX_DECODE_PIXELS: u64 = 64 * 1024 * 1024;
 
 /// 交给 worker 的活。两种任务**共用同一条线程**（同一个 MTA 公寓、同一个 WIC 工厂）：
-/// 解码是 的读图，编码是 的导出——起第二条线程只会多一个 COM 公寓要管。
+/// 解码是的读图，编码是的导出——起第二条线程只会多一个 COM 公寓要管。
 enum Job {
     Decode {
         path: std::path::PathBuf,
@@ -120,7 +120,7 @@ pub fn decode(path: &Path) -> Result<Shot, String> {
 /// 把一张位图**编码成 JPEG**（有损）。`quality` = 1–100，越界会被夹到区间内。
 ///
 /// ★ 透明像素**合成到白底**：JPEG 没有 α 通道，直接丢 α 会让"去背景后的图"变成黑框。
-///   公式 `c' = a·c + (1−a)·255`（非预乘 BGRA，与 `Shot` 的语义一致）。
+/// 公式 `c' = a·c + (1−a)·255`（非预乘 BGRA，与 `Shot` 的语义一致）。
 pub fn encode_jpeg(shot: &Shot, path: &Path, quality: u8) -> Result<(), String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let job = Job::EncodeJpeg {
@@ -141,7 +141,7 @@ pub fn encode_jpeg(shot: &Shot, path: &Path, quality: u8) -> Result<(), String> 
 /// WIC 的 JPEG 编码链：`stream → encoder → frame(props) → 24bppBGR → WritePixels → Commit`。
 ///
 /// ★ 请求 24bppBGR 而不是 BGRA：JPEG 本来只存三通道，让 converter 去丢 α 不如我们自己
-///   按白底合成一遍（见 [`encode_jpeg`] 的文档）。
+/// 按白底合成一遍（见 [`encode_jpeg`] 的文档）。
 fn encode_jpeg_on(
     factory: &IWICImagingFactory,
     shot: &Shot,
@@ -160,6 +160,18 @@ fn encode_jpeg_on(
     let (w, h) = (shot.w.max(0) as u32, shot.h.max(0) as u32);
     if w == 0 || h == 0 {
         return Err("这张图是空的（0 像素），写不出 JPEG".to_string());
+    }
+    let pixels = (w as usize)
+        .checked_mul(h as usize)
+        .ok_or_else(|| "图像尺寸溢出".to_string())?;
+    let byte_len = pixels
+        .checked_mul(4)
+        .ok_or_else(|| "图像字节数溢出".to_string())?;
+    if shot.bgra.len() < byte_len {
+        return Err(format!(
+            "像素缓冲过短：需要 {byte_len} 字节，实际 {}",
+            shot.bgra.len()
+        ));
     }
     unsafe {
         let stream: IWICStream = factory
@@ -211,8 +223,8 @@ fn encode_jpeg_on(
             .map_err(|e| format!("设像素格式失败：{e}"))?;
 
         // BGRA → BGR，同时按白底合成 α
-        let mut bgr = Vec::with_capacity((w as usize) * (h as usize) * 3);
-        for px in shot.bgra.chunks_exact(4) {
+        let mut bgr = Vec::with_capacity(pixels.saturating_mul(3));
+        for px in shot.bgra[..byte_len].chunks_exact(4) {
             let a = u32::from(px[3]);
             let blend = |c: u8| -> u8 { ((u32::from(c) * a + 255 * (255 - a)) / 255) as u8 };
             // `Shot.bgra` 的字节序是 B,G,R,A ⇒ 按 B、G、R 原样推（写反了就是整图红蓝互换）

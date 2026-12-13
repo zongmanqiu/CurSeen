@@ -1430,6 +1430,17 @@ impl Element {
     pub fn image_bytes(bytes: &[u8]) -> Self {
         Self::base(Layout::None).widget(ImageView::new(Image::from_bytes(bytes).ok()))
     }
+    /// ★ CurSeen 补丁 105：图片控件：从嵌入字节加载，但**延迟解码**。
+    ///
+    /// 与 [`image_bytes`](Self::image_bytes) 的唯一区别是**解码时机**：这里把解码推迟到
+    /// 这张图第一次被度量/绘制时，于是"控件建了但从没显示"的图一像素位图都不占。
+    ///
+    /// 什么时候用：大尺寸位图 + 常常看不见（面板里的赞助二维码就是这种：源 530×530
+    /// 解码后 1.1MB，而显示只有 160dp）。**画面完全一致**——解码的还是同一份字节、
+    /// 同一套像素，只是晚一点发生。
+    pub fn image_bytes_lazy(bytes: &[u8]) -> Self {
+        Self::base(Layout::None).widget(ImageView::new_lazy(bytes))
+    }
     /// 图片控件：从 SVG 字节光栅化（`svg` feature）。加载失败显示占位框。
     ///
     /// `target_width=None`（**推荐**）为 **DPI 感知**：SVG 固有尺寸即逻辑尺寸，

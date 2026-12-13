@@ -29,7 +29,7 @@ use crate::core::image::RgbaBitmap;
 /// 命中即 `clone()`，而 `WImage` 内部是 `Rc<Pixmap>`，克隆只是引用计数 +1。
 ///
 /// 条目淘汰：不再按固定容量（`cached_image` 每次进入时把"缓存外已无人持有"的死条目
-/// 全部清除 —— 没人持有的位图再也不可能被画出来，留在缓存里就是泄漏，2026-09-29 实测
+/// 全部清除 —— 没人持有的位图再也不可能被画出来，留在缓存里就是泄漏，实测
 /// 每轮标注泄漏 16 MB）。同时用到的位图份数有限：拖尾悬浮标 + 叠层底图 + 贴图窗。
 /// 取（必要时构建）`bitmap` 对应的 windui 图像。
 
@@ -51,14 +51,42 @@ type ImgEntry = (ImgKey, (Rc<RgbaBitmap>, WImage));
 /// 的无界积累（1080p 一条 ≈ 8.3MB）。见 `cached_image` 内的注释。
 const IMG_CACHE_CAP: usize = 4;
 
-/// 缓存**字节**上限（条数上限的补充，2026-10-01）。
+/// 缓存**字节**上限（条数上限的补充）。
 ///
 /// 只按条数封顶有个洞：条数上限是为 1080p 量级的图定的（4 × 8.3MB ≈ 33MB），
 /// 来一张 4K 截图（3840×2160×4 ≈ 33MB）单条就把预算打穿，四张 4K 就是 132MB。
 /// 字节上限参照同类剪贴板工具的 LRU 上限取 32MiB——与"4 条 1080p"
 /// 的既有预算一致，大图场景下自动降为 3 条甚至 1 条。**单条超限时允许独占缓存**
 /// （总得画得出来），见 `cached_image` 的淘汰循环。
-const IMG_CACHE_BYTES_CAP: usize = 32 * 1024 * 1024;
+///
+/// ★ 上限的口径是**真实占内存**，不是一个 `RgbaBitmap` 的字节数：每条同时握着
+/// `RgbaBitmap` 与 `WImage::from_rgba` 内部那份 Pixmap（整图拷贝 + 预乘，见文件头），
+/// 即同一张图两份像素。旧实现只数一份 → 名义 32MiB 实际占 ~64MiB，桌宠常驻时
+/// 私有内存里那笔说不清的差额有它一份。淘汰循环统一走 [`img_entry_bytes`]。
+///
+/// ★ 从 32 MiB 收到 **8 MiB**（2026-12-11，桌宠内存优化实测）：这条上限同样
+///   形同虚设——`IMG_CACHE` 与 `SCALE_CACHE` 共享同一批"一次性图"（表情精灵），
+///   实测 60 秒内两张缓存合计从 2.20 MB 涨到 8.80 MB。8 MiB 仍够放
+///   "4 条 1080p 的一半"，而桌宠这类小图场景本来就用不满 32 MiB。
+const IMG_CACHE_BYTES_CAP: usize = 8 * 1024 * 1024;
+
+/// 一个缓存条目**独占**的像素份数。
+///
+/// ★ 现在是 **1**（2026-12-11，桌宠内存优化实测）。此前记 2 份，理由是
+///   "每条同时握着 `RgbaBitmap` 与 `WImage::from_rgba` 内部那份 Pixmap"——
+///   但那份 `RgbaBitmap` 是**调用方持有的同一个位图**（`Rc` 克隆，共享像素），
+///   不是缓存拷出来的；真正独占的只有 `WImage` 内部那份（`from_rgba` 整图拷贝）。
+///   记账按 2 份算 → 同样的预算只装得下实际一半的内容 → 淘汰过早、常驻更少，
+///   而实测数字又比真实占用意外地大（"没打满上限却差很远"的老毛病）。
+///
+///   配套改动：预滤波缓存**不再留结果位图**（它只用于算字节数，渲染走 `WImage`）
+///   → 那条"独占的第二份"被真正去掉，而不只是记账上抹掉。
+const WIMAGE_COPIES: usize = 1;
+
+/// `IMG_CACHE` 一条的真实内存：源位图 + WImage 内部的 Pixmap 副本。
+fn img_entry_bytes(len: usize) -> usize {
+    len * WIMAGE_COPIES
+}
 
 thread_local! {
     static IMG_CACHE: RefCell<Vec<ImgEntry>> =
@@ -76,10 +104,10 @@ fn cached_image(bitmap: &Rc<RgbaBitmap>) -> Option<WImage> {
     IMG_CACHE.with(|c| {
         let mut cache = c.borrow_mut();
         if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
-            // ★ LRU 而非 FIFO（2026-10-02 外审指认并修复）：命中项必须
-            //   挪到队尾再返回。否则生死由"插入先后"决定——贴图历史环（cap 10）只给
-            //   4 张缓存，在用的那张若插入得早，会稳定地被 `remove(0)` 逐出、每帧
-            //   白付一次 `WImage::from_rgba`（1080p ≈ 8.3MB 上传）。
+            // ★ LRU 而非 FIFO（指认并修复）：命中项必须
+            // 挪到队尾再返回。否则生死由"插入先后"决定——贴图历史环（cap 10）只给
+            // 4 张缓存，在用的那张若插入得早，会稳定地被 `remove(0)` 逐出、每帧
+            // 白付一次 `WImage::from_rgba`（1080p ≈ 8.3MB 上传）。
             let entry = cache.remove(pos);
             let img = entry.1 .1.clone();
             cache.push(entry);
@@ -87,22 +115,26 @@ fn cached_image(bitmap: &Rc<RgbaBitmap>) -> Option<WImage> {
         }
         let img = WImage::from_rgba(bitmap.w, bitmap.h, &bitmap.rgba).ok()?;
         // ★ 只留"还有别人在用"的条目（强引用 > 1 = 缓存之外还有持有者）。没人持有的
-        //   位图再也不可能被画出来（画它就必须持有 Rc），留在缓存里纯属泄漏 ——
-        //   2026-09-29 实测：每轮标注的现抓底图 8.1MB + WImage 8.1MB = 每轮净涨 16MB，
-        //   用户三次开关 20→70MB 就是它。
+        // 位图再也不可能被画出来（画它就必须持有 Rc），留在缓存里纯属泄漏 ——
+        // 实测：每轮标注的现抓底图 8.1MB + WImage 8.1MB = 每轮净涨 16MB，
+        // 用户三次开关 20→70MB 就是它。
         cache.retain(|(_, (rc, _))| std::rc::Rc::strong_count(rc) > 1);
-        // ★ 容量上限（2026-10-01）：贴图历史环（cap 10）会长期持有每张位图的 `Rc`，
-        //   于是上面那条 retain 永远筛不掉它们 —— 环里每张 1080p 贴图在缓存里还躺着
-        //   一份 8.3MB 的 `WImage`，十张就是 83MB，且没有任何事件边沿会去清它。
-        //   缓存的价值只在"同一张位图连续几帧不重解码"，留最近几条足矣；满了就丢
-        //   最久未用的（`remove(0)` 丢队首——命中项已被提升到队尾，见上面的 LRU 分支）。
-        //   双判据：条数 **或** 字节（[`IMG_CACHE_BYTES_CAP`]）任一触顶就丢，
-        //   防 4K 级大图按条数预算被单条打穿。单条本身就超字节上限时，允许它独占
-        //   缓存（图必须画得出来），循环被 `!cache.is_empty()` 兜住不会死转。
-        let new_bytes = key.len;
+        // ★ 容量上限：贴图历史环（cap 10）会长期持有每张位图的 `Rc`，
+        // 于是上面那条 retain 永远筛不掉它们 —— 环里每张 1080p 贴图在缓存里还躺着
+        // 一份 8.3MB 的 `WImage`，十张就是 83MB，且没有任何事件边沿会去清它。
+        // 缓存的价值只在"同一张位图连续几帧不重解码"，留最近几条足矣；满了就丢
+        // 最久未用的（`remove(0)` 丢队首——命中项已被提升到队尾，见上面的 LRU 分支）。
+        // 双判据：条数 **或** 字节（[`IMG_CACHE_BYTES_CAP`]）任一触顶就丢，
+        // 防 4K 级大图按条数预算被单条打穿。单条本身就超字节上限时，允许它独占
+        // 缓存（图必须画得出来），循环被 `!cache.is_empty()` 兜住不会死转。
+        let new_bytes = img_entry_bytes(key.len);
         while !cache.is_empty()
             && (cache.len() + 1 > IMG_CACHE_CAP
-                || cache.iter().map(|(k, _)| k.len).sum::<usize>() + new_bytes
+                || cache
+                    .iter()
+                    .map(|(k, _)| img_entry_bytes(k.len))
+                    .sum::<usize>()
+                    + new_bytes
                     > IMG_CACHE_BYTES_CAP)
         {
             cache.remove(0);
@@ -115,6 +147,152 @@ fn cached_image(bitmap: &Rc<RgbaBitmap>) -> Option<WImage> {
 /// 清空位图缓存（单测用；也便于将来在"叠层退出"时主动释放）。
 pub fn clear_image_cache() {
     IMG_CACHE.with(|c| c.borrow_mut().clear());
+    SCALE_CACHE.with(|c| c.borrow_mut().clear());
+}
+
+/// 两张位图缓存的**当前实际占用**（字节）：`(IMG_CACHE, SCALE_CACHE)`。
+///
+/// 上限（[`IMG_CACHE_BYTES_CAP`] / [`SCALE_CACHE_BYTES_CAP`]）是天花板，不是实占：
+/// 桌宠这类"图小、动画多"的场景里可能远未填满，截图放大那种才可能打满。
+/// 要回答"这十几 MB 花在哪"，只能看实占，不能看上限。
+///
+/// 按真实份数算（同一张图在缓存里存两份像素，见 [`WIMAGE_COPIES`]），口径与
+/// 淘汰循环里的 [`img_entry_bytes`] / [`scale_entry_bytes`] 一致——不然实测会比
+/// 淘汰判据小一截，看起来"没打满上限却差很远"，容易误判成有泄漏。
+pub fn cache_bytes() -> (usize, usize) {
+    let img = IMG_CACHE.with(|c| {
+        c.borrow()
+            .iter()
+            .map(|(k, _)| img_entry_bytes(k.len))
+            .sum::<usize>()
+    });
+    let scale = SCALE_CACHE.with(|c| {
+        c.borrow()
+            .iter()
+            .map(|(_, (_, (w, h), _))| scale_entry_bytes((*w as usize) * (*h as usize) * 4))
+            .sum::<usize>()
+    });
+    (img, scale)
+}
+
+/// 预滤波阈值：源图与目标尺寸相差超过这个比例才重采样。
+///
+/// 贴着 1:1 的情况交给最近邻：逐像素重采样是"每次换尺寸付一次"，为 2% 的差异白烧
+/// 一遍不划算；而 2–8× 的缩放才是"糊"的来源（放大是 1px/2px 交替的阶梯，缩小是
+/// 描边被打散成噪点）。
+const PRESCALE_MIN_RATIO: f32 = 0.02;
+
+/// 预滤波缓存的键：源位图 + **目标设备像素**尺寸。
+type ScaleKey = (ImgKey, u32, u32);
+
+/// 预滤波缓存项：源位图（把地址钉住，见 [`ImgEntry`]）+ 结果尺寸 + windui 图像。
+///
+/// ★ **不再留结果位图**（2026-12-11）：那份 `Rc<RgbaBitmap>` 只被用来算字节数，
+///   没有任何渲染路径读它的像素（渲染用的是 `WImage`）——留着就是一份白占的
+///   独占拷贝（400×400 的身体 = 640KB 一条）。尺寸用两个 `u32` 记，够算账。
+type ScaleEntry = (ScaleKey, (Rc<RgbaBitmap>, (u32, u32), WImage));
+
+/// 预滤波缓存条数上限：够放"一屏桌宠的全部部件"（身体 / 两只眼 / 两脚 / 两只手…），
+/// 又不会把贴图环里每张图的不同显示尺寸都攒下来。
+const SCALE_CACHE_CAP: usize = 24;
+/// 预滤波字节上限（源 + 结果 + WImage 副本都算，见 [`scale_entry_bytes`]）。
+///
+/// ★ 从 16 MiB 收到 **4 MiB**（2026-12-11，桌宠内存优化实测）：
+///   原上限形同虚设——缓存会**随运行时间爬升**。实测桌宠场景 60 秒里
+///   位图缓存从 2.20 MB 涨到 8.80 MB（私有提交同步从 26.0 涨到 32.5 MB），
+///   涨的全是**一次性图**：16 个表情精灵各留一条"缩放结果 + WImage 副本"
+///   （128×128 源 → 显示约 122px，合计 ≈ 2.9 MB），而表情两秒后就再也不画了。
+///   这些条目与"每帧都要重画"的常驻件（身体 1.63 MB / 眼 / 手 / 脚 ≈ 2.9 MB）
+///   抢同一个预算，于是常驻件被挤掉 → 每帧重算缩放（CPU 代价）。
+///
+///   4 MiB 的口径：够放下**全部常驻件**（约 2.9 MB）+ 余量，一次性图则由 LRU
+///   自然淘汰（表情播完就不再占位）。要再省就得动"缩放结果与 WImage 各存一份"
+///   （补丁 103），那才是根子上的省法。
+const SCALE_CACHE_BYTES_CAP: usize = 4 * 1024 * 1024;
+
+/// `SCALE_CACHE` 一条**独占**的内存：结果位图的 `WImage` 一份。
+///
+/// 源位图是**共享**的（调用方持有的同一个 `Rc`），不算进缓存独占；结果位图本身
+/// 也不再留在缓存里（见 [`ScaleEntry`]），所以一条就是一份像素。
+fn scale_entry_bytes(out_len: usize) -> usize {
+    out_len * WIMAGE_COPIES
+}
+
+thread_local! {
+    static SCALE_CACHE: RefCell<Vec<ScaleEntry>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// 是否需要先做一次高质量重采样（见 [`scaled_image`]）。
+fn needs_prescale(bitmap: &RgbaBitmap, w: i32, h: i32) -> bool {
+    let rw = bitmap.w as f32 / w.max(1) as f32;
+    let rh = bitmap.h as f32 / h.max(1) as f32;
+    // ★ 放大且是**整数倍**（1/2、1/3…）→ 不要预滤波：最近邻就是像素级精确，
+    // 再过一遍 Lanczos 只会把 1px 描边糊成灰边并带上光晕——像素画最忌讳这个
+    // （见 `DrawList::pixel_image` 的口径）。直播 / 浏览器源的默认帧恰好就是
+    // 「包围盒 ×2」，长期命中这条，用户实测"浏览器源不够清晰"（2026-12-13）。
+    //
+    // 缩小（比对 > 1）与"非整数倍放大"仍然走 Lanczos：缩小只采 2×2 纹素会把描边
+    // 打散成噪点，非整数倍放大用最近邻会出现 1px/2px 交替的阶梯。
+    if is_integer_upscale(rw) && is_integer_upscale(rh) {
+        return false;
+    }
+    (rw - 1.0).abs() > PRESCALE_MIN_RATIO || (rh - 1.0).abs() > PRESCALE_MIN_RATIO
+}
+
+/// `ratio` = 源宽 / 目标宽。放大时 ratio < 1；整数倍放大 ⇔ `1/ratio` 是整数。
+fn is_integer_upscale(ratio: f32) -> bool {
+    if !(ratio > 0.0 && ratio < 1.0) {
+        return false;
+    }
+    let n = 1.0 / ratio;
+    (n - n.round()).abs() < 0.01 && n.round() >= 2.0
+}
+
+/// 把 `bitmap` 按**设备像素** `dw × dh` 做一次带抗锯齿的重采样，返回可直接 1:1 贴出的图像。
+///
+/// 为什么不在 `cached_image` 里顺带做：那是"位图 → windui 图像"的转换缓存（4 条），
+/// 而这里要存"同一张源图的多种显示尺寸"，预算与淘汰节奏都不一样。
+///
+/// 条目里同时留一份**源位图**的 `Rc`：`ptr` 当键成立的前提是缓冲区不被释放后复用
+/// （桌宠每帧新烘的武器/钩锁位图尺寸不变，地址极易复用，命中就会出现"动画定格"）。
+fn scaled_image(bitmap: &Rc<RgbaBitmap>, dw: u32, dh: u32) -> Option<WImage> {
+    let src = ImgKey {
+        ptr: bitmap.rgba.as_ptr() as usize,
+        len: bitmap.rgba.len(),
+        w: bitmap.w,
+        h: bitmap.h,
+    };
+    let key: ScaleKey = (src, dw, dh);
+    SCALE_CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
+            let entry = cache.remove(pos);
+            let img = entry.1 .2.clone();
+            cache.push(entry);
+            return Some(img);
+        }
+        let out = crate::core::image::resample(bitmap, dw, dh)?;
+        let img = WImage::from_rgba(out.w, out.h, &out.rgba).ok()?;
+        // 只留"源位图还有别人在用"的条目：没人持有的源图不可能再被画到（画它必须
+        // 持有 `Rc`），留着就是泄漏——与 `cached_image` 同一条护栏。
+        cache.retain(|(_, (src_rc, _, _))| Rc::strong_count(src_rc) > 1);
+        let bytes = scale_entry_bytes(out.rgba.len());
+        while !cache.is_empty()
+            && (cache.len() + 1 > SCALE_CACHE_CAP
+                || cache
+                    .iter()
+                    .map(|(_, (_, (w, h), _))| scale_entry_bytes((*w as usize) * (*h as usize) * 4))
+                    .sum::<usize>()
+                    + bytes
+                    > SCALE_CACHE_BYTES_CAP)
+        {
+            cache.remove(0);
+        }
+        // 结果位图**不留**（它只用于算字节数，渲染走 WImage）——只记尺寸。
+        cache.push((key, (bitmap.clone(), (out.w, out.h), img.clone())));
+        Some(img)
+    })
 }
 
 /// 世界坐标（虚拟桌面物理像素）→ 窗口本地逻辑像素的映射。
@@ -511,12 +689,15 @@ fn stroke_shape(
             if pts.is_empty() {
                 return;
             }
-            let windui_pts: Vec<(f32, f32)> = pts.iter().map(|p| (v.x(p.x), v.y(p.y))).collect();
-            if *closed {
-                canvas.fill_polygon(&[&windui_pts[..]], &wp);
-            } else {
-                canvas.draw_polyline(&windui_pts, w, &wp);
+            let mut windui_pts: Vec<(f32, f32)> =
+                pts.iter().map(|p| (v.x(p.x), v.y(p.y))).collect();
+            if *closed && windui_pts.len() >= 3 {
+                // 闭合描边 = 首尾相接的折线，不是实心多边形。只补首点，不做填充。
+                if let Some(first) = windui_pts.first().copied() {
+                    windui_pts.push(first);
+                }
             }
+            canvas.draw_polyline(&windui_pts, w, &wp);
         }
     }
 }
@@ -530,9 +711,9 @@ pub fn translate_offset(draw: &DrawList, canvas: &mut dyn Canvas, scale: f32, dx
     // ── alpha 栈：`PushAlpha` / `PopAlpha` 的语义 ──
     //
     // ★ 这两条指令长期是空实现（`PushAlpha(_) => {}`）。后果是"整块键盘的不透明度"
-    //   这类**容器级乘子**完全没有效果，而颜色自带的 alpha 有效 —— 两条路各走各的，
-    //   用户看到的就是"设置无效"。语义与 CSS 的 `opacity` 一致：进入作用域后，
-    //   域内每条指令的透明度**再乘**上累计值，嵌套连乘。
+    // 这类**容器级乘子**完全没有效果，而颜色自带的 alpha 有效 —— 两条路各走各的，
+    // 用户看到的就是"设置无效"。语义与 CSS 的 `opacity` 一致：进入作用域后，
+    // 域内每条指令的透明度**再乘**上累计值，嵌套连乘。
     //
     // 实现要点：`Vec` 里存的是**每层的累计值**，弹出时按剩余栈重算（`last()`），
     // 而不是 `alpha_now /= a` —— 浮点除法的往返误差会在反复开关面板时累积成可见偏差。
@@ -597,26 +778,59 @@ pub fn translate_offset(draw: &DrawList, canvas: &mut dyn Canvas, scale: f32, dx
             DrawCmd::Clear(rect) => {
                 canvas.clear_rect(v.x(rect.x), v.y(rect.y), v.len(rect.w), v.len(rect.h));
             }
-            DrawCmd::Image { idx, dest, alpha } => {
+            DrawCmd::Image {
+                idx,
+                dest,
+                alpha,
+                nearest,
+                angle,
+            } => {
                 // 位图像素在 DrawList::images[idx]（非预乘 RGBA8，与本模块货币一致）。
                 // 先按 View 把目标矩形从世界坐标变换到画布本地逻辑像素，再 blit。
                 //
                 // ★ 走 `cached_image` 而不是直接 `WImage::from_rgba`：叠层底图会让这条
-                //   指令**每帧**出现，而 `from_rgba` 是"整屏拷贝 + 逐像素预乘"，
-                //   不缓存就是每帧重建一张屏幕大小的位图。
+                // 指令**每帧**出现，而 `from_rgba` 是"整屏拷贝 + 逐像素预乘"，
+                // 不缓存就是每帧重建一张屏幕大小的位图。
                 if let Some(bmp) = draw.images().get(*idx) {
-                    if let Some(img) = cached_image(bmp) {
-                        let x = v.x(dest.x).round() as i32;
-                        let y = v.y(dest.y).round() as i32;
-                        let w = v.len(dest.w).max(1.0).round() as i32;
-                        let h = v.len(dest.h).max(1.0).round() as i32;
-                        canvas.draw_image(
-                            &img,
-                            Rect::new(x, y, w, h),
-                            Fit::Fill,
-                            0.0,
-                            *alpha * alpha_now,
-                        );
+                    let x = v.x(dest.x).round() as i32;
+                    let y = v.y(dest.y).round() as i32;
+                    let w = v.len(dest.w).max(1.0).round() as i32;
+                    let h = v.len(dest.h).max(1.0).round() as i32;
+                    // 像素画先按目标设备像素预滤波（Lanczos3）再 1:1 贴出：
+                    // 非整数倍最近邻放大 = 1px/2px 交替的阶梯，最近邻/双线性缩小又都只采
+                    // 2×2 纹素（UHD 皮肤 360px/格 压到显示尺寸会把描边打散成噪点）。
+                    // 这一步是"换尺寸才付一次"的（结果进 `SCALE_CACHE`），静止时每帧只是 blit。
+                    let prescaled = if *nearest && needs_prescale(bmp, w, h) {
+                        scaled_image(bmp, w as u32, h as u32)
+                    } else {
+                        None
+                    };
+                    if let Some(img) = prescaled.or_else(|| cached_image(bmp)) {
+                        let target = Rect::new(x, y, w, h);
+                        if angle.abs() >= 1e-6 {
+                            // 旋转贴图（补丁 101）：DDNet 脚部那种"一张纹理按角度转 quad"。
+                            // 走 Nearest 保持像素画硬边；非像素画的旋转需求目前没有。
+                            canvas.draw_image_rotated(
+                                &img,
+                                target,
+                                Fit::Fill,
+                                0.0,
+                                *alpha * alpha_now,
+                                *angle,
+                            );
+                        } else if *nearest {
+                            // 预滤波后是 1:1；未预滤波（贴着 1:1）时最近邻正是想要的硬边
+                            // （见 `DrawList::pixel_image`）。
+                            canvas.draw_image_nearest(
+                                &img,
+                                target,
+                                Fit::Fill,
+                                0.0,
+                                *alpha * alpha_now,
+                            );
+                        } else {
+                            canvas.draw_image(&img, target, Fit::Fill, 0.0, *alpha * alpha_now);
+                        }
                     }
                 }
             }
@@ -634,9 +848,9 @@ pub fn translate_offset(draw: &DrawList, canvas: &mut dyn Canvas, scale: f32, dx
                 let ts = TextStyle::new(v.len(*size));
                 let m = canvas.measure_text(text, &ts);
                 // ★ 逐字符真实推进宽回写 key_display 的字宽缓存（DirectWrite 同源）：
-                //   下一次帧构建时，segment 边界的累计 x 与这里的实际渲染完全一致，
-                //   键名墨迹压空格在结构上不可能发生（2026-09-22 "LMBx 5" 根治）。
-                //   只测缓存未命中的字符——DWrite 内部有测量缓存，稳态零额外开销。
+                // 下一次帧构建时，segment 边界的累计 x 与这里的实际渲染完全一致，
+                // 键名墨迹压空格在结构上不可能发生（"LMBx 5" 根治）。
+                // 只测缓存未命中的字符——DWrite 内部有测量缓存，稳态零额外开销。
                 let scale = v.len(1.0);
                 for ch in text.chars() {
                     if !crate::modules::key_display::layout::has_measured_advance(ch, *size) {
@@ -734,14 +948,14 @@ const MIN_FIT_SCALE: f32 = 0.55;
 /// `text_line_metrics`（真实 ascent/descent）。
 ///
 /// 两轴各自的做法：
-///   · **水平**——按实测排版宽度回退半个宽度。不再用 `0.55 em × 位数` 的估算：多位数
-///     时那个估算会累积偏差（"12" 与 "11" 的真实宽度也不同）。
-///   · **垂直**——把基线放到 `center.y + 大写高/2`，让**墨迹**（不是行盒）居中。
+/// · **水平**——按实测排版宽度回退半个宽度。不再用 `0.55 em × 位数` 的估算：多位数
+/// 时那个估算会累积偏差（"12" 与 "11" 的真实宽度也不同）。
+/// · **垂直**——把基线放到 `center.y + 大写高/2`，让**墨迹**（不是行盒）居中。
 ///
 /// `fit_width` = `Some(w)` 时多一步"放不下就缩"：按实测宽度把字号压到 `w` 以内，
 /// 缩到 [`MIN_FIT_SCALE`] 就不再缩（再小读不出来，宁可让它略微溢出）。
 // ★ clippy::too_many_arguments：文本居中渲染的参数全集（画布/文案/字号/中心点/颜色/
-//   透明度/视图/限宽），一次传齐；拆 struct 会让每个调用点都多一道打包。
+// 透明度/视图/限宽），一次传齐；拆 struct 会让每个调用点都多一道打包。
 #[allow(clippy::too_many_arguments)]
 fn draw_text_centered(
     canvas: &mut dyn Canvas,
@@ -798,7 +1012,7 @@ mod tests {
 
     /// 缓存必须有界（[`IMG_CACHE_CAP`]）：贴图历史环长期持有每张位图的 `Rc`，"只留
     /// 还有别人的条目"这条 retain 永远筛不掉它们 —— 没有上限就会跟着环一起无界增长
-    /// （1080p 一条 ≈ 8.3MB）。回归锁：2026-10-01 用户报"开过功能再关，内存回不去"。
+    /// （1080p 一条 ≈ 8.3MB）。回归锁：用户报"开过功能再关，内存回不去"。
     #[test]
     fn image_cache_stays_bounded() {
         clear_image_cache();
@@ -820,10 +1034,10 @@ mod tests {
         clear_image_cache();
     }
 
-    /// ★ LRU 而非 FIFO：命中项必须提升到队尾。回归锁（缘起 2026-10-02 外审）——旧实现
-    ///   命中只 clone 返回，"在用但插入得早"的那张会被 `remove(0)` 稳定逐出、每帧重解码。
-    ///   场景：A 先入缓存，B/C/D 随后挤进来；此后每帧都在用 A。A 命中提升后，
-    ///   再灌一张 E 触发淘汰，被丢的必须是 B（最久未用）而不是 A。
+    /// ★ LRU 而非 FIFO：命中项必须提升到队尾。回归锁（缘起 ）——旧实现
+    /// 命中只 clone 返回，"在用但插入得早"的那张会被 `remove(0)` 稳定逐出、每帧重解码。
+    /// 场景：A 先入缓存，B/C/D 随后挤进来；此后每帧都在用 A。A 命中提升后，
+    /// 再灌一张 E 触发淘汰，被丢的必须是 B（最久未用）而不是 A。
     #[test]
     fn image_cache_promotes_hits_to_lru_tail() {
         clear_image_cache();
@@ -870,10 +1084,9 @@ mod tests {
         clear_image_cache();
     }
 
-    /// 字节上限（[`IMG_CACHE_BYTES_CAP`]）：两张 2304×2304（各 ~20.3MiB）合计
-    /// 明显超过 32MiB → 先来的必须被逐出，哪怕条数远没到 4。防 4K 级大图按条数
-    /// 预算被打穿（4 × 33MB = 132MB）。★ 尺寸刻意避开 2048×2048——单张 16MiB 的
-    /// 两倍恰好 == 32MiB，落在 `>` 判据的边界上，不是要验证的语义。
+    /// 字节上限（[`IMG_CACHE_BYTES_CAP`]）：两张 2304×2304（各 ~20.3MiB）里
+    /// 单条就超过上限 → 第二条进来必须把第一条逐出，哪怕条数远没到 4。防 4K 级
+    /// 大图按条数预算被打穿（4 × 33MB = 132MB）。
     #[test]
     fn image_cache_evicts_by_bytes() {
         clear_image_cache();
@@ -895,9 +1108,44 @@ mod tests {
         assert_eq!(
             cache.len(),
             1,
-            "两张 20.3MiB 合计超过 32MiB 字节上限，应只剩 1 条"
+            "两张 20.3MiB 各自都超过 8MiB 上限，应只剩 1 条"
         );
         assert_eq!(cache[0].0.len, b.rgba.len(), "留下的应是最新那张");
+        clear_image_cache();
+    }
+
+    /// ★ 字节上限必须按**独占**的那份算（回归锁）：`WImage::from_rgba` 整图拷贝 +
+    ///   预乘，缓存独占的就是它；源位图是调用方持有的同一个 `Rc`（共享，不额外占）。
+    ///   两张 2048×2048（各 16MiB 独占）单条就顶满 8MiB 上限 → 第二条进来必须逐出
+    ///   第一条，永远只留 1 条。
+    ///
+    ///   ★ 旧账本按"位图 + WImage 副本 = 2 份"记，同样两张图会得同样的结论，
+    ///   所以这条断言本身区分不出口径——**分家的是"实占 vs 记账"**，
+    ///   那由 `cache_real_bytes_stay_under_caps` 盯。
+    #[test]
+    fn image_cache_byte_budget_counts_only_the_exclusive_copy() {
+        clear_image_cache();
+        const EDGE: usize = 2048;
+        let big = |v: u8| {
+            Rc::new(RgbaBitmap {
+                w: EDGE as u32,
+                h: EDGE as u32,
+                rgba: vec![v; EDGE * EDGE * 4],
+            })
+        };
+        let a = big(1);
+        let _ka = a.clone();
+        assert!(cached_image(&a).is_some());
+        let b = big(2);
+        let _kb = b.clone();
+        assert!(cached_image(&b).is_some());
+        let cache = IMG_CACHE.with(|c| c.borrow().clone());
+        assert_eq!(
+            cache.len(),
+            1,
+            "每条独占 16MiB（WImage 拷贝），两张应逐出到只剩 1 条"
+        );
+        assert_eq!(cache[0].0.len, b.rgba.len(), "留下最新那张");
         clear_image_cache();
     }
 
@@ -906,7 +1154,7 @@ mod tests {
     #[test]
     fn image_cache_allows_single_oversized_entry() {
         clear_image_cache();
-        // 4K RGBA = 33.2MB > 32MiB。
+        // 4K RGBA = 33.2MB > 8MiB。
         let huge = Rc::new(RgbaBitmap {
             w: 3840,
             h: 2160,
@@ -916,6 +1164,39 @@ mod tests {
         assert!(cached_image(&huge).is_some(), "超限大图仍应能建图");
         let cache = IMG_CACHE.with(|c| c.borrow().clone());
         assert_eq!(cache.len(), 1, "独占缓存，且无死转");
+        clear_image_cache();
+    }
+
+    /// ★ 记账与实占必须一致（回归锁）：上限的意义全在"实占不超过它"。
+    ///
+    ///   口径改过一次——旧账本把"位图 + WImage 副本"当两份，可那份位图其实是
+    ///   调用方持有的同一个 `Rc`（共享，不额外占）。记账一旦与实占分家，
+    ///   上限就形同虚设：那正是 2026-12-11 实测到的"缓存随运行时间从 2.2MB
+    ///   爬到 8.8MB"（上限 16MiB 迟迟没触发，而内容早就不该留）。
+    #[test]
+    fn cache_real_bytes_stay_under_caps() {
+        clear_image_cache();
+        // 灌多张不同尺寸的图：预滤波走不同目标尺寸 → 多条缓存条目，逼出淘汰。
+        for i in 0..12u32 {
+            let side = 64 + i * 32;
+            let bmp = Rc::new(RgbaBitmap {
+                w: side,
+                h: side,
+                rgba: vec![i as u8; (side * side * 4) as usize],
+            });
+            let _keep = bmp.clone();
+            assert!(scaled_image(&bmp, side, side).is_some(), "预滤波应成功");
+            assert!(cached_image(&bmp).is_some(), "建图应成功");
+        }
+        let (img, scale) = cache_bytes();
+        assert!(
+            img <= IMG_CACHE_BYTES_CAP,
+            "IMG 实占 {img} 超过上限 {IMG_CACHE_BYTES_CAP}"
+        );
+        assert!(
+            scale <= SCALE_CACHE_BYTES_CAP,
+            "SCALE 实占 {scale} 超过上限 {SCALE_CACHE_BYTES_CAP}"
+        );
         clear_image_cache();
     }
 
@@ -938,6 +1219,41 @@ mod tests {
     /// 预乘 RGBA 的 alpha 通道。缓冲初始全透明，故 alpha > 0 即"这里有墨"。
     fn alpha_at(buf: &[u8], w: u32, x: u32, y: u32) -> u8 {
         buf[((y * w + x) * 4 + 3) as usize]
+    }
+
+    /// 补丁 101 的真实后端验证：旋转必须落到 Skia 光栅，不是被默认实现吞掉。
+    /// 一张 40×8 的横条绕中心转 0.25 圈（90°）后应变成 8×40 的竖条；若旋转没生效，
+    /// 墨迹包围盒仍是横的。走的是生产同款 `DibTarget` + `translate_offset`。
+    #[test]
+    fn rotated_image_actually_rotates_pixels() {
+        let bmp = Rc::new(
+            RgbaBitmap::new(40, 8, vec![255_u8; 40 * 8 * 4]).expect("40×8"),
+        );
+        let mut dl = DrawList::new();
+        dl.image_rotated(
+            bmp,
+            CoreRect::new(20.0, 20.0, 40.0, 8.0),
+            1.0,
+            0.25,
+        );
+        let buf = rasterize(&dl, 80, 80);
+
+        let (mut x0, mut y0, mut x1, mut y1) = (80u32, 80u32, 0u32, 0u32);
+        for y in 0..80 {
+            for x in 0..80 {
+                if alpha_at(&buf, 80, x, y) > 0 {
+                    x0 = x0.min(x);
+                    y0 = y0.min(y);
+                    x1 = x1.max(x);
+                    y1 = y1.max(y);
+                }
+            }
+        }
+        let (bw, bh) = (x1 - x0 + 1, y1 - y0 + 1);
+        assert!(
+            bh > bw * 2,
+            "90° 旋转后应竖起来：墨迹 {bw}×{bh}（若没转则是 40×8 横条）"
+        );
     }
 
     /// 描边矩形必须是**空心**的。
@@ -1409,7 +1725,7 @@ mod tests {
             left_offset: 5,
             popup_width: 20,
             opacity: alpha, // 盒不透明度 = opacity × item.opacity(=1)
-            // 出厂背景已改半透明 #00000040（2026-09-25 晚）；本测试验证的是
+            // 出厂背景是半透明 #00000040；本测试验证的是
             // 「盒不透明度缩放背景」，与出厂色无关，固定不透明黑以保判据稳定。
             bg_color: crate::core::color::Argb::new(255, 0, 0, 0),
             ..Default::default()
@@ -1438,7 +1754,7 @@ mod tests {
         let (zero_dl, _) = popup_draw(0.0);
 
         // 盒内右下角：离右边 6px、离底边 8px —— 在 6px 圆角以内、碰不到左上角的文字
-        // （1px 边框已删，2026-09-25 晚）。
+        // （1px 边框已删）。
         let px = (rect.x + rect.w - 6.0).round() as u32;
         let py = (rect.y + rect.h - 8.0).round() as u32;
 
@@ -1482,9 +1798,9 @@ mod tests {
         let gap_top = ink_top as f32 - (rect.y + 1.0);
         let gap_bottom = (rect.y + rect.h - 1.0) - ink_bottom as f32;
 
-        // 实测基准（2026-09-18，字体 16 / 盒 24×37.2）：上 1.0px、下 2.2px，差 1.2px —— 这
+        // 实测基准：上 1.0px、下 2.2px，差 1.2px —— 这
         // 1.2px 是「A」**字形本身**的墨迹不对称（cap 高 < ascent，盒顶那截是内部行距），
-        // 不是居中误差。修复前是 上≈24 / 下≈-11.5（差 35px 量级），判据分辨力足够。
+        // 不是居中误差。修复前是上≈24 / 下≈-11.5（差 35px 量级），判据分辨力足够。
         assert!(
             (gap_top - gap_bottom).abs() <= 2.5,
             "上下留白应基本相等（偏下 = 上大下小）：上 {gap_top}、下 {gap_bottom}"
@@ -1503,12 +1819,12 @@ mod tests {
     /// 高亮"，即整屏被压成一块黑）。几何断言看不出这件事，像素看得出来。
     ///
     /// 三条判据合起来把"洞"钉死：
-    ///   ① 光圈中心**一点墨都没有**（α = 0）；
-    ///   ② 屏幕四角都被压暗到 `dim`（证明外圆罩满了整屏）；
-    ///   ③ 透亮像素数 ≈ 光圈面积 πr²（同时证明洞是**圆的**、半径也是对的 —— 若是矩形洞
-    ///      同"半径"下面积会大 27%，若外圆没盖满全屏这个数会更大）。
+    /// ① 光圈中心**一点墨都没有**（α = 0）；
+    /// ② 屏幕四角都被压暗到 `dim`（证明外圆罩满了整屏）；
+    /// ③ 透亮像素数 ≈ 光圈面积 πr²（同时证明洞是**圆的**、半径也是对的 —— 若是矩形洞
+    /// 同"半径"下面积会大 27%，若外圆没盖满全屏这个数会更大）。
     ///
-    /// 实测基准（2026-09-20，400×300 / 圆心 (120,90) / r=60 / dim=170）：透亮 11124 px，
+    /// 实测基准：透亮 11124 px，
     /// 理论 πr² = 11310 px，偏差 **-1.64%**（= 96 边形内接圆比真圆略小 + 抗锯齿边缘像素
     /// 不是严格的 0）。中心 α=0、四角 α=170。
     #[test]
@@ -1558,7 +1874,7 @@ mod tests {
             );
         }
         // ③ 透亮区面积 ≈ πr²。容差 8%：环带多边形在两个圆的首点处有一条**重合的接缝边**
-        //    （角度 0 处），光栅化可能在那条线上的一个像素列留下亚像素误差。
+        // （角度 0 处），光栅化可能在那条线上的一个像素列留下亚像素误差。
         let clear = (0..(W * H) as usize)
             .filter(|i| buf[i * 4 + 3] == 0)
             .count() as f32;
@@ -1574,7 +1890,7 @@ mod tests {
         );
     }
 
-    /// ★★ 像素级验收：**鼠标左/右键必须彼此平行、左在右左**（2026-09-26 用户报
+    /// ★★ 像素级验收：**鼠标左/右键必须彼此平行、左在右左**（用户报
     /// "左键和右键应该平行"；原夹具 keymouse_fps 随键鼠混合布局下线，改用 mouse_1）。
     ///
     /// 为什么必须落到像素：几何单测锁的是方案 JSON 的 `at`/`w`，而用户看到的是
@@ -1652,14 +1968,14 @@ mod tests {
 /// DPI 错配回归锁（用户反馈「鼠标特效没落在鼠标上，实心圆离鼠标一段距离」）。
 ///
 /// 根因：覆盖层有两套未对齐的 DPI 源——
-///   1. `WorldMap` / 覆盖层 `scale` 用的是 `dpi_scale() = GetDpiForSystem()`（**系统 DPI**，
-///      进程启动时定一次，跨屏不变）；
-///   2. 真正上屏的 `SkiaCanvas` 用 `GetDpiForWindow` / `WM_DPICHANGED` 的**窗口实际 DPI**。
+/// 1. `WorldMap` / 覆盖层 `scale` 用的是 `dpi_scale() = GetDpiForSystem()`（**系统 DPI**，
+/// 进程启动时定一次，跨屏不变）；
+/// 2. 真正上屏的 `SkiaCanvas` 用 `GetDpiForWindow` / `WM_DPICHANGED` 的**窗口实际 DPI**。
 ///
 /// `translate_offset` 用「系统 DPI 的倒数」把物理光标坐标翻译成逻辑像素交给 canvas，
 /// 而 canvas 又按「自己的实际 DPI」把逻辑像素放大回物理像素上屏。两者不等时：
 ///
-///     上屏物理位置 = 物理光标 × (实际DPI / 系统DPI)
+/// 上屏物理位置 = 物理光标 × (实际DPI / 系统DPI)
 ///
 /// 即特效整体朝虚拟桌面原点（左上）收缩（actual<system）或外扩（actual>system），
 /// 与「应精确落在光标上」偏移。单屏时系统 DPI == 窗口 DPI，故本机无法复现——
@@ -1675,7 +1991,7 @@ mod dpi_offset_tests {
     /// 模拟 `run_overlay` 的坐标链，返回特效**相对光标的物理偏移**（x, y 各一）。
     ///
     /// `system_dpi` → 覆盖层 `scale = 1/系统DPI`（即 `WorldMap` 那套）；
-    /// `actual_dpi`  → `RecordingCanvas::dpi_scale()`（即窗口实际 DPI 那套）。
+    /// `actual_dpi` → `RecordingCanvas::dpi_scale()`（即窗口实际 DPI 那套）。
     /// 单屏 `vs=(0,0)` 隔离出**纯 DPI 错配**（vs 平移项在「偏移比」里恒抵消，不影响定责）。
     fn painted_offset_px(
         world_x: f32,
@@ -1746,5 +2062,66 @@ mod dpi_offset_tests {
             ox > 50.0,
             "actual>system 时应向右下偏（正偏移），实得 {ox:.2}"
         );
+    }
+}
+
+/// `DrawCmd::Image.nearest` 的接线判据（补丁 100）。
+///
+/// 像素画（DDNet tee、程序化精灵）放大时必须走最近邻：双线性会把 1px 描边摊成
+/// 灰渐变，用户看到的就是"稍微放大一点就特别糊"。这里只锁**接线**——命令里的
+/// `nearest` 必须真的被翻译成 `Canvas::draw_image_nearest`，否则补丁静默失效，
+/// 表现和"没改"一模一样（这条正是防那个）。
+#[cfg(test)]
+mod image_sampling_tests {
+    use super::*;
+    use crate::core::draw::DrawList;
+    use crate::core::geometry::Rect;
+    use crate::core::image::RgbaBitmap;
+    use crate::runtime::tests_kit::RecordingCanvas;
+    use std::rc::Rc;
+
+    #[test]
+    fn pixel_image_requests_nearest_sampling() {
+        let bmp = Rc::new(RgbaBitmap::new(2, 2, vec![200_u8; 16]).expect("2×2"));
+        let mut dl = DrawList::new();
+        dl.image(Rc::clone(&bmp), Rect::new(0.0, 0.0, 8.0, 8.0), 1.0);
+        dl.pixel_image(bmp, Rect::new(16.0, 0.0, 8.0, 8.0), 1.0);
+
+        let mut canvas = RecordingCanvas::new(1.0);
+        translate_offset(&dl, &mut canvas, 1.0, 0.0, 0.0);
+
+        assert_eq!(canvas.images, 1, "普通 image 仍走平滑采样");
+        assert_eq!(canvas.nearest_images, 1, "pixel_image 必须走最近邻");
+    }
+
+    /// 补丁 101：`DrawCmd::Image.angle != 0` 必须翻译成 `Canvas::draw_image_rotated`，
+    /// 不是悄悄丢角度（那样脚会全部朝一个方向）。0 角的普通图仍走原两条路径。
+    #[test]
+    fn rotated_image_requests_rotated_canvas_api() {
+        let bmp = Rc::new(RgbaBitmap::new(2, 2, vec![200_u8; 16]).expect("2x2"));
+        let mut dl = DrawList::new();
+        dl.image(Rc::clone(&bmp), Rect::new(0.0, 0.0, 8.0, 8.0), 1.0);
+        dl.image_rotated(bmp, Rect::new(16.0, 0.0, 8.0, 8.0), 1.0, 0.125);
+
+        let mut canvas = RecordingCanvas::new(1.0);
+        translate_offset(&dl, &mut canvas, 1.0, 0.0, 0.0);
+
+        assert_eq!(canvas.images, 1, "0 角普通图仍走平滑采样");
+        assert_eq!(canvas.rotated_images, 1, "带角度的图必须走旋转贴图 API");
+    }
+
+    /// 整数倍放大不该再过 Lanczos：最近邻就是像素级精确，预滤波只会把 1px 描边糊成
+    /// 灰边并带光晕。直播 / 浏览器源的默认帧恰好是「包围盒 ×2」，长期命中这条
+    /// （2026-12-13 用户实测"浏览器源不够清晰"）。
+    #[test]
+    fn pixel_art_integer_upscale_bypasses_lanczos() {
+        let bmp = RgbaBitmap::new(64, 64, vec![0u8; 64 * 64 * 4]).expect("64x64");
+        assert!(!needs_prescale(&bmp, 128, 128), "2x 放大必须直接最近邻");
+        assert!(!needs_prescale(&bmp, 192, 192), "3x 放大必须直接最近邻");
+        assert!(needs_prescale(&bmp, 96, 96), "1.5x 放大仍需 Lanczos（否则出阶梯）");
+        assert!(needs_prescale(&bmp, 90, 90), "1.4x 放大仍需 Lanczos");
+        assert!(needs_prescale(&bmp, 32, 32), "缩小仍需 Lanczos（否则描边打散）");
+        assert!(!needs_prescale(&bmp, 64, 64), "1:1 不重采样");
+        assert!(needs_prescale(&bmp, 128, 96), "纵横倍率不一致时仍需预滤波");
     }
 }

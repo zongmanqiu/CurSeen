@@ -13,7 +13,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::hook::HOOK_TX;
 use crate::core::events::{InputEvent, MouseButton};
 
-/// 鼠标移动节流：阈值 4ms ≈ 250Hz，远高于 60fps 渲染需求
+/// 鼠标移动「同点去重」：同一坐标 4ms 内的高频抖动（触屏/高回报率设备）不再转发。
+/// ★ 不是限流：不同坐标的移动完全不受它管（曾经误写成“节流 250Hz”，实际条件是
+/// 间隔与坐标同时满足才丢弃——坐标变了照发）。
 const MOVE_MIN_INTERVAL_MS: u64 = 4;
 
 /// 上一次移动事件的时间戳
@@ -43,8 +45,8 @@ pub fn mouse_echo_armed() -> bool {
 
 /// 缩放滚轮是否**武装**（放大镜在屏上时由 UI 线程置位，见 [`set_zoom_wheel_armed`]）。
 ///
-/// 「武装」= 鼠标钩子允许把 Ctrl+Win+滚轮 吞掉并转给 UI 线程做倍率步进；
-/// 未武装（没有放大镜在屏）时滚轮完全不受干预——Ctrl+Win+滚轮 在系统里本就
+/// 「武装」= 鼠标钩子允许把 Ctrl+Win+滚轮吞掉并转给 UI 线程做倍率步进；
+/// 未武装（没有放大镜在屏）时滚轮完全不受干预——Ctrl+Win+滚轮在系统里本就
 /// 没有默认行为，等于零成本。与 `Runtime::sync_input_gate` 每帧同步。
 static ZOOM_WHEEL_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -109,13 +111,13 @@ pub unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPAR
     let time_ms = ms.time as u64;
     let msg = wparam.0 as u32;
 
-    // ★ 数位板直通（2026-09-28，三报根治）：笔驱动绘制期间，翻译层补发的迟到鼠标
-    //   消息整段丢弃。笔的真实输入由覆盖层窗口的 `WM_POINTER` 直通喂进绘制
-    //   （windui 补丁 093 + `overlay::pen_drive_drawing`），当帧就到；这份翻译副本
-    //   要晚 ~0.5s 才到（Windows Ink 已知行为），放行就会一笔画两遍、还倒着画。
-    //   吞掉（return 1）而非只不转发：标注中本来就该拦下穿透点击。
-    //   三重门防误伤：`PEN_ACTIVE`（真消费过笔事件）+ 1.5s 新鲜度（笔的 Up 丢失时
-    //   自动恢复放行，绝不把鼠标永久吞掉）。鼠标绘制时 `PEN_ACTIVE` 恒为 false。
+    // ★ 数位板直通：笔驱动绘制期间，翻译层补发的迟到鼠标
+    // 消息整段丢弃。笔的真实输入由覆盖层窗口的 `WM_POINTER` 直通喂进绘制
+    // （windui 补丁 093 + `overlay::pen_drive_drawing`），当帧就到；这份翻译副本
+    // 要晚 ~0.5s 才到（Windows Ink 已知行为），放行就会一笔画两遍、还倒着画。
+    // 吞掉（return 1）而非只不转发：标注中本来就该拦下穿透点击。
+    // 三重门防误伤：`PEN_ACTIVE`（真消费过笔事件）+ 1.5s 新鲜度（笔的 Up 丢失时
+    // 自动恢复放行，绝不把鼠标永久吞掉）。鼠标绘制时 `PEN_ACTIVE` 恒为 false。
     if crate::core::state::PEN_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
         let last = crate::core::state::PEN_LAST_MS.load(std::sync::atomic::Ordering::Relaxed);
         let now = crate::platform::win_util::tick_ms();
@@ -145,13 +147,16 @@ pub unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPAR
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             // ★ 判据与 UI 线程的注入侧**同源**（都调 `hit::claim`）：吞了却不注入 =
-            //   这次点击凭空消失；注入了却没吞 = 下层应用也收到一下（双触发）。
-            //   `claim` 除了"命中键帽"，还要求落点**不压在我们自己的窗口上**——否则
-            //   面板/取色器收不到点击。见 `hit::claim` 的说明。
+            // 这次点击凭空消失；注入了却没吞 = 下层应用也收到一下（双触发）。
+            // `claim` 除了"命中键帽"，还要求落点**不压在我们自己的窗口上**——否则
+            // 面板/取色器收不到点击。见 `hit::claim` 的说明。
             let claimed = super::hit::claim(x, y);
             let swallow = claimed.is_some();
             if swallow {
-                log::info!("鼠标钩子：接管键帽点击 x={x} y={y} code={:?}", claimed);
+                // 降噪：info 是默认级别、每次点中键帽落一行，而这里在系统
+                // 输入路径上（模块头明令回调"只做最小工作"）。排查时用
+                // CURSEEN_LOG_LEVEL=debug 打开（与 eventloop.rs 桥接线那条同款）。
+                log::debug!("鼠标钩子：接管键帽点击 x={x} y={y} code={:?}", claimed);
             }
             LEFT_SWALLOWED.store(swallow, std::sync::atomic::Ordering::Relaxed);
             if let Some(tx) = HOOK_TX.get() {
@@ -223,35 +228,35 @@ pub unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPAR
         WM_MOUSEWHEEL => {
             let raw = ms.mouseData;
             let delta = ((raw >> 16) & 0xFFFF) as i16 as i32;
-            // ★★ 放大镜缩放的**内置快捷键**（2026-09-21 用户拍板；刻意不设配置项、
-            //    不在面板暴露，本注释即唯一"文档"）：
+            // ★★ 放大镜缩放的**内置快捷键**（用户拍板；刻意不设配置项、
+            // 不在面板暴露，本注释即唯一"文档"）：
             //
-            //        按住 Ctrl + Win，滚动滚轮 —— 上滚放大、下滚缩小（步进 ±1，范围 1–5）。
+            // 按住 Ctrl + Win，滚动滚轮 —— 上滚放大、下滚缩小（步进 ±1，范围 1–5）。
             //
-            //    为什么是这一组：
-            //    - `Ctrl+滚轮` 是浏览器 / Office / 资源管理器的事实标准缩放手势，
-            //      必须避开（前两版分别试过 Ctrl+滚轮 与 Ctrl+Alt+键盘快捷键，均被否）；
-            //    - 独立键盘快捷键没有鼠标参与、不顺手，且旧实现有"全屏方向恒为 0"
-            //      的失效 bug（见 `runtime::Runtime::zoom_step` 的注释）；
-            //    - `Ctrl+Win+滚轮` 在 Windows 与主流软件中均无默认绑定——2026-09-21
-            //      本机 Win11 实录（合成注入 + 截图留档，temp/zoom_probe/）：
-            //      纯 Win 轻敲会开开始菜单（对照实验），而 Ctrl+Win+滚轮 两种按压
-            //      顺序（Ctrl 先 / Win 先）都**无任何系统行为**。另外 Windows 自带
-            //      放大镜用 Ctrl+Alt+滚轮，刻意避开它（也绕开 AltGr=Ctrl+Alt 的
-            //      键盘布局歧义）。
+            // 为什么是这一组：
+            // - `Ctrl+滚轮` 是浏览器 / Office / 资源管理器的事实标准缩放手势，
+            // 必须避开（前两版分别试过 Ctrl+滚轮与 Ctrl+Alt+键盘快捷键，均被否）；
+            // - 独立键盘快捷键没有鼠标参与、不顺手，且旧实现有"全屏方向恒为 0"
+            // 的失效 bug（见 `runtime::Runtime::zoom_step` 的注释）；
+            // - `Ctrl+Win+滚轮` 在 Windows 与主流软件中均无默认绑定——
+            // 本机 Win11 实录（合成注入 + 截图留档，temp/zoom_probe/）：
+            // 纯 Win 轻敲会开开始菜单（对照实验），而 Ctrl+Win+滚轮两种按压
+            // 顺序（Ctrl 先 / Win 先）都**无任何系统行为**。另外 Windows 自带
+            // 放大镜用 Ctrl+Alt+滚轮，刻意避开它（也绕开 AltGr=Ctrl+Alt 的
+            // 键盘布局歧义）。
             //
-            //    生效条件：放大镜（画中画或全屏）在屏上时才吞事件——本次滚轮转给
-            //    UI 线程做倍率步进，下层应用收不到；放大镜关着时完全不干预。
-            //    实现上分两道门：`ZOOM_WHEEL_ARMED`（放大镜在屏，UI 线程每帧同步）
-            //    + Ctrl/Win 修饰键。
+            // 生效条件：放大镜（画中画或全屏）在屏上时才吞事件——本次滚轮转给
+            // UI 线程做倍率步进，下层应用收不到；放大镜关着时完全不干预。
+            // 实现上分两道门：`ZOOM_WHEEL_ARMED`（放大镜在屏，UI 线程每帧同步）
+            // + Ctrl/Win 修饰键。
             //
-            //    ★★ 修饰键必须用 **GetAsyncKeyState 实时读**，不能用键盘钩子维护的
-            //      MODS 缓存（2026-09-26 用户报"时灵时不灵"）：缓存由 WH_KEYBOARD_LL
-            //      逐键更新，键 Up 在安全桌面 / UAC 提权窗 / 其它全局钩子超时等场景下
-            //      会**整段丢失**，缓存就与真实状态失步——症状恰好是"同一组合键有时
-            //      判中有时判不中"。滚轮事件本身很低频（人手 ≤5 次/秒），这里两次
-            //      GetAsyncKeyState（进入内核查询）完全无感；键盘回调里的"不调
-            //      GetKeyState"硬约束管的是**每键一次**的回调，与此不冲突。
+            // ★★ 修饰键必须用 **GetAsyncKeyState 实时读**，不能用键盘钩子维护的
+            // MODS 缓存（用户报"时灵时不灵"）：缓存由 WH_KEYBOARD_LL
+            // 逐键更新，键 Up 在安全桌面 / UAC 提权窗 / 其它全局钩子超时等场景下
+            // 会**整段丢失**，缓存就与真实状态失步——症状恰好是"同一组合键有时
+            // 判中有时判不中"。滚轮事件本身很低频（人手 ≤5 次/秒），这里两次
+            // GetAsyncKeyState（进入内核查询）完全无感；键盘回调里的"不调
+            // GetKeyState"硬约束管的是**每键一次**的回调，与此不冲突。
             if ZOOM_WHEEL_ARMED.load(std::sync::atomic::Ordering::Relaxed) && zoom_mods_held() {
                 if let Some(tx) = HOOK_TX.get() {
                     let _ = tx.send(InputEvent::MouseWheel {

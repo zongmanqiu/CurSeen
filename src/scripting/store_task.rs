@@ -3,12 +3,12 @@
 //! 与 `update::task` 同形：一个 `BusyGuard` 保证同一时刻只有一个动作；线程里跑阻塞网络与磁盘，
 //! UI 线程只收事件。
 //!
-//! # 数据从哪来 / 存到哪（：不再有全局记录目录）
+//! # 数据从哪来 / 存到哪（不再有全局记录目录）
 //!
 //! - 清单：官方双镜像（选中镜像优先，失败再试另一个），成功一次就写进**随包的**
-//!   `<exe>/assets/cache/scripts.json`（联网更新替换它；`docs/` 只放文档，见
-//!   `assets/docs/README.md`）；
-//!   两个都拉不到时回退这份文件并注明"离线"。
+//! `<exe>/assets/cache/scripts.json`（联网更新替换它；`docs/` 只放文档，见
+//! `assets/docs/README.md`）；
+//! 两个都拉不到时回退这份文件并注明"离线"。
 //! - 包 zip：下到 `<exe>/temp/script_store/<id>.zip`，装完即删（不留第二份）。
 //! - 安装记录：写在**包自己目录**里的 `.curseen-pack.json`（由 `scripting::store` 读写）。
 //!
@@ -125,7 +125,7 @@ pub fn refresh_blocking(
 /// 清单 × 本机记录 → 行表（`too_new` = 包的 `min_host` 高于当前宿主）。
 ///
 /// ★ **并集，不是交集**：本机装着、但当前清单里没有的包（离线/作者下架）也要成行——
-///   否则重开面板后没联网刷新就看不到它、也就卸载不了。
+/// 否则重开面板后没联网刷新就看不到它、也就卸载不了。
 pub fn rows_of(
     catalog: &[CatalogPack],
     installed: &[store::InstalledPack],
@@ -331,7 +331,7 @@ pub fn start(
                     match r {
                         Ok(rep) => {
                             // ★ 顺序：**先行表、后结果**。反过来的话「已安装…」这句会被
-                            //   紧随其后的摘要盖掉，用户看不到这次干了什么。
+                            // 紧随其后的摘要盖掉，用户看不到这次干了什么。
                             send(StoreEvent::CatalogReady {
                                 rows: current_rows(),
                                 note: String::new(),

@@ -18,17 +18,21 @@ impl Runtime {
         self.trail.set_screen(vs);
         self.key.set_screen(vs);
         self.vk.set_screen(vs);
+        self.keyboard_pet.set_screen(vs);
         self.drawing.set_screen(vs);
 
         // ★ 面板改的画笔同步进书写控制器（修复：改了粗细/颜色不生效）。
-        //   放在输入队列消费之前：改完当帧落笔就是新参数。输入队列为空时本帧也要同步
-        //   （用户改完设置没动鼠标，下一次落笔前 controller 也必须已拿到新值）。
-        self.drawing.sync_settings(&self.config);
+        // 放在输入队列消费之前：改完当帧落笔就是新参数。输入队列为空时本帧也要同步
+        // （用户改完设置没动鼠标，下一次落笔前 controller 也必须已拿到新值）。
+        // 加 config_version 闸（与 trail 同款）：旧实现在这里 + drawing.tick
+        // 里各同步一次、每次都重建 15 个 String 再深比较，1000Hz 鼠标下一帧几十次。
+        self.drawing
+            .sync_settings(&self.config, self.config_version);
 
         // ★ 截图编辑态的选区：每帧推一次镜像给控制器（它据此画"选区外压暗"与摆工具栏）。
         //
-        //   必须在**输入队列消费之前**：用户刚在 `feed` 里拖完选区，这一帧就要按新位置画出来，
-        //   否则压暗与工具栏整整慢一帧 —— 拖动时看得出"工具条追不上框"。
+        // 必须在**输入队列消费之前**：用户刚在 `feed` 里拖完选区，这一帧就要按新位置画出来，
+        // 否则压暗与工具栏整整慢一帧 —— 拖动时看得出"工具条追不上框"。
         self.drawing
             .set_region(self.edit.as_ref().map(|e| sel_rect(e.sel)));
 
@@ -42,16 +46,16 @@ impl Runtime {
         self.sync_ui();
 
         // ★ 内存回收：功能模块一旦由「开」变「关」，立刻把它的独占资源还回去。
-        //   放在 `sync_ui` 之后：配置刚被面板更新过，这一帧看到的就是最新开关值。
+        // 放在 `sync_ui` 之后：配置刚被面板更新过，这一帧看到的就是最新开关值。
         self.reclaim_disabled_modules();
 
-        // ★ 跨线程输入门逐帧对账（2026-09-26 修复"Ctrl+Win+滚轮失效"）：桥接线程的
-        //   钩子只认这几个原子（MOUSE_INPUT_NEEDED / ZOOM_WHEEL_ARMED /
-        //   MOUSE_ECHO_ARMED / VK_MOUSE_ARMED / VK_MOUSE_MOVE_ARMED），而快捷键/面板
-        //   随时会翻转它们的判据
-        //   （放大镜激活、虚拟键盘换方案……）。★ 此前它只在启动时同步一次——放大镜
-        //   后来才激活，ZOOM_WHEEL_ARMED 永远停在 false，滚轮组合永远不转发。
-        //   全是 bool 比较，逐帧跑毫无压力。
+        // ★ 跨线程输入门逐帧对账（修复"Ctrl+Win+滚轮失效"）：桥接线程的
+        // 钩子只认这几个原子（MOUSE_INPUT_NEEDED / ZOOM_WHEEL_ARMED /
+        // MOUSE_ECHO_ARMED / VK_MOUSE_ARMED / VK_MOUSE_MOVE_ARMED），而快捷键/面板
+        // 随时会翻转它们的判据
+        // （放大镜激活、虚拟键盘换方案……）。★ 此前它只在启动时同步一次——放大镜
+        // 后来才激活，ZOOM_WHEEL_ARMED 永远停在 false，滚轮组合永远不转发。
+        // 全是 bool 比较，逐帧跑毫无压力。
         self.sync_input_gate();
 
         // 隐藏系统指针：激光笔类特效启用时藏起真指针，退出即恢复。同样只在边沿调一次 API。
@@ -65,24 +69,25 @@ impl Runtime {
         // 虚拟键盘点击命中区（鼠标钩子线程读那块共享区）：放在面板 diff 之后，
         // 发的就是最新开关态 —— 用户刚勾上「鼠标穿透」，下一帧键帽就不再吃点击。
         // ★ 只按 `enabled` / `click_through` 发布，**不看控制面板开没开**：给面板让路
-        //   改成按**落点**让（`hit::claim` 里的 `over_our_window`）。用"面板开着就整体
-        //   关掉命中区"的话，用户在面板开着时永远点不动键帽，且与勾不勾穿透无关。
+        // 改成按**落点**让（`hit::claim` 里的 `over_our_window`）。用"面板开着就整体
+        // 关掉命中区"的话，用户在面板开着时永远点不动键帽，且与勾不勾穿透无关。
         self.vk.publish_hit_region(&self.config.virtual_keyboard);
 
         // ★ 用本帧真实光标位置驱动"光标跟随"特效：消除"画在事件过期坐标上"的滞后。
-        //   `cursor_pos()` 是 `GetCursorPos` 的薄封装（物理像素、虚拟桌面坐标系）；每帧一次
-        //   调用极廉价，且只在已经出帧时跑（Idle 休眠期不调用）。这条同时喂 `live_cursor`
-        //   （续帧门禁的"是否移动"判据）与悬浮标中心（激光笔 / 聚光灯跟着真光标走）。
+        // `cursor_pos()` 是 `GetCursorPos` 的薄封装（物理像素、虚拟桌面坐标系）；每帧一次
+        // 调用极廉价，且只在已经出帧时跑（Idle 休眠期不调用）。这条同时喂 `live_cursor`
+        // （续帧门禁的"是否移动"判据）与悬浮标中心（激光笔 / 聚光灯跟着真光标走）。
         let (mx, my) = cursor_pos();
         self.live_cursor = (mx as f32, my as f32);
         self.trail.set_live_cursor(mx as f32, my as f32);
+        self.keyboard_pet.set_cursor(mx as f32, my as f32);
 
         let cfg = &self.config;
         let v = self.config_version;
 
         // ★ 真实墙钟注入悬浮标脚本（`wall_ms` 全局）：静止检测 / 超时淡出只能用它。
-        //   `tick.elapsed_ms` 是逐帧 capped 累加，光标静止不出帧时**不推进**，拿它算
-        //   "静止了多久"恒等于 0（「晃动定位」的静止时长判定因此完全失效）。
+        // `tick.elapsed_ms` 是逐帧 capped 累加，光标静止不出帧时**不推进**，拿它算
+        // "静止了多久"恒等于 0（「晃动定位」的静止时长判定因此完全失效）。
         self.trail.set_wall_ms(tick_ms() as f64);
 
         // 拖尾：消费 feed() 压入的采样点。`cfg` 的借用到此为止（下面输入队列循环要先借
@@ -98,23 +103,23 @@ impl Runtime {
         // 不清缓冲，最后一帧就是最终可见画面），于是"淡出延迟"看上去**完全无效**。
         // 这里补上每帧推进：静止期睡到 `fade_delay`，醒来后连帧推进淡出，到点移除。
         //
-        // ★★ 虚拟键盘 / 屏幕书写是**同一个坑的另两处**（2026-09-18 一并修）：它们的
-        //   `tick` 同样只写在下面那条输入队列循环里，症状同样是"没输入就永远不动"，
-        //   而且比击键回显更难看 —— 不是"卡一下"而是**永久残留**：
-        //   · `vk`：过期高亮由 `sweep` 按**墙钟**清；没输入就永远不清，而
-        //     `next_change_ms` 报出的那个"到点"唤醒帧又不推进 → 收敛到 `Idle` 之后
-        //     屏上键帽**一直亮着**（看起来像键盘卡住了）。
-        //   · `drawing`：提示浮字（「屏幕标注模式」/「已退出绘图」）按 `dt` 递减剩余
-        //     时间；没输入就永不递减 → 那句话**永远不消失**，还每 2 秒空转一帧。
-        //   注意 drawing 的 `tick` 内部还会 `sync_settings`（幂等，变化才重建），
-        //   这里每帧调一次与下面循环里的调用并不冲突。
+        // ★★ 虚拟键盘 / 屏幕书写是**同一个坑的另两处**（一并修）：它们的
+        // `tick` 同样只写在下面那条输入队列循环里，症状同样是"没输入就永远不动"，
+        // 而且比击键回显更难看 —— 不是"卡一下"而是**永久残留**：
+        // · `vk`：过期高亮由 `sweep` 按**墙钟**清；没输入就永远不清，而
+        // `next_change_ms` 报出的那个"到点"唤醒帧又不推进 → 收敛到 `Idle` 之后
+        // 屏上键帽**一直亮着**（看起来像键盘卡住了）。
+        // · `drawing`：提示浮字（「屏幕标注模式」/「已退出绘图」）按 `dt` 递减剩余
+        // 时间；没输入就永不递减 → 那句话**永远不消失**，还每 2 秒空转一帧。
+        // 注意 drawing 的设置同步已提到本函数开头（config_version 闸），tick 内不再重复。
         self.key.tick(&tick, &self.config, &None);
         self.vk.tick(&tick, &self.config, &None);
+        self.keyboard_pet.tick(&tick, &self.config, &None);
         self.drawing.tick(&tick, &self.config, &None);
         self.sticky.tick(&tick, &self.config, &None);
         // ★ 剪贴板面板窗口记忆（config.json 单写者链路的最后一棒）：剪贴板线程在
-        //   挪窗/切置顶后把新几何投进全局槽位，这里取走并入内存 Config 再落盘。
-        //   必须在借 `&self.config` 给模块 tick 之前做（可变借用在前）。
+        // 挪窗/切置顶后把新几何投进全局槽位，这里取走并入内存 Config 再落盘。
+        // 必须在借 `&self.config` 给模块 tick 之前做（可变借用在前）。
         if let Some(g) = crate::platform::clipboard_history::take_pending_panel_state() {
             self.config.clipboard.panel = Some(g);
             if let Err(e) = self.config.save() {
@@ -123,24 +128,50 @@ impl Runtime {
         }
         self.clipboard.tick(&tick, &self.config, &None);
 
+        // 上面的 `None` 已经推进过本帧时间；队列循环里的模块调用只负责消费事件。
+        // 若把同一份 raw_ms/dt_ms 再传 N 次，绘图通知会按事件数倍速消失、桌宠位移和
+        // 动画也会在输入风暴中加速。elapsed_ms 保留本帧绝对时钟，供事件时间戳使用。
+        let event_tick = crate::core::tick::Tick {
+            raw_ms: 0.0,
+            smooth_ms: tick.smooth_ms,
+            dt_ms: 0.0,
+            elapsed_ms: tick.elapsed_ms,
+        };
+
         // 击键回显 / 屏幕书写：逐条消费输入队列，避免一帧只吃最后一条事件。
-        let queue = std::mem::take(&mut self.input_queue);
-        for ev in &queue {
+        // ★ 背压③：单帧 MouseMove 处理设上限——模态挡几秒 + 鼠标在动时
+        // 队列里积着数千条移动，逐条×6 模块 tick 会把恢复后的第一帧卡死半秒。
+        // 移动类余量留给下一帧，把"一帧卡死"摊成"几帧微慢"；键态事件（按下/抬起）
+        // 不限流——回显的连按不能停格，且丢键态才是真故障（幽灵键）。
+        let mut queue = std::mem::take(&mut self.input_queue);
+        const MOVE_BUDGET_PER_FRAME: usize = 256;
+        let mut move_budget = MOVE_BUDGET_PER_FRAME;
+        let mut leftover_from = usize::MAX;
+        for (i, ev) in queue.iter().enumerate() {
+            if matches!(ev, InputEvent::MouseMove { .. }) {
+                if move_budget == 0 {
+                    leftover_from = i;
+                    break;
+                }
+                move_budget -= 1;
+            }
             // 快捷键捕获：面板开着且处于捕获态时，按键被"捕获框"吃掉并写回对应信号，
             // 不传给标注 / 击键回显（避免捕获的键顺手切了工具或触发面板快捷键）。
             // `try_capture_hotkey` 借 `&mut self`，必须在借 `self.config` 之前。
             if self.try_capture_hotkey(ev) {
                 continue;
             }
-            self.key.tick(&tick, &self.config, &Some(*ev));
-            self.vk.tick(&tick, &self.config, &Some(*ev));
+            self.key.tick(&event_tick, &self.config, &Some(*ev));
+            self.vk.tick(&event_tick, &self.config, &Some(*ev));
+            self.keyboard_pet
+                .tick(&event_tick, &self.config, &Some(*ev));
             // 击键音效：只认"按下"（KeyUp / 移动与本模块无关）；脚本与音量先对账
             // （面板改完下一帧生效），再决定发不发声。修饰键单独按下由模块自己过滤。
             if let InputEvent::KeyDown {
                 key,
                 mods,
                 repeated,
-                ..
+                time_ms,
             } = ev
             {
                 // 复合脚本（role="composite"）的键盘事件入口：独立于击键音效开关
@@ -148,34 +179,45 @@ impl Runtime {
                 self.trail.push_key(*key, *mods, *repeated);
                 if self.config.key_sound.enabled {
                     self.key_sound.sync(&self.config.key_sound);
-                    self.key_sound.on_key_down(*key, *mods, *repeated);
+                    self.key_sound
+                        .on_key_down_at(*key, *mods, *repeated, Some(*time_ms));
                 }
             }
-            self.drawing.tick(&tick, &self.config, &Some(*ev));
-            self.sticky.tick(&tick, &self.config, &Some(*ev));
-            self.clipboard.tick(&tick, &self.config, &Some(*ev));
+            self.drawing.tick(&event_tick, &self.config, &Some(*ev));
+            self.sticky.tick(&event_tick, &self.config, &Some(*ev));
+            self.clipboard.tick(&event_tick, &self.config, &Some(*ev));
             // 截图 / 录屏快捷键：全局语义，即便所有可视化功能都关着也要响应
             // （用户可能只装了「一键截图」，没开任何特效）。放在捕获/各模块之后，
             // 不影响它们的事件消费。
             self.handle_action_key(ev);
         }
+        // 上限截断的余量原序放回队列，下一帧继续（不丢事件，只延后）。
+        if leftover_from != usize::MAX {
+            self.input_queue = queue.split_off(leftover_from);
+        }
 
         // ★ 按住色相残留兜底（本轮）：钩子丢了某条 WM_KEYUP 时 `held` 会滞留幽灵键，
-        //   `glow_of` 恒亮、皮肤按下色相永不回退。每帧用 OS 实时键态纠偏一次，清掉
-        //   "事件说还按着、OS 说早松了"的那批。判据来自 platform::GetAsyncKeyState，
-        //   注入而非模块自取——模块单测靠桩闭包，不随真机键态翻红。
+        // `glow_of` 恒亮、皮肤按下色相永不回退。每帧用 OS 实时键态纠偏一次，清掉
+        // "事件说还按着、OS 说早松了"的那批。判据来自 platform::GetAsyncKeyState，
+        // 注入而非模块自取——模块单测靠桩闭包，不随真机键态翻红。
         if self.config.virtual_keyboard.enabled {
             self.vk
                 .reconcile_held(crate::platform::input::keyboard::physical_key_down);
         }
 
+        // 桌宠键帽同款滞留兜底：丢 KeyUp 的 A/D 会永远卡在按下色（用户 // 实测），每帧用 OS 实时键态纠偏一次。判据注入，模块不碰 OS。
+        if self.config.keyboard_pet.enabled {
+            self.keyboard_pet
+                .reconcile_held(crate::platform::input::keyboard::physical_key_down);
+        }
+
         // ★ 画笔那几个**跨模块动作**的统一执行点：截图编辑态的 `Esc`（取消）/ 工具栏
-        //   「保存」「退出」，以及屏幕标注的「另存为」/ `Esc` 退出（退出即留档），
-        //   全部汇到同一个 [`DrawRequest`]，在这里执行。
+        // 「保存」「退出」，以及屏幕标注的「另存为」/ `Esc` 退出（退出即留档），
+        // 全部汇到同一个 [`DrawRequest`]，在这里执行。
         //
-        //   放在输入队列消费**之后**：`Esc` 正是这一帧的队列里被
-        //   `DrawingModule::handle_key` 翻译出来的。而工具栏那颗按钮产自 `begin_stroke`
-        //   （也在队列里），同样落在这儿。
+        // 放在输入队列消费**之后**：`Esc` 正是这一帧的队列里被
+        // `DrawingModule::handle_key` 翻译出来的。而工具栏那颗按钮产自 `begin_stroke`
+        // （也在队列里），同样落在这儿。
         self.handle_draw_request();
 
         // 录屏线程中途的致命错误：在这里消费掉并复位状态，否则 `recorder` 永远挂着、
@@ -183,22 +225,41 @@ impl Runtime {
         let rec_err = self.recorder.as_ref().and_then(|r| r.take_error());
         if rec_err.is_some() {
             if let Some(rec) = self.recorder.take() {
-                let _ = rec.finish(); // 线程已死，finish 只为 join + 清理
+                // take_error 只说明后台报过错，不代表 join/编码器 flush 已立即结束。
+                // 与正常停止一样后台限时收尾，不能在 UI 线程同步 join 最长 15s。
+                self.pending_crop = None;
+                if self.audio_rec.is_none() {
+                    crate::app::tray::set_tray_recording(false);
+                }
+                self.rec_finishing = true;
+                let path = rec.path().to_path_buf();
+                let kind = rec.kind();
+                let hardware = rec.hardware_allowed();
+                rec.finish_detached(std::time::Duration::from_secs(30), move |outcome| {
+                    crate::runtime::record::push_rec_finish_notice(
+                        crate::runtime::record::RecFinishNotice {
+                            path,
+                            kind,
+                            hardware,
+                            outcome,
+                        },
+                    );
+                });
             }
             log::warn!("录制已中止");
-            self.action_notify.show("录制失败");
+            self.action_notify.show("录制失败，正在后台收尾");
         }
 
-        // ★ 录制心跳停摆 → 主动结束（2026-10-02）。录制线程一旦楔住就不报错、不写帧，
-        //   停止位也唤不醒，界面却一直挂着"在录"。这里按 [`REC_STALL_GIVEUP_MS`] 主动
-        //   收尾：收尾仍走后台限时等待（`stop_recording_now`），结论照常回 UI。
-        //   只认"MP4 且出过帧之后才停摆"：GIF 通路没接心跳（短录制、也无此类事故），
-        //   起步那一两秒本来也没有帧 —— 两者都不能被误判。
-        // ★★ 停摆有**两条**里程表（2026-10-06 采集/编码解耦后）：
-        //   ① 采集心跳 —— 采集线程卡住（`stall_ms`）。
-        //   ② 写入帧数 —— **编码线程**卡住。解耦之后采集侧照常出帧（这正是解耦想要
-        //      的效果），所以只看①的话"编码器楔住了"永远发现不了：界面一直挂着"在录"，
-        //      文件却早就不再增长。
+        // ★ 录制心跳停摆 → 主动结束。录制线程一旦楔住就不报错、不写帧，
+        // 停止位也唤不醒，界面却一直挂着"在录"。这里按 [`REC_STALL_GIVEUP_MS`] 主动
+        // 收尾：收尾仍走后台限时等待（`stop_recording_now`），结论照常回 UI。
+        // 只认"MP4 且出过帧之后才停摆"：GIF 通路没接心跳（短录制、也无此类事故），
+        // 起步那一两秒本来也没有帧 —— 两者都不能被误判。
+        // ★★ 停摆有**两条**里程表（采集/编码解耦后）：
+        // ① 采集心跳 —— 采集线程卡住（`stall_ms`）。
+        // ② 写入帧数 —— **编码线程**卡住。解耦之后采集侧照常出帧（这正是解耦想要
+        // 的效果），所以只看①的话"编码器楔住了"永远发现不了：界面一直挂着"在录"，
+        // 文件却早就不再增长。
         let stalled_acquire = self
             .recorder
             .as_ref()
@@ -233,7 +294,7 @@ impl Runtime {
         let stalled = stalled_acquire.max(stalled_encode);
         if stalled >= crate::runtime::record::REC_STALL_GIVEUP_MS {
             // ★ 哪条停摆就报哪条：共用一个阶段字段会指错地方（见
-            //   `Recorder::enc_progress` 的说明）。
+            // `Recorder::enc_progress` 的说明）。
             let (stage, tick) = if stalled_encode >= stalled_acquire {
                 self.recorder
                     .as_ref()
@@ -251,7 +312,7 @@ impl Runtime {
                 stage.name()
             );
             // ★ 阶段名同时抛给用户：排查这类"卡死"唯一的现场证据就是"卡在哪一步"，
-            //   而它只存在于录制线程的原子量里。用户不用翻日志就能把这句话发回来。
+            // 而它只存在于录制线程的原子量里。用户不用翻日志就能把这句话发回来。
             self.action_notify
                 .show(&format!("录制卡住（{}），正在结束", stage.short()));
             self.stop_recording_now();
@@ -259,11 +320,11 @@ impl Runtime {
 
         // 录制收尾（后台线程）的结论到达：补 UI 反馈（完成/中断/失败 + 提示窗 + 裁剪）。
         // ★ 快路径：覆盖层在出帧时，结论到这里当帧就消费。收尾比「正在保存…」浮字慢、
-        //   覆盖层已停帧时，由 250ms 对账兜底消费（见 `overlay`）；两条路取过即无，
-        //   不会重复播报。放在错误消费之后，两条路不打架。
+        // 覆盖层已停帧时，由 250ms 对账兜底消费（见 `overlay`）；两条路取过即无，
+        // 不会重复播报。放在错误消费之后，两条路不打架。
         let _ = self.consume_finished_recordings();
 
-        // 录制倒计时：remain 由「上膛锚点 + 真实流逝」重算（2026-11-16 晚，用户报
+        // 录制倒计时：remain 由「上膛锚点 + 真实流逝」重算（用户报
         // "没有屏幕提示"的真正根因）：park 长眠后唤醒那帧的 raw_ms 是整段空闲，逐帧扣
         // raw_ms 会把 3000ms 倒计时一口气扣完 —— 横幅一帧都没画就开录。锚点语义下
         // 帧节奏/停帧天然免疫：倒计时按真实时间走，帧只负责展示与触发。
@@ -272,8 +333,8 @@ impl Runtime {
             *remain = (self.rec_countdown_total_ms - elapsed).max(0.0);
             if *remain <= 0.0 {
                 self.rec_countdown_ms = None;
-                // ★ 录音与视频共用倒计时钟（#3，2026-11-16 用户口径：提示格式统一）：
-                //   归零后按 pending 标记分流——录音开录音，视频走原路。
+                // ★ 录音与视频共用倒计时钟（#3，用户口径：提示格式统一）：
+                // 归零后按 pending 标记分流——录音开录音，视频走原路。
                 if self.audio_pending {
                     self.audio_pending = false;
                     self.start_audio_recording_now();
@@ -284,46 +345,51 @@ impl Runtime {
         }
 
         // ★ 进入标注模式的边沿 → 请求收起控制面板（修复见 `take_panel_close_hint`）。
-        //   放在输入队列消费之后：toggle 恰是在这一帧的队列里发生的。
+        // 放在输入队列消费之后：toggle 恰是在这一帧的队列里发生的。
         let drawing_active = self.drawing.controller().is_drawing();
         if drawing_active && !self.drawing_was_active {
             self.panel_close_hint = true;
         }
         self.drawing_was_active = drawing_active;
 
-        // 截图 / 录屏反馈浮字推进（按真实经过时间，停帧期间它不走，故用 `elapsed_ms`）。
-        self.action_notify.tick(tick.elapsed_ms as f32 / 1000.0);
+        // 截图 / 录屏反馈浮字推进：`tick()` 要的是**本帧增量**（秒），不是累计值。
+        // ★ 曾误传 `tick.elapsed_ms`（进程启动至今的累计秒数）——程序跑过约 2 秒后
+        // 一帧就能把 2 秒浮字/0.35 秒白闪一次扣到 0，用户看不到任何操作反馈。
+        // 用 `dt_ms`（本帧增量，已 clamp 到 [0.5,50]ms）：停帧长眠后首帧也只走 ≤50ms，
+        // 浮字不会因长眠一次跳掉，"停帧期间不走"的设计意图仍成立。
+        self.action_notify.tick(tick.dt_ms / 1000.0);
     }
 
     /// 渲染：清空 DrawList，让模块填充绘制指令。
     pub fn render(&mut self) {
         self.draw_list.clear();
         self.live_draw_list.clear();
+        self.pet_live_draw_list.clear();
         self.sync_magnifier_lifecycle();
 
         // ★★ 全屏放大优先（它与画中画互斥：它是置顶全屏不透明的，画中画就算画了也
-        //   被盖住）。互斥的**归一**自 2026-09-26 起移进运行态（`zoom.rs` 的 `set_*_active`，
-        //   见 `ui/model/apply.rs` 同日期注记），面板那条路只落盘意图；这里兜住全部入口：
-        //   老配置/手改 json 里两个都开着时也要只剩一个 —— 不兜就是两个窗叠在屏幕上。
+        // 被盖住）。互斥的**归一**自起移进运行态（`zoom.rs` 的 `set_*_active`，
+        // 见 `ui/model/apply.rs` 同日期注记），面板那条路只落盘意图；这里兜住全部入口：
+        // 老配置/手改 json 里两个都开着时也要只剩一个 —— 不兜就是两个窗叠在屏幕上。
         let fullscreen_on = self.config.fullscreen_running();
         // 全屏优先在这里落地为**卸载**：画中画模块整个 take 掉（窗随 Drop 销毁），
         // 全屏退出后下一帧由生命周期对账重建。
         //
-        // ★★ 跳过整屏软栅格，但**只在没有东西要画的时候**（★ 2026-10-03 用户报"画中画
-        //   放大时有鼠标特效，全屏放大的时候没有"）。
-        //   那个不对称有**两个**独立成因，缺一个都修不掉：
-        //   ① 本来这行 `return` 让 trail / key / vk / drawing 全都不画（几何原因）；
-        //   ② 即便画了，全屏放大窗是置顶、alpha=255 的**整屏不透明**窗，而 z 序守护
-        //      豁免了同进程窗口 ⇒ 覆盖层永远抢不到它上面（z 序原因，见
-        //      `platform::topmost` 的 `is_fullscreen_zoom`）。
-        //   两处都补上，两档放大才一致。
+        // ★★ 跳过整屏软栅格，但**只在没有东西要画的时候**（★ 用户报"画中画
+        // 放大时有鼠标特效，全屏放大的时候没有"）。
+        // 那个不对称有**两个**独立成因，缺一个都修不掉：
+        // ① 本来这行 `return` 让 trail / key / vk / drawing 全都不画（几何原因）；
+        // ② 即便画了，全屏放大窗是置顶、alpha=255 的**整屏不透明**窗，而 z 序守护
+        // 豁免了同进程窗口 ⇒ 覆盖层永远抢不到它上面（z 序原因，见
+        // `platform::topmost` 的 `is_fullscreen_zoom`）。
+        // 两处都补上，两档放大才一致。
         //
         // 判据必须是"窗**已经**在屏上"——首帧还没显示，那一帧必须走完整路径去建窗、
         // 出第一帧，否则窗永远出不来。
         //
         // ★ 代价：全屏态下覆盖层要真出帧了，1080p 每帧几毫秒的软栅格。所以只在
-        //   **确实有东西要画**时继续（`overlay_has_content_under_fullscreen`）；
-        //   什么都不开时仍走老路直接 return，代价与改动前完全一致。
+        // **确实有东西要画**时继续（`overlay_has_content_under_fullscreen`）；
+        // 什么都不开时仍走老路直接 return，代价与改动前完全一致。
         if fullscreen_on {
             if let Some(f) = &mut self.fullscreen_magnifier {
                 if f.is_shown() {
@@ -338,24 +404,34 @@ impl Runtime {
         let cfg = &self.config;
         // 绘制顺序（先画在底）：trail → key → vk → drawing。反馈类（计时器/浮字/
         // 倒计时/白闪）在下面单独画，恒在最顶。
-        // ★ 口径收窄（2026-11-17 用户拍板）：直播路由只有虚拟键盘一路，
-        //   鼠标特效与击键回显恒画桌面（trail 直绘老路，零行为差零开销）。
+        // ★ 口径收窄（用户拍板）：直播路由只有虚拟键盘一路，
+        // 鼠标特效与击键回显恒画桌面（trail 直绘老路，零行为差零开销）。
         self.trail.draw(&mut self.draw_list);
         self.key.draw(&mut self.draw_list, cfg);
-        // ★ 直播捕获路由（B6 /）：虚拟键盘只画在**一个**表面上——开了直播窗
-        //   或浏览器源就进直播列表，一个都没开就留在覆盖层（判据见
-        //   `LiveLayerSettings::draws_on_desktop`）。出厂（都没开）→ 与从前完全一致。
-        //   （vk 的 draw 是 &self 纯绘制，双调用不推进状态，可直接画两遍。）
+        // ★ 直播捕获路由：虚拟键盘只画在**一个**表面上——开了直播窗
+        // 或浏览器源就进直播列表，一个都没开就留在覆盖层（判据见
+        // `LiveLayerSettings::draws_on_desktop`）。出厂（都没开）→ 与从前完全一致。
+        // （vk 的 draw 是 &self 纯绘制，双调用不推进状态，可直接画两遍。）
         if cfg.live.draws_on_desktop() {
             self.vk.draw(&mut self.draw_list, cfg);
         }
         if cfg.live.any_surface() {
             self.vk.draw(&mut self.live_draw_list, cfg);
-            // ★ 生产侧脏标记（B4）：覆盖层每算出一帧直播内容就置一次，由合成窗的
-            //   33ms 轮询排空后跨窗失效。**不能再由那个轮询自己无条件踢帧**——那样
-            //   键盘一动不动时也在按 30fps 重画整块 1920×1080 表面（实测单核常驻
-            //   中位单核 26%，而关掉路由是 0%），把"静止零功耗"这条既有语义吃掉了。
+            // ★ 生产侧脏标记：覆盖层每算出一帧直播内容就置一次，由合成窗的
+            // 33ms 轮询排空后跨窗失效。**不能再由那个轮询自己无条件踢帧**——那样
+            // 键盘一动不动时也在按 30fps 重画整块 1920×1080 表面（实测单核常驻
+            // 中位单核 26%，而关掉路由是 0%），把"静止零功耗"这条既有语义吃掉了。
             self.live_frame_pending.set(true);
+        }
+        // ★ 键盘桌宠的直播路由**独立于**虚拟键盘（用户拍板"每个模块都得是独立的"）：
+        // 它按 `config.pet_live` 各自决定画桌面还是自己的直播表面，两路可同时开。
+        // 桌面模式沿用出厂值 ⇒ 未主动改设置的现有用户行为与改造前完全一致。
+        if cfg.pet_live.draws_on_desktop() {
+            self.keyboard_pet.draw(&mut self.draw_list, cfg);
+        }
+        if cfg.pet_live.any_surface() {
+            self.keyboard_pet.draw(&mut self.pet_live_draw_list, cfg);
+            self.pet_live_frame_pending.set(true);
         }
         self.drawing.draw(&mut self.draw_list, cfg);
         // 便签画在各自的原生窗上（`StickyNoteModule::draw` 空实现）。
@@ -383,7 +459,7 @@ impl Runtime {
         }
         self.action_notify
             .draw_flash(&mut self.draw_list, self.screen);
-        // 录制倒计时（屏幕中央「即将开始 N」——全功能唯一横幅，2026-11-16 用户拍板）。
+        // 录制倒计时（屏幕中央「即将开始 N」——全功能唯一横幅，用户拍板）。
         // 用户口径：录制前给 3-2-1 提示，录制中**不再**显示时长指示器（顶部 REC 计时
         // 已按需求移除）。开关 = `general.show_countdown`：不勾时照常 3 秒等待与可取消，
         // 只是不在桌面画横幅。
@@ -400,8 +476,8 @@ impl Runtime {
         // 偏离两指令形态，自动落回整窗路径。
         self.detect_spotlight_partial();
         // ★ 本帧已经按最新配置画出来了，清掉"请补一帧"的请求（见 `overlay_repaint_hint`）。
-        //   它只在"配置改了、但那一帧还没画出来"时才有意义；清在这里而不是 `frame()` 末尾，
-        //   是因为**画出像素**才算数（`frame()` 只推进状态，全屏放大分支还会整帧跳过渲染）。
+        // 它只在"配置改了、但那一帧还没画出来"时才有意义；清在这里而不是 `frame()` 末尾，
+        // 是因为**画出像素**才算数（`frame()` 只推进状态，全屏放大分支还会整帧跳过渲染）。
         self.overlay_repaint_hint = false;
     }
 
@@ -410,7 +486,7 @@ impl Runtime {
     /// 为什么不直接用 `config.trail_module_active()`：那条只按"`composite_active` 列表
     /// 非空"给结论，把只开自己原生窗的一次性脚本（AI 对话，只有 `schema` + `run`）
     /// 也算进去 —— 覆盖层为它整屏缓冲常驻（1080p 实测 +8.8 MB 私有工作集）并 60fps
-    /// 整屏重绘，而那条链路上一个像素都没画（2026-09-30 内存归因）。
+    /// 整屏重绘，而那条链路上一个像素都没画（内存归因）。
     /// 复合脚本那一半改问运行期的实例（保守分支见 `CompanionHost::any_needs_frame`）。
     fn trail_gate(&self) -> bool {
         self.config.trail_visual_active() || self.composite_needs_frame()
@@ -424,12 +500,14 @@ impl Runtime {
     /// 全屏放大开着时，覆盖层上**有没有东西要画**。
     ///
     /// ★ 这条决定全屏态下还要不要付整屏软栅格的代价（1080p 每帧几毫秒），所以口径
-    ///   与 [`Self::input_needs_frame`] 的视觉部分**保持一致**：拖尾 / 悬浮标 / 点击效果 /
-    ///   按键回显 / 虚拟键盘 / 标注，任何一样开着才画。
+    /// 与 [`Self::input_needs_frame`] 的视觉部分**保持一致**：拖尾 / 悬浮标 / 点击效果 /
+    /// 按键回显 / 虚拟键盘 / 键盘桌宠 / 标注，任何一样开着才画。
+    /// （键盘桌宠补入：判据漏项曾让"只勾桌宠 + 全屏放大"时桌宠被吞——
+    /// 与 "画中画有特效、全屏没有"同族第三实例；底层逻辑审查报告 。）
     ///
     /// ★ 刻意**不**把 `action_notify`（反馈浮字）与录制倒计时算进来：那两条是"用完即走"
-    ///   的短时反馈，全屏放大时压在放大画面上没人看得清（放大的是屏幕内容，浮字在它
-    ///   上面反而碍事），而它们会让整屏重绘持续整整几秒 —— 收益近零、代价实打实。
+    /// 的短时反馈，全屏放大时压在放大画面上没人看得清（放大的是屏幕内容，浮字在它
+    /// 上面反而碍事），而它们会让整屏重绘持续整整几秒 —— 收益近零、代价实打实。
     ///
     /// 用 [`Self::trail_gate`]（`trail_visual_active ‖ composite_needs_frame`）而不是
     /// `config.trail_module_active()`：后者把一次性脚本也算成要帧，理由见
@@ -438,15 +516,97 @@ impl Runtime {
         self.trail_gate()
             || self.config.key_display.enabled
             || self.config.virtual_keyboard.enabled
+            || self.config.keyboard_pet.enabled
             || self.config.drawing.enabled
             || self.drawing.controller().is_drawing()
+    }
+
+    /// 覆盖层上**只有键盘桌宠**要画吗（其余功能全都不画）。
+    ///
+    /// ★ 这条判据决定覆盖层窗口能不能缩到桌宠那块（见 `runtime::overlay` 的
+    /// 「覆盖层按内容区域缩放」）。**漏掉一项 = 那项内容被缩到窗口之外、直接
+    /// 看不见**——比"多占点内存"严重得多。所以这里是**白名单式**的：只列出
+    /// "确定不画"的项，其余一律当"有内容"、窗口保持整窗。
+    ///
+    /// 覆盖层上会画东西的来源，逐项对应 [`Self::render`] 与 `overlay` 的 paint：
+    /// 拖尾 / 复合脚本、按键回显、虚拟键盘、键盘桌宠、标注 / 白板、计时器横幅、
+    /// 截图录屏的反馈浮字与全屏白闪、录制倒计时横幅、GIF 选框、长截图边框、
+    /// 截图编辑态。
+    pub fn overlay_content_is_pet_only(&self) -> bool {
+        let cfg = &self.config;
+        // 桌宠必须开着，且**画在桌面覆盖层上**（直播路由开启时它画去直播表面，
+        // 覆盖层上根本没有它）。
+        if !cfg.keyboard_pet.enabled || !cfg.live.draws_on_desktop() {
+            return false;
+        }
+        // 鼠标特效 / 复合脚本（拖尾、点击效果、悬浮标、聚光灯……）。
+        if self.trail_gate() {
+            return false;
+        }
+        // 按键回显 / 虚拟键盘。
+        if cfg.key_display.enabled || cfg.virtual_keyboard.enabled {
+            return false;
+        }
+        // 标注 / 白板。
+        if cfg.drawing.enabled || self.drawing.controller().is_drawing() {
+            return false;
+        }
+        // 放大镜（画中画 / 全屏）：它们各有自己的原生窗，但全屏放大是**不透明整屏
+        // 窗**，与缩窗后的覆盖层叠在一起行为微妙 —— 保守起见不缩。
+        if cfg.pip_running() || cfg.fullscreen_running() {
+            return false;
+        }
+        // 计时器横幅（锚点任意，可能落在屏幕中央）。
+        if self.timer_running {
+            return false;
+        }
+        // 截图 / 录屏的反馈浮字与全屏白闪。
+        if self.action_notify.is_showing() {
+            return false;
+        }
+        // 录制倒计时横幅（屏幕中央）。
+        if self.rec_countdown_ms.is_some() {
+            return false;
+        }
+        // GIF 选框 / 长截图边框 / 截图编辑态：都在覆盖层上画框线与手柄。
+        if self.gif_selection().is_some()
+            || self.scroll_frame().is_some()
+            || self.shot_edit_selection().is_some()
+        {
+            return false;
+        }
+        true
+    }
+
+    /// 覆盖层窗口应当覆盖的区域（**屏幕物理像素**，虚拟桌面坐标）。
+    ///
+    /// 只有桌宠在画时缩到桌宠那块；否则是整块虚拟桌面（覆盖层保持整窗）。
+    /// 判据见 [`Self::overlay_content_is_pet_only`]。
+    pub fn overlay_content_region(&self) -> ScreenRect {
+        if self.overlay_content_is_pet_only() {
+            if let Some(r) = self.keyboard_pet.content_bounds(&self.config.keyboard_pet) {
+                return r;
+            }
+        }
+        self.screen
+    }
+
+    /// 首帧之前把桌宠皮肤载入（幂等）。
+    ///
+    /// ★ 覆盖层的内容区域取决于桌宠目标矩形的宽高比，宽高比来自皮肤的**场景
+    /// 尺寸**——皮肤没载入就算不出区域，覆盖层第一帧会按整窗分配一份 7.9MB 的
+    /// 整屏后备缓冲（1080p），第二帧缩窗时那份缓冲才被释放，进程里还留着残账。
+    pub fn prepare_keyboard_pet_skin(&mut self) {
+        if self.config.keyboard_pet.enabled {
+            self.keyboard_pet.load_skin(&self.config.keyboard_pet);
+        }
     }
 
     /// 休眠态下补一次模块对账（配置版本变了才真干活）。
     ///
     /// ★ 打破"新勾上复合脚本却没人把它同步进来"的死锁：同步平时挂在 `tick()` 里，
-    ///   而 `tick()` 只在 `paint()` 中被调用，覆盖层休眠时一次都不跑。调用点 = 250ms
-    ///   对账与 UI 通道的 `Update`（都在读帧门**之前**）。
+    /// 而 `tick()` 只在 `paint()` 中被调用，覆盖层休眠时一次都不跑。调用点 = 250ms
+    /// 对账与 UI 通道的 `Update`（都在读帧门**之前**）。
     pub fn sync_trail_if_stale(&mut self) {
         let v = self.config_version;
         self.trail.sync_if_stale(&self.config, v);
@@ -460,52 +620,51 @@ impl Runtime {
     /// ★ 各功能只听自己卡片的开关（`trail_module_active` / `key_display.enabled` /
     /// `drawing.enabled`），没有功能总开关。
     pub fn input_needs_frame(&self) -> bool {
-        self.trail_gate()
-            || self.config.key_display.enabled
-            || self.config.virtual_keyboard.enabled
-            || self.config.drawing.enabled
-            // 已进入标注/白板模式：即便"画笔"总开关关着（用户是用 Alt+G 这种快捷键叫起来的），
-            // 也要继续出帧——否则刚开起来的标注立刻卡住不动。
-            || self.drawing.controller().is_drawing()
+        // ★ 视觉模块那一半与 `overlay_has_content_under_fullscreen` **同源**（收敛）：原先两处各写一遍 trail/key_display/vk/pet/drawing/is_drawing 六项，
+        // 全屏那份漏了 keyboard_pet 就直接导致"只勾桌宠 + 全屏放大 = 屏上空白"。
+        // 现在只在这里查一次，新增视觉模块改一处即可；下面全是**运行态**
+        // （浮字 / 录制 / 选框 / 计时…），不是模块能力，不进这张表。
+        self.overlay_has_content_under_fullscreen()
             // 反馈浮字正在显示：这段时间里必须持续出帧把它淡出。
             || self.action_notify.is_showing()
             // ★ 直播呈现面开着时覆盖层是帧引擎（live_draw_list 在 frame/render 里更新），
-            //   呈现侧只负责消费 —— 覆盖层睡了直播画面就冻结（B1 / 浏览器源）。
+            // 呈现侧只负责消费 —— 覆盖层睡了直播画面就冻结（浏览器源同理）。
             || self.config.live.any_surface()
             // ★ 录制倒计时中：中央「即将开始 N」每秒跳一次数字，必须持续出帧。
             || self.rec_countdown_ms.is_some()
             // ★ 画中画放大：跟随鼠标、逐帧抓屏重画。不把 `enabled` 算进"需要帧"，覆盖层会
-            //   因只有它一个功能而休眠（park），而帧调度器在 `paint()` 里才跑——park 后
-            //   再没有 paint，放大画面永不出现（用户报"勾选后没反应"）。
+            // 因只有它一个功能而休眠（park），而帧调度器在 `paint()` 里才跑——park 后
+            // 再没有 paint，放大画面永不出现（用户报"勾选后没反应"）。
             || self.config.pip_running()
             // ★ 全屏放大：同画中画，跟着鼠标逐帧抓屏重画。漏了它就是"开了没反应"。
             || self.config.fullscreen_running()
             // ★ 录制进行中：停止快捷键在 `frame()` 的输入队列里派发（见
-            //   `handle_action_key`）。若覆盖层在录制期间休眠，`frame()` 不再跑、
-            //   停止快捷键就失效——表现为「关掉录制鼠标后按不了停止键」（其它可视化功能
-            //   也全关时，录制是唯一的常驻动作）。故录制中必须保持覆盖层常驻出帧。
-            //   录制线程本身独立跑、不依赖覆盖层渲染，这里只保证快捷键能被处理。
+            // `handle_action_key`）。若覆盖层在录制期间休眠，`frame()` 不再跑、
+            // 停止快捷键就失效——表现为「关掉录制鼠标后按不了停止键」（其它可视化功能
+            // 也全关时，录制是唯一的常驻动作）。故录制中必须保持覆盖层常驻出帧。
+            // 录制线程本身独立跑、不依赖覆盖层渲染，这里只保证快捷键能被处理。
             || self.recorder.is_some()
             // ★ 上一次录制还在收尾 / 有"换格式"待办要兑现：结论要靠
-            //   `consume_finished_recordings` 消费，而它挂在 `frame()` 里、只有出帧才跑。
-            //   漏了它就是浮字淡出后覆盖层 park → 收尾结论无人取 → `rec_finishing` 永远
-            //   true → 快捷键从此只弹「正在结束上一次录制…」，直到任意输入把覆盖层唤醒。
+            // `consume_finished_recordings` 消费，而它挂在 `frame()` 里、只有出帧才跑。
+            // 漏了它就是浮字淡出后覆盖层 park → 收尾结论无人取 → `rec_finishing` 永远
+            // true → 快捷键从此只弹「正在结束上一次录制…」，直到任意输入把覆盖层唤醒。
             || self.rec_finishing
             || self.rec_after_finish.is_some()
             // ★ GIF 选框挂着：边框是**覆盖层**画的（`overlay::draw_gif_frame`），
-            //   而选框是在区域窗里确认的 —— 覆盖层此刻多半正 park 着，不为任何输入出帧。
-            //   不把选框算进"需要帧"，框完的那一瞬间就没有下一次重绘，边框永远不上屏
-            //   （2026-09-20 用户报的"选择的区域没有边框"）。
-            //   录制中也要留着：边框由蓝变红是"正在录"的唯一视觉信号。
+            // 而选框是在区域窗里确认的 —— 覆盖层此刻多半正 park 着，不为任何输入出帧。
+            // 不把选框算进"需要帧"，框完的那一瞬间就没有下一次重绘，边框永远不上屏
+            // （用户报的"选择的区域没有边框"）。
+            // 录制中也要留着：边框由蓝变红是"正在录"的唯一视觉信号。
             || self.gif_sel.is_some()
             // ★ 长截图采集进行中：边框画在覆盖层上，而 park 会把缓冲刷成全透明再释放
-            //   （见 overlay 的休眠注释）——不为它保持醒着，边框落一层 park 就没了。
-            //   停止快捷键与 Esc 另有 action_hotkey_wakes 登记（park 空档也不丢），
-            //   这里保证的是"边框持续可见"而不是"按键可达"。
-            //   frame_demand 无需跟：边框静止一个像素不变，会话期间覆盖层醒着但不重绘，
-            //   分层窗帧间不清缓冲，画面自然保持。
+            // （见 overlay 的休眠注释）——不为它保持醒着，边框落一层 park 就没了。
+            // 停止快捷键与 Esc 另有 action_hotkey_wakes 登记（park 空档也不丢），
+            // 这里保证的是"边框持续可见"而不是"按键可达"。
+            // frame_demand 无需跟：边框静止一个像素不变，会话期间覆盖层醒着但不重绘，
+            // 分层窗帧间不清缓冲，画面自然保持。
             || self.scroll.is_some()
             || self.scroll_ready.is_some()
+            || !self.scroll_finishing.is_empty()
             // 计时器运行中：按快捷键开始 / 停止那一刻也要踢一帧把读秒画出来 / 抹掉。
             || self.timer_running
     }
@@ -521,25 +680,25 @@ impl Runtime {
             // 已进入标注模式（可能总开关关着靠快捷键叫起来的）：鼠标要交给画笔。
             || self.drawing.controller().is_drawing()
             // ★ 虚拟键盘「捕获点击」时（启用且未勾穿透）必须收鼠标：点键帽要注入真实按键。
-            //   之前漏了这条 —— 只开键盘、关掉拖尾/绘制时，桥接线程在 `MOUSE_INPUT_NEEDED`
-            //   为 false 下把鼠标事件整条丢掉，`feed` 收不到 `MouseDown`，点键盘一律不注入。
-            //   只在"启用且未勾穿透"时收，避免穿透态（不捕获）无谓地唤醒 1000 次/秒通道。
+            // 之前漏了这条 —— 只开键盘、关掉拖尾/绘制时，桥接线程在 `MOUSE_INPUT_NEEDED`
+            // 为 false 下把鼠标事件整条丢掉，`feed` 收不到 `MouseDown`，点键盘一律不注入。
+            // 只在"启用且未勾穿透"时收，避免穿透态（不捕获）无谓地唤醒 1000 次/秒通道。
             || (self.config.virtual_keyboard.enabled
                 && !self.config.virtual_keyboard.click_through)
             // ★ GIF 选框交互中（选框挂着、未录制、无叠层）：边框要能拖 / 缩放就**必须**收
-            //   鼠标。之前漏了这条 —— `gif_interaction_enabled()` 时覆盖层已进 GifRegion、
-            //   `WS_EX_TRANSPARENT` 已清，但桥接线程在 `MOUSE_INPUT_NEEDED=false` 下把
-            //   `MouseDown` 整条丢弃，`OverlayCanvas::on_event` 收不到按下 → 边框永远拖不动、
-            //   8 点永远缩不动（2026-09-20 实测：日志里选框存在期间反复"丢弃 MouseDown"）。
+            // 鼠标。之前漏了这条 —— `gif_interaction_enabled()` 时覆盖层已进 GifRegion、
+            // `WS_EX_TRANSPARENT` 已清，但桥接线程在 `MOUSE_INPUT_NEEDED=false` 下把
+            // `MouseDown` 整条丢弃，`OverlayCanvas::on_event` 收不到按下 → 边框永远拖不动、
+            // 8 点永远缩不动（实测：日志里选框存在期间反复"丢弃 MouseDown"）。
             || self.gif_interaction_enabled()
     }
 
     /// 放大镜模块的**生命周期对账**（每次渲染开头跑一次，开销两次 bool 比较）。
     ///
-    /// ★ 2026-09-26 用户口径："卡片没勾选就不为它付出内存"。勾选（`enabled`）只是
-    ///   载入许可：勾了才在下一次渲染把模块构造出来；取消勾选 = 载出，`take()` 连同
-    ///   抓屏缓冲与原生窗（`PipWindow` Drop → DestroyWindow）一起释放。运行态
-    ///   （`active`）只决定画不画，不决定模块在不在——真正上屏仍只能由快捷键触发。
+    /// ★ 用户口径："卡片没勾选就不为它付出内存"。勾选（`enabled`）只是
+    /// 载入许可：勾了才在下一次渲染把模块构造出来；取消勾选 = 载出，`take()` 连同
+    /// 抓屏缓冲与原生窗（`PipWindow` Drop → DestroyWindow）一起释放。运行态
+    /// （`active`）只决定画不画，不决定模块在不在——真正上屏仍只能由快捷键触发。
     pub(crate) fn sync_magnifier_lifecycle(&mut self) {
         if self.config.fullscreen_running() {
             // 全屏在屏：画中画整个卸下（反正被盖住）。
@@ -562,10 +721,20 @@ impl Runtime {
     pub(crate) fn sync_input_gate(&self) {
         let mouse_needed = self.mouse_input_needed();
         MOUSE_INPUT_NEEDED.store(mouse_needed, Ordering::Relaxed);
+        // ★ 移动采样门（复核补）：只有拖尾与屏幕书写逐点消费坐标——
+        // 桥接层对它们关闭"连续移动合并"，否则弧线/笔迹被削成折线。见
+        // [`MOVE_SAMPLES_NEEDED`] 的注释。
+        MOVE_SAMPLES_NEEDED.store(
+            self.trail_gate()
+                || self.config.drawing.enabled
+                || self.drawing.controller().is_drawing(),
+            Ordering::Relaxed,
+        );
+        PET_MOUSE_ARMED.store(self.config.keyboard_pet.enabled, Ordering::Relaxed);
         // 滚轮门与钩子的吞事件开关同源：任一放大镜开着就启用。
         // 关掉放大镜的下一帧这里立即恢复 false，Ctrl+滚轮立刻还给下层应用。
         // 缩放滚轮的武装开关与钩子同源：任一放大镜在屏上即武装。放大镜关着时
-        // Ctrl+Win+滚轮 毫无干预（它在系统里本就没有默认行为）。
+        // Ctrl+Win+滚轮毫无干预（它在系统里本就没有默认行为）。
         let zoom_wheel = self.config.pip_running() || self.config.fullscreen_running();
         crate::platform::input::mouse::set_zoom_wheel_armed(zoom_wheel);
         // 脚本滚轮门：有脚本声明 `on_wheel` 时钩子才转发普通滚轮（Scroll 特效用）。
@@ -582,25 +751,31 @@ impl Runtime {
             || (self.config.virtual_keyboard.enabled && self.vk.wants_wheel());
         crate::platform::input::mouse::set_mouse_echo_armed(mouse_echo);
         // ★ 虚拟键盘的鼠标门：方案里含鼠标键帽就要收按下/抬起，**与鼠标穿透无关**
-        //   （穿透只管"点键帽注不注入按键"，高亮是另一回事）。
-        //   与 `wants_wheel` 同款：由 vk 的 tick 每帧刷新，最多滞后一帧。
+        // （穿透只管"点键帽注不注入按键"，高亮是另一回事）。
+        // 与 `wants_wheel` 同款：由 vk 的 tick 每帧刷新，最多滞后一帧。
         let vk_mouse = self.config.virtual_keyboard.enabled && self.vk.wants_mouse();
         VK_MOUSE_ARMED.store(vk_mouse, Ordering::Relaxed);
         // ★ 方向指示器单独一道 MouseMove 门：它与"点击捕获"判据相反——穿透态
-        //   （直播纯展示）恰恰是圆点跟随最常见的使用场景，不能跟着 MOUSE_INPUT_NEEDED
-        //   一起关掉。只在方案真的带指示器时才开，避免无谓的 1000 次/秒唤醒。
+        // （直播纯展示）恰恰是圆点跟随最常见的使用场景，不能跟着 MOUSE_INPUT_NEEDED
+        // 一起关掉。只在方案真的带指示器时才开，避免无谓的 1000 次/秒唤醒。
         let vk_move = self.config.virtual_keyboard.enabled && self.vk.wants_move_indicator();
         VK_MOUSE_MOVE_ARMED.store(vk_move, Ordering::Relaxed);
         // ★ 把注入甄别开关同步给钩子线程（钩子在独立 TIME_CRITICAL 线程，
-        //   拿不到 config，照 `MOUSE_HOOK_WANTED` 的原子量模式每帧对账）。
+        // 拿不到 config，照 `MOUSE_HOOK_WANTED` 的原子量模式每帧对账）。
         crate::platform::input::keyboard::set_reject_external_inject(
             self.config.virtual_keyboard.reject_external_inject,
         );
-        // ★ 鼠标低级钩子按需装卸（2026-10-24）：上面四路里只要有一路真需要鼠标，才让
-        //   系统把鼠标事件派发进本进程。全关时卸载 —— 否则每一次全系统鼠标移动都会
-        //   调用我们的回调（即便桥接层随后把事件丢掉），正是用户说的"没开功能却在跑"。
+        // ★ 鼠标低级钩子按需装卸：上面四路里只要有一路真需要鼠标，才让
+        // 系统把鼠标事件派发进本进程。全关时卸载 —— 否则每一次全系统鼠标移动都会
+        // 调用我们的回调（即便桥接层随后把事件丢掉），正是用户说的"没开功能却在跑"。
         crate::platform::input::hook::set_mouse_hook_enabled(
-            mouse_needed || zoom_wheel || mouse_echo || vk_mouse || vk_move,
+            mouse_needed
+                || zoom_wheel
+                || mouse_echo
+                || vk_mouse
+                || vk_move
+                // 键盘桌宠只认按下/抬起（低频），钩子装了但 MouseMove 仍被桥接层拦掉。
+                || self.config.keyboard_pet.enabled,
         );
     }
 
@@ -619,14 +794,32 @@ impl Runtime {
             return FrameDemand::Now;
         }
 
-        // ★★ 录制倒计时续帧（2026-11-16 晚"没有屏幕提示"的第二根因）：倒计时是
-        //   **定时事件**，不是"画面会变"——屏幕静止时若在这里返回 Idle，倒计时就
-        //   冻结在上膛那一帧（唤醒帧扣 200ms 后再无帧来推）。之前能走通纯属侥幸：
-        //   开录浮字的淡出需求恰好也在续帧名单里，把它删掉后冻结就露馅了。必须在
-        //   一切早退 Idle 之前报出「睡到下一次数字跳变」。
-        if let Some(remain) = self.rec_countdown_ms {
-            return FrameDemand::After(rec_countdown_next_change_ms(remain).max(1));
+        // 键盘桌宠的鼠标跟随（皮肤带 `mouse_pad` 时）。
+        //
+        // ★ 两个坑叠在一起，缺一条就是"完全不动"：
+        // ① 帧门返回 Idle 时 `frame()` 不执行，而读光标写在 `frame()` 里 —— 会锁死；
+        // 所以光标判断必须放在**帧门**这里。
+        // ② 光靠 `MouseMove` 唤醒不了：桥接线程的 MouseMove 只认
+        // `MOUSE_INPUT_NEEDED` / `VK_MOUSE_MOVE_ARMED`，键盘桌宠两者都不占，
+        // 事件被整条丢弃 → 帧门根本没有被调用的机会。
+        // 所以这里用**定时轮询**：光标动 → 立刻一帧；静止 → 50ms 后再看一次
+        // （20fps 的轮询开销远小于放行 1000Hz 鼠标流）。
+        let mut keyboard_pet_poll_ms: Option<u32> = None;
+        if self.config.keyboard_pet.enabled && self.keyboard_pet.wants_cursor_follow() {
+            let (cx, cy) = cursor_pos();
+            if self.keyboard_pet.cursor_moved(cx as f32, cy as f32) {
+                return FrameDemand::Now;
+            }
+            keyboard_pet_poll_ms = Some(50);
         }
+
+        // ★★ 录制倒计时续帧：倒计时是**定时事件**，必须保证"睡到下一次数字跳变"——
+        // 屏幕静止时若直接 Idle，倒计时会冻结在上膛那一帧（唤醒帧扣 200ms 后再无帧来推）。
+        //
+        // ★ 但**不能在此早退**（F17）：旧实现 `return FrameDemand::After(...)` 会吞掉下面
+        // follow 分支的「光标移动 → Now」与其它模块的续帧，让倒计时与它们互相打架。
+        // 改为完全交给下方 soonest 的 min 合并（见 922-925），倒计时与其它定时事件
+        // 取更早者、互不吞并；follow 分支"不早退、落到 soonest"的既有语义也得以保留。
 
         // ★ 光标跟随特效（悬浮标 / 拖尾）的续帧门禁 —— 这是"快速移动卡顿 + CPU 随速度涨"
         // 的修复核心。
@@ -675,35 +868,35 @@ impl Runtime {
             {
                 return FrameDemand::Now;
             }
-            // ★★ 鼠标静止 ≠ 屏幕静止（2026-09-21 用户报"点出菜单面板不刷新"）：放大镜
-            //   在屏上时，覆盖层必须按"静止重抓节拍"持续醒着出帧——上一帧画过去超过
-            //   `LOOK_INTERVAL` 就安排一次定时唤醒，而不是返回 Idle 睡死。★ 必须排在
-            //   两个放大镜的"首帧 / 参数改动强制出帧"之后：那两条是 Now，优先级更高。
+            // ★★ 鼠标静止 ≠ 屏幕静止（用户报"点出菜单面板不刷新"）：放大镜
+            // 在屏上时，覆盖层必须按"静止重抓节拍"持续醒着出帧——上一帧画过去超过
+            // `LOOK_INTERVAL` 就安排一次定时唤醒，而不是返回 Idle 睡死。★ 必须排在
+            // 两个放大镜的"首帧 / 参数改动强制出帧"之后：那两条是 Now，优先级更高。
             //
-            //   为什么是**定时出帧轮询**而不是"等屏幕内容变化的事件"：菜单弹出这类内容
-            //   变化没有直达本进程的事件通道（DXGI 的 dirty 区回调意味着要把采集从 GDI
-            //   换成 DDA 常驻会话），而 30FPS 的小面积 BitBlt + GDI 合成本来就是放大镜
-            //   的稳态成本——鼠标移动时它本来就一直在付。两个放大镜都没开时不进这条，
-            //   静止零功耗的既有语义不变。
+            // 为什么是**定时出帧轮询**而不是"等屏幕内容变化的事件"：菜单弹出这类内容
+            // 变化没有直达本进程的事件通道（DXGI 的 dirty 区回调意味着要把采集从 GDI
+            // 换成 DDA 常驻会话），而 30FPS 的小面积 BitBlt + GDI 合成本来就是放大镜
+            // 的稳态成本——鼠标移动时它本来就一直在付。两个放大镜都没开时不进这条，
+            // 静止零功耗的既有语义不变。
             if self.config.pip_running() || self.config.fullscreen_running() {
                 return FrameDemand::After(crate::modules::magnifier::LOOK_INTERVAL_MS);
             }
             // ★ 悬浮标脚本自己要的续帧（`draw` 返回一个毫秒数 = "多久之后再来一帧"）。
             //
-            //   「晃动定位」的定位环 3 秒淡出就靠这条：环出现后手就停了，而分层窗帧间
-            //   **不清缓冲**——没有续帧，屏上就永久定格在环刚出现那一帧（看起来像"环
-            //   不消失"）。返回数字即排一次定时唤醒；脚本淡出结束后不再返回 → 自动收敛
-            //   回 `Idle`，静止零功耗的既有语义不变。
+            // 「晃动定位」的定位环 3 秒淡出就靠这条：环出现后手就停了，而分层窗帧间
+            // **不清缓冲**——没有续帧，屏上就永久定格在环刚出现那一帧（看起来像"环
+            // 不消失"）。返回数字即排一次定时唤醒；脚本淡出结束后不再返回 → 自动收敛
+            // 回 `Idle`，静止零功耗的既有语义不变。
             if self.config.hover_running() {
                 if let Some(ms) = self.trail.hover_next_frame_ms() {
                     return FrameDemand::After(ms.max(1));
                 }
             }
-            // ★ 2026-11-25 用户实测「松开了色相也还在」：follow 分支光标静止若直接
-            //   Idle 睡死，虚拟键盘按下反馈的**最小可见窗口到期帧**（色相回退 / 高亮
-            //   熄灭）永远不会被调度——松开瞬间出的是「还亮着」的那一帧，屏幕从此
-            //   定格。禁止在此早退：落到下方 soonest 计算，把 vk / 击键回显等定时
-            //   事件纳入；没有定时事件时依然 Idle，静止零功耗语义不变。
+            // ★ 用户实测「松开了色相也还在」：follow 分支光标静止若直接
+            // Idle 睡死，虚拟键盘按下反馈的**最小可见窗口到期帧**（色相回退 / 高亮
+            // 熄灭）永远不会被调度——松开瞬间出的是「还亮着」的那一帧，屏幕从此
+            // 定格。禁止在此早退：落到下方 soonest 计算，把 vk / 击键回显等定时
+            // 事件纳入；没有定时事件时依然 Idle，静止零功耗语义不变。
         }
 
         // 标注提示浮字（进入/退出各 2 秒淡出）。
@@ -717,6 +910,13 @@ impl Runtime {
         // 虚拟键盘：按住修饰键期间画面不变但松开要重画（保守 100ms 轮询）；淡出同击键回显。
         if self.config.virtual_keyboard.enabled {
             if let Some(ms) = self.vk.next_change_ms() {
+                soonest = Some(soonest.map_or(ms, |cur| cur.min(ms)));
+            }
+        }
+        // 键盘桌宠：只开它、其它模块全关时，没有这条分支帧门会直接 Idle —— 覆盖层
+        // 永远不出帧，皮肤加载成功了屏上却什么都没有（用户报"开了没反应"）。
+        if self.config.keyboard_pet.enabled {
+            if let Some(ms) = self.keyboard_pet.next_change_ms() {
                 soonest = Some(soonest.map_or(ms, |cur| cur.min(ms)));
             }
         }
@@ -737,6 +937,11 @@ impl Runtime {
             soonest = Some(soonest.map_or(200, |cur| cur.min(200)));
         }
 
+        // 键盘桌宠的鼠标轮询：只在"没有更早的事件"时生效，不抢占其它模块的续帧。
+        if let Some(ms) = keyboard_pet_poll_ms {
+            soonest = Some(soonest.map_or(ms, |cur| cur.min(ms)));
+        }
+
         match soonest {
             None => FrameDemand::Idle,
             Some(0) => FrameDemand::Now,
@@ -754,11 +959,11 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
 
-    /// ★ 回归（2026-11-25 用户实测「松开了色相也还在」； 后改钉滚轮脉冲）：
-    ///   开着悬浮标（follow 分支）且虚拟键盘有**定时到期事件**时，帧门必须为到期帧
-    ///   续帧（After），而不是 Idle 睡死——否则到期瞬间之后屏幕停在过期画面。
-    ///   之后键盘/鼠标松开恢复走事件、不再有定时窗，剩下的定时路径是滚轮脉冲
-    ///   （没有抬起事件，靠 `MIN_VISIBLE_SEC` 窗口 + sweep 收走），用它做探针。
+    /// ★ 回归（用户实测「松开了色相也还在」；后改钉滚轮脉冲）：
+    /// 开着悬浮标（follow 分支）且虚拟键盘有**定时到期事件**时，帧门必须为到期帧
+    /// 续帧（After），而不是 Idle 睡死——否则到期瞬间之后屏幕停在过期画面。
+    /// 之后键盘/鼠标松开恢复走事件、不再有定时窗，剩下的定时路径是滚轮脉冲
+    /// （没有抬起事件，靠 `MIN_VISIBLE_SEC` 窗口 + sweep 收走），用它做探针。
     #[test]
     fn follow_frames_still_wake_for_vk_pulse_window() {
         let mut cfg = Config::default();
@@ -793,6 +998,66 @@ mod tests {
     use crate::modules::drawing::controller::DrawMode;
     use crate::runtime::tests_kit::*;
 
+    /// ★ 回归（F01）：浮字推进必须用**本帧增量**，不能拿进程累计的 `elapsed_ms` 当 dt。
+    ///
+    /// 旧代码 `action_notify.tick(tick.elapsed_ms as f32 / 1000.0)`：进程跑过约 2 秒后，
+    /// 任何一次 show() 都在同一帧被减成 ≤0，用户看不到「正在保存…」「截图失败」等任何反馈。
+    /// 这里把帧时钟累计推过 2 秒，再 show()，走真实 `frame()` 一帧，断言浮字仍在——
+    /// 旧实现会一次扣光。
+    #[test]
+    fn action_notify_is_not_drained_by_a_large_elapsed_clock() {
+        let mut cfg = Config::default();
+        cfg.keyboard_pet.enabled = false; // 出厂默认开桌宠，测试里显式关掉
+        let mut rt = Runtime::new(cfg);
+        // 用 test-only 钩子每次注入 50ms，让 clock.elapsed_ms 累计超过 2 秒（模拟已运行一会儿）。
+        for _ in 0..60 {
+            rt.clock.rewind_for_test(50);
+            rt.clock.tick();
+        }
+        rt.action_notice("正在保存…");
+        let before = rt.action_notify.remain_ms();
+        assert_eq!(
+            before,
+            Some((crate::modules::drawing::notify::Notify::DURATION * 1000.0) as u32),
+            "show 之后初始剩余应满 2 秒"
+        );
+        // 走真实链路：内部 clock.tick() 后把 dt 传给 action_notify。
+        rt.frame();
+        assert!(
+            rt.action_notify.is_showing(),
+            "时钟累计已超 2 秒，浮字不许被一帧扣光（F01 回归）"
+        );
+        let after = rt.action_notify.remain_ms().expect("仍在显示");
+        assert!(
+            after > 1800,
+            "一帧只应扣掉约一个 dt（≤50ms），实际剩余仅 {after}ms —— 又被累计值扣了"
+        );
+    }
+
+    /// ★ 回归（F17）：录制倒计时与其它定时事件（这里用计时器，需求 200ms）同时存在时，
+    /// 帧门必须取**更早者**，不能被倒计时的"睡到下一次数字跳变"（可达 ~1000ms）吞掉。
+    /// 旧实现在倒计时上膛处直接 `return After(倒计时)`，把计时器的 200ms / 光标跟随的 Now
+    /// 一并盖掉，且让下方的 eventually-min 合并成为死代码。
+    #[test]
+    fn countdown_does_not_swallow_other_timers_in_frame_demand() {
+        let mut cfg = Config::default();
+        cfg.keyboard_pet.enabled = false;
+        cfg.global.timer.enabled = true; // 计时器需先许可，toggle 才生效
+        let mut rt = Runtime::new(cfg);
+        // 计时器跑着（需求 ≤200ms）+ 录制倒计时上膛（需求 ≤~1000ms）。
+        rt.toggle_timer();
+        assert!(rt.timer_running, "计时器应在跑");
+        rt.arm_countdown(3000.0);
+        match rt.frame_demand() {
+            FrameDemand::Now => {}
+            FrameDemand::After(ms) => assert!(
+                ms <= 200,
+                "倒计时不得吞掉计时器的 ≤200ms 续帧需求，实际排了 {ms}ms"
+            ),
+            FrameDemand::Idle => panic!("两者都在跑，绝不能报 Idle"),
+        }
+    }
+
     /// 本文件**生产代码**文本（`#[cfg(test)]` 之前那一段）——结构性门禁用。
     /// 同款先例见 `platform::clipboard_history::tests::production_src`。
     fn production_src() -> &'static str {
@@ -807,14 +1072,14 @@ mod tests {
 
     /// ★★ 任务 5 的回归锁：全屏放大时**开着拖尾就必须继续画覆盖层**。
     ///
-    /// 用户口径（2026-10-03）：*"画中画放大时，有鼠标特效。但是全屏放大的时候没有。"*
+    /// 用户口径：*"画中画放大时，有鼠标特效。但是全屏放大的时候没有。"*
     ///
     /// 旧代码在 `render()` 里对全屏态无条件 `return`（省掉 1080p 每帧几毫秒的软栅格），
     /// 代价是 trail / key / vk / drawing 一个都不画。几何侧的修法是那个 `return` 改成
     /// "没东西要画才 return"，所以这里钉住两件事：
     /// ① 判据本身对（纯逻辑，见下一条）；
     /// ② `render()` 里那个 `return` **真的被判据挡住了**（结构性）—— 判据写得再对，
-    ///    哪天有人"顺手清理"把它换成无条件 `return`，纯逻辑测试照样全绿。
+    /// 哪天有人"顺手清理"把它换成无条件 `return`，纯逻辑测试照样全绿。
     #[test]
     fn the_fullscreen_early_return_is_guarded_by_the_content_check() {
         let src = production_src();
@@ -829,7 +1094,7 @@ mod tests {
         assert!(
             window.contains("overlay_has_content_under_fullscreen()"),
             "全屏态那个提前 `return` 必须被 `overlay_has_content_under_fullscreen()` 挡住，\
-             否则全屏放大时鼠标特效又没了（用户 2026-10-03 报）"
+             否则全屏放大时鼠标特效又没了（用户反馈）"
         );
     }
 
@@ -838,7 +1103,7 @@ mod tests {
     /// 两头都要钉住，一头都不能松：
     /// - 开着任一视觉功能 → `true`（**这是本次修复本身**：不然特效又被全屏吞掉）；
     /// - 全关 → `false`（**这是性能底线**：全屏态下覆盖层要真出帧，1080p 每帧几毫秒，
-    ///   无条件出帧等于把"全屏放大"变成持续满载 —— 那正是旧代码 `return` 想省的）。
+    /// 无条件出帧等于把"全屏放大"变成持续满载 —— 那正是旧代码 `return` 想省的）。
     #[test]
     fn fullscreen_keeps_the_overlay_only_when_something_is_drawn_on_it() {
         // ① 全关（`drawing_only()` 把 key_display 关了，但 drawing 是开的）→ 先关掉。
@@ -853,29 +1118,29 @@ mod tests {
         rt.config.trail.trail_enabled = true;
         assert!(
             rt.overlay_has_content_under_fullscreen(),
-            "全屏放大时开着拖尾就必须继续画覆盖层——用户 2026-10-03 报\"全屏放大没有鼠标特效\""
+            "全屏放大时开着拖尾就必须继续画覆盖层——用户反馈\"全屏放大没有鼠标特效\""
         );
         rt.config.trail.trail_enabled = false;
 
-        // ③ 其余视觉功能逐个：任一为开都要画。
-        for (name, on) in [("按键回显", 0), ("虚拟键盘", 1)] {
+        // ③④ 其余视觉功能**逐个单独开启**都要有内容。逐个断言不许抽查——
+        // 前这里漏了 keyboard_pet，全屏放大吞桌宠正是这个覆盖缺口。
+        for name in ["按键回显", "虚拟键盘", "键盘桌宠", "标注"] {
             let mut r = drawing_only();
-            r.config.drawing.enabled = false;
+            r.config.drawing.enabled = name == "标注";
             r.config.key_display.enabled = name == "按键回显";
             r.config.virtual_keyboard.enabled = name == "虚拟键盘";
-            assert_eq!(
+            r.config.keyboard_pet.enabled = name == "键盘桌宠";
+            assert!(
                 r.overlay_has_content_under_fullscreen(),
-                on == 1 || name == "按键回显",
                 "{name} 开着时覆盖层必须有内容"
             );
+            // ★ 两处判据同源：全屏要画 ⇒ 帧门也必须醒着。将来谁再加视觉模块只改
+            // `overlay_has_content_under_fullscreen` 一处，这条测试同时守住两边。
+            assert!(
+                r.input_needs_frame(),
+                "{name} 开着时帧门也必须保持出帧（与全屏判据同源）"
+            );
         }
-
-        // ④ 标注开着 → 有内容（`drawing_only()` 就是这个状态）。
-        let r = drawing_only();
-        assert!(
-            r.overlay_has_content_under_fullscreen(),
-            "标注开着时必须有内容"
-        );
     }
 
     /// 标注模式**空闲时必须报 `Idle`**——这是整个功能的性能底线。
@@ -927,9 +1192,9 @@ mod tests {
         rt.drawing.controller_mut().toggle(DrawMode::Screen, 0.0);
         // 退出走同一个 toggle，0.5s 去抖要跨过（1.0 - 0.0 = 1.0 > 0.5）。
         rt.drawing.controller_mut().toggle(DrawMode::Screen, 1.0);
-        // ★ 2026-09-23 起 `toggle` 只**报意图**（`DrawRequest::AnnotateExit`）—— 真正停、
-        //   以及"先合成留档、再放掉那张冻结帧"的顺序都在 `Runtime` 这一侧。所以这里要把
-        //   请求喂给消费点，跟 `frame()` 里跑的是同一条路（否则测的就不是线上那条链）。
+        // ★ 起 `toggle` 只**报意图**（`DrawRequest::AnnotateExit`）—— 真正停、
+        // 以及"先合成留档、再放掉那张冻结帧"的顺序都在 `Runtime` 这一侧。所以这里要把
+        // 请求喂给消费点，跟 `frame()` 里跑的是同一条路（否则测的就不是线上那条链）。
         assert!(
             rt.drawing.controller().is_drawing(),
             "报意图不等于已经停：产物还没合成"
@@ -1034,9 +1299,9 @@ mod tests {
         );
     }
 
-    /// ★ 滚轮回显门（2026-09-22 恢复）：只在「击键回显开着 **且** 处于『全部』模式」
+    /// ★ 滚轮回显门（恢复）：只在「击键回显开着 **且** 处于『全部』模式」
     /// 时才武装。四种组合全测——只测"开→开"的话，把门写成单看 `enabled` 也绿。
-    /// （2026-09-25 起独立「鼠标按键」开关已删，show_mouse 由 display_mode 派生。）
+    /// （独立「鼠标按键」开关已删，show_mouse 由 display_mode 派生。）
     #[test]
     fn mouse_echo_gate_needs_both_the_feature_and_the_mouse_switch() {
         // 与缩放滚轮门禁争同一批全局静态量，串行（见 `INPUT_GATE_LOCK` 的说明）。
@@ -1065,14 +1330,16 @@ mod tests {
         assert!(!armed(), "都关时不应武装");
     }
 
-    /// ★ 鼠标低级钩子按需装卸（2026-10-24，用户报「什么功能都没开，鼠标类功能却像在跑」）：
+    /// ★ 鼠标低级钩子按需装卸：
     /// 期望态 = 四路鼠标消费者的并集。只钉「全关 → 不装」会漏掉另一端（门写死 false
     /// 也全绿），所以四路各开一次、再逐路关回去。
     #[test]
     fn mouse_hook_is_wanted_only_while_a_mouse_consumer_is_on() {
         let _guard = INPUT_GATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let wanted = crate::platform::input::hook::mouse_hook_wanted;
-        let mut rt = Runtime::new(Config::default());
+        let mut cfg = Config::default();
+        cfg.keyboard_pet.enabled = false; // ★ 出厂默认开桌宠后，"全关"语义要显式关
+        let mut rt = Runtime::new(cfg);
         rt.sync_input_gate();
         assert!(!wanted(), "出厂全关：不该让系统把每一次鼠标移动都派发进来");
 
@@ -1110,7 +1377,7 @@ mod tests {
     }
 
     /// ★★ 虚拟键盘的鼠标门：**只看方案里有没有鼠标键帽，不看「鼠标穿透」**
-    /// （2026-09-26 修，用户报"WASD 板的左键/右键点了没反应"）。
+    /// （修，用户报"WASD 板的左键/右键点了没反应"）。
     ///
     /// 旧判据把两件事焊在一起：`mouse_input_needed()` 只在 `enabled && !click_through`
     /// 时为虚拟键盘开门，于是**勾着穿透的方案**（WASD 板出厂即勾）鼠标事件被桥接线程
@@ -1157,7 +1424,7 @@ mod tests {
         );
     }
 
-    /// ★ 2026-11-21：方向指示器的 MouseMove 门与「鼠标穿透」无关。
+    /// ★ 方向指示器的 MouseMove 门与「鼠标穿透」无关。
     ///
     /// 圆点跟随最常用于直播时的纯展示板——那正是勾着穿透的场景；若跟着
     /// `MOUSE_INPUT_NEEDED` 一起关，MouseMove 在桥接线程被整条丢弃，`move_dir`
@@ -1207,9 +1474,9 @@ mod tests {
     #[test]
     fn composite_scripts_keep_overlay_awake() {
         // ★ 只开复合脚本（其它功能全关）时覆盖层同样不能 park：park 后 frame() 不跑、
-        //   `trail.tick()` 不消费采样、`draw` 不执行 →「勾了没反应」（2026-09-26 用户报）。
-        //   另一半在 `mouse_input_needed()`：门为 false 时桥接线程把 MouseMove 整条丢弃，
-        //   SampleQueue 收不到点——两条门都要认复合脚本（经 `trail_module_active`）。
+        // `trail.tick()` 不消费采样、`draw` 不执行 →「勾了没反应」（用户报）。
+        // 另一半在 `mouse_input_needed()`：门为 false 时桥接线程把 MouseMove 整条丢弃，
+        // SampleQueue 收不到点——两条门都要认复合脚本（经 `trail_module_active`）。
         let mut rt = Runtime::new(Config::default());
         rt.config.lua_ext.composite_active = vec!["scripts/composite_demo".to_string()];
         assert!(rt.input_needs_frame(), "复合脚本运行中覆盖层不该休眠");
@@ -1236,9 +1503,9 @@ mod tests {
         );
         // 真正出一帧（抓一次画面）→ has_frame 置位。此后光标没动也不再是 Idle：
         // ★ 屏幕内容自己会变（点击冒出的弹出菜单、进度条、视频），静止期必须按
-        //   `LOOK_INTERVAL_MS` 定时唤醒重抓，否则"点出菜单面板不刷新、动一动才刷新"
-        //   （2026-09-21 用户报告）。放大镜开着时的"休眠"是 30ms 的节拍出帧，
-        //   不是 Idle 睡死。
+        // `LOOK_INTERVAL_MS` 定时唤醒重抓，否则"点出菜单面板不刷新、动一动才刷新"
+        // （用户报告）。放大镜开着时的"休眠"是 30ms 的节拍出帧，
+        // 不是 Idle 睡死。
         rt.render();
         assert_eq!(
             rt.frame_demand(),
@@ -1253,12 +1520,12 @@ mod tests {
         );
     }
 
-    /// ★ B4/B6：直播表面的出帧由**生产侧脏标记**驱动，而且两个表面**互斥**。
+    /// ★ 直播表面的出帧由**生产侧脏标记**驱动，而且两个表面**互斥**。
     ///
     /// 判据四格，缺一格就是回归：① 窗没开时压根不重算直播列表 ⇒ 不许置脏，键盘画在覆盖层
     /// 上；② 开着窗 ⇒ 每重算一次置一次脏，而覆盖层**不再画**键盘（用户口径「画面里只需要
-    /// 出现一次」，2026-11-17）；③ 消费侧 `replace(false)` 排空后不许自己复活——复活的写法
-    /// 等价于"无条件持续重绘"，那正是 B4 拆掉的东西（零输入窗口实测：静态键盘开着路由中位
+    /// 出现一次」）；③ 消费侧 `replace(false)` 排空后不许自己复活——复活的写法
+    /// 等价于"无条件持续重绘"，那正是已拆掉的做法（零输入窗口实测：静态键盘开着路由中位
     /// 单核 26%，关掉路由 0%）；④ 关掉窗 ⇒ 键盘搬回覆盖层，且不残留在直播侧。
     #[test]
     fn live_frame_pending_is_produced_by_the_live_route_only() {
@@ -1317,7 +1584,7 @@ mod tests {
         );
     }
 
-    /// ★ 回归（2026-09-18）：**没有输入**时虚拟键盘的高亮也必须自己消失。
+    /// ★ 回归：**没有输入**时虚拟键盘的高亮也必须自己消失。
     ///
     /// `vk.tick` 此前只写在 `frame()` 的输入队列循环里，而 `sweep` 是按**墙钟**清过期
     /// 高亮的 —— 没输入就永远不清；`next_change_ms` 报出的那个"到点"唤醒帧同样不推进，
@@ -1352,7 +1619,7 @@ mod tests {
         );
     }
 
-    /// ★ 回归（2026-09-18）：**没有输入**时提示浮字也必须继续淡出。
+    /// ★ 回归：**没有输入**时提示浮字也必须继续淡出。
     ///
     /// 与上一条同源：`drawing.tick` 此前只在输入队列循环里被调用，浮字的剩余时间在
     /// 无输入时**永不递减** ——「屏幕标注模式」/「已退出绘图」会一直挂在屏幕上，
@@ -1375,9 +1642,170 @@ mod tests {
         );
     }
 
-    /// 什么都没做时不该排帧——这是"覆盖层能休眠、私有内存能掉下来"的前提。
+    /// 只开键盘桌宠（其它模块全关）时帧门不能 Idle：
+    /// 否则覆盖层永远不出帧，皮肤加载成功但屏上什么都没有（实测黑屏）。
     #[test]
-    fn nothing_happening_demands_no_frames() {
-        assert_eq!(drawing_only().frame_demand(), FrameDemand::Idle);
+    fn keyboard_pet_only_demands_a_frame_when_dirty() {
+        use crate::runtime::tests_kit::dt_tick;
+
+        let mut cfg = Config::default();
+        cfg.keyboard_pet.enabled = true;
+        let mut rt = Runtime::new(cfg);
+        rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
+
+        assert!(
+            rt.input_needs_frame(),
+            "只开键盘桌宠时覆盖层不能被 park —— 否则连 paint 都没有"
+        );
+        // 首帧：皮肤尚未加载 → 无续帧需求，Idle 属于正常（还没东西可画）。
+        // 但一旦载入成功（dirty=true），必须立刻出一帧。
+        rt.keyboard_pet.mark_dirty_for_test();
+        assert_eq!(
+            rt.frame_demand(),
+            FrameDemand::Now,
+            "键盘桌宠皮肤载入后必须补一帧，否则屏上不出现"
+        );
+        // 边沿消费后，静止态回到 Idle（保持既有零功耗语义）。
+        assert_eq!(rt.frame_demand(), FrameDemand::Idle);
+
+        // 按住键期间需要轮询，松开那一下才有帧重画。
+        let t = dt_tick(16.0);
+        rt.keyboard_pet.tick(
+            &t,
+            &rt.config,
+            &Some(crate::core::events::InputEvent::KeyDown {
+                key: crate::core::events::KeyCode::Char('a'),
+                mods: Default::default(),
+                repeated: false,
+                time_ms: 0,
+            }),
+        );
+        assert_eq!(rt.frame_demand(), FrameDemand::Now);
+        // 按住期间必须持续出帧（松开那一下要重画）。具体是 Now 还是 After(N) 取决于
+        // 这期间光标有没有动（鼠标跟随分支会抢先返回 Now），故只断言"不是 Idle"。
+        let d4 = rt.frame_demand();
+        assert!(
+            !matches!(d4, FrameDemand::Idle),
+            "爪子按下期间必须持续出帧，才能画出抬起那一帧：{d4:?}"
+        );
+    }
+
+    /// ★ 背压②③：队列容量上限 4096 与单帧移动预算 256。
+    /// UI 线程被长时间挡住（模态/长帧）时移动事件不许无界堆积；恢复后也不许把
+    /// 一帧卡死——余量摊到后续帧。键态事件永不因溢出被挤掉（丢一条按下就是
+    /// "永远按着"的幽灵键）。
+    #[test]
+    fn input_backpressure_caps_queue_and_spends_moves_per_frame() {
+        let mut rt = Runtime::new(Config::default());
+        // 5000 条移动喂进 4096 上限的队列：溢出以"丢最旧 move"的方式腾位。
+        for i in 0..5000 {
+            rt.feed(mouse_move(i, i));
+        }
+        assert_eq!(rt.input_queue.len(), 4096, "移动风暴下队列必须停在容量上限");
+        // 满队后键态事件照常入队：宁可暂时超限，不丢键态。
+        rt.feed(mouse_down(0, 0));
+        assert_eq!(rt.input_queue.len(), 4097, "键态事件不得被溢出策略挤掉");
+
+        // 单帧预算：一帧只消费 256 条移动（键态不占预算），余量留给下一帧。
+        rt.frame();
+        assert!(
+            !rt.input_queue.is_empty(),
+            "256 预算消费不完积压，应留余量给后续帧"
+        );
+        // 连续出帧最终清空：不丢事件，只延后。
+        for _ in 0..20 {
+            if rt.input_queue.is_empty() {
+                break;
+            }
+            rt.frame();
+        }
+        assert!(
+            rt.input_queue.is_empty(),
+            "预算应能在十几帧内清完积压（不丢事件）"
+        );
+    }
+
+    /// ★ 覆盖层窗口按内容区域缩放（补丁 103）：**只有桌宠**在画时才缩窗。
+    ///
+    /// 这条判据漏一项 = 那项内容被缩到窗口之外、**直接看不见**（比多占内存严重
+    /// 得多）。故逐项钉住：桌宠之外任何一个功能开着，窗口都必须保持整窗。
+    #[test]
+    fn overlay_shrinks_to_the_pet_only_when_nothing_else_draws() {
+        /// 只开桌宠、其余全关的运行时。
+        fn pet_only() -> Runtime {
+            let mut cfg = Config::default();
+            cfg.keyboard_pet.enabled = true;
+            cfg.key_display.enabled = false;
+            cfg.virtual_keyboard.enabled = false;
+            cfg.drawing.enabled = false;
+            cfg.trail.trail_enabled = false;
+            let mut rt = Runtime::new(cfg);
+            rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
+            rt
+        }
+
+        let rt = pet_only();
+        assert!(
+            rt.overlay_content_is_pet_only(),
+            "只开桌宠时应当允许把覆盖层缩到桌宠那块"
+        );
+
+        // ★ 逐项：桌宠之外每多一个功能，窗口就必须回到整窗。
+        let mut cfg = Config::default();
+        cfg.keyboard_pet.enabled = true;
+        cfg.key_display.enabled = false;
+        cfg.virtual_keyboard.enabled = false;
+        cfg.drawing.enabled = false;
+        cfg.trail.trail_enabled = false;
+
+        cfg.key_display.enabled = true;
+        let mut rt = Runtime::new(cfg.clone());
+        rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
+        assert!(
+            !rt.overlay_content_is_pet_only(),
+            "按键回显开着时不能缩窗——回显在屏幕中央，缩了就看不见"
+        );
+
+        cfg.key_display.enabled = false;
+        cfg.virtual_keyboard.enabled = true;
+        let mut rt = Runtime::new(cfg.clone());
+        rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
+        assert!(
+            !rt.overlay_content_is_pet_only(),
+            "虚拟键盘开着时不能缩窗"
+        );
+
+        cfg.virtual_keyboard.enabled = false;
+        cfg.drawing.enabled = true;
+        let mut rt = Runtime::new(cfg.clone());
+        rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
+        assert!(
+            !rt.overlay_content_is_pet_only(),
+            "标注开着时不能缩窗"
+        );
+
+        cfg.drawing.enabled = false;
+        cfg.trail.trail_enabled = true;
+        let mut rt = Runtime::new(cfg);
+        rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
+        assert!(
+            !rt.overlay_content_is_pet_only(),
+            "鼠标特效开着时不能缩窗（聚光灯/拖尾都是整屏的）"
+        );
+    }
+
+    /// ★ 非桌宠态 → 区域就是整块虚拟桌面（覆盖层保持整窗，一行都不缩）。
+    #[test]
+    fn overlay_region_is_the_whole_screen_when_other_features_draw() {
+        let mut cfg = Config::default();
+        cfg.keyboard_pet.enabled = true;
+        cfg.key_display.enabled = true;
+        let mut rt = Runtime::new(cfg);
+        rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
+        assert_eq!(
+            rt.overlay_content_region(),
+            ScreenRect::new(0, 0, 1920, 1080),
+            "有别的功能在画时，区域必须是整块虚拟桌面"
+        );
     }
 }

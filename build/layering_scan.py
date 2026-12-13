@@ -173,7 +173,10 @@ def main():
         if fl in BARRED_LAYERS:
             code = strip_line_comments(body)
             for word in BARRED_CRATES:
-                if f"{word}::" in code or f"use {word};" in code:
+                # 只认“路径起点”的 crate 名：`std::os::windows::fs::…` 里的 windows
+                # 是 std 的模块名，不是 windows crate；旧实现用裸子串判定，会把它误报。
+                if re.search(rf"(?<![\w:]){re.escape(word)}::", code) or \
+                        re.search(rf"^\s*use {re.escape(word)}\s*;", code, re.M):
                     violations.append(
                         f"{rel}: {list(LAYER_ORDER)[fl]} 层禁引外部 crate `{word}`"
                     )
@@ -181,6 +184,7 @@ def main():
     if "--json" in sys.argv:
         print(json.dumps({"violations": violations, "count": len(violations)},
                          ensure_ascii=False, indent=2))
+        return 1 if violations else 0
     else:
         if violations:
             for v in violations:

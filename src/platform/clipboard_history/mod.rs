@@ -10,16 +10,16 @@
 //!
 //! 设计铁律（剪贴板工具实战 + 便签踩坑）：
 //! - 格式优先级 files(CF_HDROP) > image(PNG / CF_DIBV5 / CF_DIB) > text(CF_UNICODETEXT)；
-//! - ★ 图片写回 = CF_DIB（像素）+ CF_HDROP（原件文件引用）**双格式**（2026-11-10）：
-//!   从别的软件复制的图板上往往只有像素，只认文件的目标（桌面/上传框等）粘不动；
-//!   原件既已落盘 `images/<hash>.png`，写回时把文件一并放上——认位图/认文件的宿主
-//!   各取所需（`to_clipboard_with_files`）；
-//! - ★ 捕获即重写上板（2026-11-10 二轮口径）：不进面板的**直接粘贴**也要成立——
-//!   捕获到裸图后当场把板替换为"文件引用+像素(+PNG+原样文本/HTML)"，桌面/资源
-//!   管理器 Ctrl+V 得文件、聊天框照旧得图片。安全阀见 `maybe_rewrite_board`：
-//!   OLE 嵌入/文件列表来源绝不动、序列号漂移绝不动、写不进就保留原样；
+//! - ★ 图片写回 = CF_DIB（像素）+ CF_HDROP（原件文件引用）**双格式**：
+//! 从别的软件复制的图板上往往只有像素，只认文件的目标（桌面/上传框等）粘不动；
+//! 原件既已落盘 `images/<hash>.png`，写回时把文件一并放上——认位图/认文件的宿主
+//! 各取所需（`to_clipboard_with_files`）；
+//! - ★ 捕获即重写上板（二轮口径）：不进面板的**直接粘贴**也要成立——
+//! 捕获到裸图后当场把板替换为"文件引用+像素(+PNG+原样文本/HTML)"，桌面/资源
+//! 管理器 Ctrl+V 得文件、聊天框照旧得图片。安全阀见 `maybe_rewrite_board`：
+//! OLE 嵌入/文件列表来源绝不动、序列号漂移绝不动、写不进就保留原样；
 //! - 自写屏蔽用命名格式 `CurSeen.ClipboardSelf`（避免粘贴回环，比时间窗稳；名字
-//!   正本在 `screenshot::SELF_SHIELD_FORMAT`）；
+//! 正本在 `screenshot::SELF_SHIELD_FORMAT`）；
 //! - 去重命中只更新时间戳并上浮，不新增；
 //! - 粘贴时序：写剪贴板 → 隐藏面板 → 150ms → `SendInput` Ctrl+V（残留 Shift 先补 KEYUP）；
 //! - 搜索 280ms 防抖、预览 400ms 触发（便签的 `TrackMouseEvent(TME_LEAVE)` 坑已规避）；
@@ -74,7 +74,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEINPUT, TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY,
 };
-// 注：CF_HDROP 的解析**不再**走 `DragQueryFileW`（2026-10-11 崩溃实测：它会按数据里
+// 注：CF_HDROP 的解析**不再**走 `DragQueryFileW`（崩溃实测：它会按数据里
 // 不可信的 `pFiles` 解引用，在系统 DLL 内触发 0xC0000005）。见 `parse_dropfiles`。
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -95,8 +95,8 @@ const CMD_TOGGLE: usize = 1;
 const CMD_SETCFG: usize = 2;
 const CMD_CLEAR: usize = 3;
 // ★ 打开面板时"补采当前剪贴板"改用异步投递：show_panel 先让面板即时显隐，
-//   再把 capture() 投回消息循环跑，避免同步解码当前图片把面板线程卡住、打开即转圈
-//   （2026-09-29「打开依然转圈」根因之一：show_panel 直接 self.capture()）。
+// 再把 capture() 投回消息循环跑，避免同步解码当前图片把面板线程卡住、打开即转圈
+// （「打开依然转圈」根因之一：show_panel 直接 self.capture()）。
 const CMD_CAPTURE: usize = 4;
 /// 收起面板（无条件）。与 [`CMD_TOGGLE`] 的区别是它**不看当前可见性** —— 面板已经收起时
 /// 是空操作。功能开关被关掉时用这个：那时没人知道面板是开着还是收着，而"toggle"会把
@@ -108,7 +108,7 @@ const HOVER_TIMER: usize = 2;
 const PASTE_TIMER: usize = 3;
 /// 存储告知条的自毁计时：显示 [`WARN_SHOW_MS`] 毫秒后自动收回，让位给条目计数。
 const WARN_TIMER: usize = 4;
-/// ★ 告知条**出世即开始倒计时**（2026-10-02 用户口径："达到 5G 的时候给出提示就行了"）。
+/// ★ 告知条**出世即开始倒计时**（用户口径："达到 5G 的时候给出提示就行了"）。
 /// 它是"告知"不是"告警"—不设上限、不自动清理是用户的选择，所以不该常驻占着计数那条
 /// 位置；8 秒足够读完一行字，之后计数照常回来。
 const WARN_SHOW_MS: u32 = 8000;
@@ -127,15 +127,15 @@ const TARGET_POLL_TIMER: usize = 6;
 const TARGET_POLL_MS: u32 = 500;
 /// ★ 粘贴发键二段：`do_paste` 切完前台后**不立即发键**，等目标应用消化完 WM_ACTIVATE、
 /// 把内部焦点挂回输入框再发（QQ NT 等 Electron/Qt 系应用在切前台后 1ms 内收到注入键
-/// 会落空 + 报错误音，2026-10-07 日志实证；textus 同场景 sleep 50ms 后发 ⇒ 通吃）。
+/// 会落空 + 报错误音，日志实证；textus 同场景 sleep 50ms 后发 ⇒ 通吃）。
 /// 不在消息泵上 sleep，走计时器。
 const PASTE_SEND_TIMER: usize = 7;
-/// 历史全量重写的防抖计时器（§4.6）：删除/收藏/淘汰风暴只落一次盘。
+/// 历史全量重写的防抖计时器：删除/收藏/淘汰风暴只落一次盘。
 const REWRITE_TIMER: usize = 8;
 /// 重写防抖窗口：首个变更后 2 秒统一落盘；窗口内后续变更不再重排到期时间。
 const REWRITE_DEBOUNCE_MS: u32 = 2000;
 const PASTE_SEND_DELAY_MS: u32 = 60;
-/// ★ 发键前「前台稳定」判据（2026-10-07 驱动实验定案）：写回剪贴板会触发目标应用
+/// ★ 发键前「前台稳定」判据（驱动实验定案）：写回剪贴板会触发目标应用
 /// （QQ/TIM）自己的剪贴板助手气泡弹出抢前台/焦点，固定 60ms 后直接发键 = 赌运气
 /// （同一批条目这一轮全到货、下一轮半数落空，实测截图显示落空时输入框 caret 消失）。
 /// 发键线程轮询：前台==目标**连续稳定** [`PASTE_STABLE_HOLD_MS`] 且总等待≥
@@ -151,12 +151,12 @@ const PASTE_SEND_DEADLINE_MS: u32 = 1500;
 /// 解码期间消息泵被占、光标悬在面板上就转圈，且只首次缓存空时触发）。
 const WM_APP_THUMB_WAKE: u32 = WM_APP + 2;
 
-/// ★ 用户第 4 点（2026-09-24 定案）："再少一点点，300 差不多" → 430 → **300**。
+/// ★ 用户第 4 点（定案）："再少一点点，300 差不多" → 430 → **300**。
 const PANEL_W: i32 = 300;
 /// 高度按"顶栏 + 页签 + 10 行 + 四边 GAP"倒推（542 = 60 + 2 + 10×48），
 /// 保证最后一行正好落在边距上、底部不留半行的空档。
 const PANEL_H: i32 = LIST_TOP + GAP + 10 * ITEM_H;
-/// ★ 统一间隔（2026-09-24 用户定案）：外边距、顶栏→页签、页签→列表、行与行**全用这一个**。
+/// ★ 统一间隔（用户定案）：外边距、顶栏→页签、页签→列表、行与行**全用这一个**。
 /// 旧版外边距 `PAD=10`、页签上下各 6px、行间 4px 混着来，四边宽窄不一眼就能看出来。
 const GAP: i32 = 2;
 /// 顶栏（放大镜拖动区 + 搜索框 + 置顶/收起/关闭）：自 `GAP` 起，高 `TOP_H`。
@@ -256,15 +256,15 @@ struct ClipboardMgr {
     cfg: ClipCfg,
     entries: Vec<ClipEntry>,
     thumbs: HashMap<u64, Shot>,
-    /// 列表行**图标位图**（≤[`ICON_W`]，见 [`downscale_to_icon`]， 性能优化）：
+    /// 列表行**图标位图**（≤[`ICON_W`]，见 [`downscale_to_icon`]，性能优化）：
     /// 缩略图 ≤720px，每帧 StretchDIBits 缩到 24px 等于每行每帧读 ~1.5MB 源像素——
-    /// 拖滚动条时的 CPU 大头就是它（2026-11-16 用户实测 15%）。图标在解码入场时
+    /// 拖滚动条时的 CPU 大头就是它（用户实测 15%）。图标在解码入场时
     /// 一次性预缩（~2.3KB/条，全会话 600 条也才 ~1.4MB），绘制只贴小图；
     /// 预览大图仍用 `thumbs`（≤720px 那份）。
     thumb_icons: HashMap<u64, Shot>,
     /// `thumb_icons` 的插入序（上限 [`THUMB_ICON_CAP`]，挤出后随时从盘上小图重解）。
     icons_order: VecDeque<u64>,
-    /// `thumbs` 的插入序（用户口径 2026-11-16：拖滚动条一拉到底会把每一屏可见行
+    /// `thumbs` 的插入序（用户口径：拖滚动条一拉到底会把每一屏可见行
     /// 都解码进 `thumbs`，面板开着期间只进不出 —— 600 条 × ~1.1MB ≈ 数百 MB。
     /// 配合 [`Self::thumb_cache_put`] 的 LRU 上限：超出 [`THUMB_CACHE_CAP`] 挤最旧的；
     /// 关板仍整体清空（`hide_panel`）。同 id 重复插入先从序里摘掉再入队尾。
@@ -283,7 +283,7 @@ struct ClipboardMgr {
     /// 滚动条/命中测试会各算一遍 = 4×。现在只在刷新漏斗算一次，其余读这张表。
     /// 键含页签与查询串：切页/改搜索自动失效；entries 成员变化必然走 refresh_panel。
     vis_cache: Option<(TabKind, String, Vec<usize>)>,
-    /// 历史文件有待重写（§4.6）：删除/收藏/淘汰/重排不直接全表重写，先记脏
+    /// 历史文件有待重写：删除/收藏/淘汰/重排不直接全表重写，先记脏
     /// 标记 + 到期时间，由 [`REWRITE_TIMER`] / 关板 / 窗销毁统一落盘（防抖合流）。
     rewrite_pending: bool,
     rewrite_due: Option<std::time::Instant>,
@@ -296,7 +296,7 @@ struct ClipboardMgr {
     /// 全尺寸图片原件目录（`images/<内容哈希>.png`，显示用 `thumbs/`、粘贴用这里）。
     images_dir: std::path::PathBuf,
     /// ★ 顶栏告知条当前内容（借用计数槽位亮相 [`WARN_SHOW_MS`] 毫秒；`None` = 没事，
-    ///   点掉即清，不再复读）。
+    /// 点掉即清，不再复读）。
     top_notice: Option<TopNotice>,
     /// ★ 本次剪贴板变更已经因"格式在却读不到"重试过几次（见 [`RETRY_TIMER`]）。
     /// 任何一次成功捕获或"本来就没内容"都会归零。
@@ -322,12 +322,12 @@ struct ClipboardMgr {
     /// 顶栏按钮的悬停序号（自右往左 `0`=关闭 `1`=收起 `2`=置顶）；`None` = 没压在按钮上。
     ///
     /// ★ 用户第 2 点：旧版顶栏图标悬停**没有任何背景变化**。便签的做法是"悬停时铺一层
-    ///   底纹"，这里照抄——但 `WM_MOUSEMOVE` 不会让窗口变脏，改了必须自己重绘（同
-    ///   [`Self::hover`]）。
+    /// 底纹"，这里照抄——但 `WM_MOUSEMOVE` 不会让窗口变脏，改了必须自己重绘（同
+    /// [`Self::hover`]）。
     hover_btn: Option<i32>,
     /// 行内动作按钮的悬停（`(行全局下标 gi, 按钮号 0=↑复制置顶 1=🗑 2=★)`）。
     ///
-    /// ★ 2026-09-28 用户要求：行右侧三颗动作按钮悬停也要有底纹（与顶栏按钮同款待遇）。
+    /// ★ 用户要求：行右侧三颗动作按钮悬停也要有底纹（与顶栏按钮同款待遇）。
     /// 带上 gi 是为了鼠标换行时旧按钮底纹能正确消掉（只比按钮号不够）。
     hover_act: Option<(usize, u8)>,
     /// 置顶：blur 不再自动隐藏。

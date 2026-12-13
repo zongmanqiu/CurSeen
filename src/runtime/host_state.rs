@@ -107,7 +107,16 @@ pub fn write(app: &Path, mut snapshot: Json) -> Option<Json> {
         }
     }
     let text = serde_json::to_string_pretty(&snapshot).ok()?;
-    let tmp = full.with_extension("json.tmp");
+    // 多开实例时固定临时名会互相截断/rename 失败；pid+ns 与配置原子写同口径。
+    let ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = full.with_file_name(format!(
+        "lua_tool_state.json.tmp.{}.{}",
+        std::process::id(),
+        ns
+    ));
     if let Err(e) = std::fs::write(&tmp, text.as_bytes()) {
         log::warn!("写宿主状态失败：{e}");
         return None;
@@ -124,6 +133,19 @@ pub fn write(app: &Path, mut snapshot: Json) -> Option<Json> {
 pub fn read(app: &Path) -> Option<Json> {
     let text = std::fs::read_to_string(path(app)).ok()?;
     serde_json::from_str(&text).ok()
+}
+
+/// 宿主（已启动的 CurSeen GUI）此刻是否真在运行（S2）。
+///
+/// 供写配置的工具在落盘前判断：宿主在跑时它的内存配置会覆盖磁盘文件，
+/// 此时写 `config.json` 是徒劳的（甚至被回落的出厂值反向覆盖）。只有读到有效 pid
+/// 且该进程已退出才算"没在跑"；状态文件缺失/损坏按"可能在跑"保守拒绝。
+pub fn host_running(app: &Path) -> bool {
+    read(app)
+        .and_then(|s| s.get("pid").and_then(|v| v.as_u64()))
+        // 状态文件缺失/损坏时不能“fail open”：set_active 会据此覆盖可能仍在运行的
+        // 宿主配置。宁可让用户先确认已退出，也不要静默制造配置丢失。
+        .map_or(true, |pid| crate::platform::process::pid_alive(pid as u32))
 }
 
 #[cfg(test)]

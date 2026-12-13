@@ -58,7 +58,7 @@ impl EffectCatalog {
 
     /// 悬浮标脚本目录（`assets/lua/HoverDot/`，id = 裸 stem）。
     ///
-    /// ★ 2026-09-26 用户口径定稿：`scripts/` 里的通用脚本**不做**悬浮标下拉的统一
+    /// ★ 用户口径定稿：`scripts/` 里的通用脚本**不做**悬浮标下拉的统一
     /// 收录——用户要复合效果（拖尾 + 点击声音 + …）走复合脚本宿主（`role="composite"`，
     /// 脚本页运行开关），而不是把特效脚本塞进下拉冒充悬浮标。
     pub fn hoverdot() -> Self {
@@ -80,7 +80,7 @@ impl EffectCatalog {
         self.names.get()
     }
 
-    /// 显示名下标 → 配置 id。越界时回退到第一个（保证永远写得出合法 id）。
+    /// 显示名下标 → 配置 id。越界时返回空串（调用方据此保留“未选择”语义）。
     pub fn id_at(&self, idx: usize) -> String {
         self.ids.borrow().get(idx).cloned().unwrap_or_default()
     }

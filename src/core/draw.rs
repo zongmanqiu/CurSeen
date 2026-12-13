@@ -54,9 +54,57 @@ impl DrawList {
     ///
     /// 返回它在 `images` 里的下标——`DrawCmd::Image` 只记这个下标，渲染层再按它取回像素。
     pub fn image(&mut self, bitmap: Rc<RgbaBitmap>, dest: Rect, alpha: f32) -> usize {
+        self.push_image(bitmap, dest, alpha, false)
+    }
+
+    /// 同 [`DrawList::image`]，但缩放采样用**最近邻**。
+    ///
+    /// 给像素画用：源图比屏幕小时（tee 的 96px 身体画成 155px 之类），双线性会把
+    /// 每根 1px 描边摊成灰渐变，观感是"糊"；最近邻保住硬边。矢量绘制（矩形/文字）
+    /// 不受影响——它本来就没有"源像素"这回事。
+    pub fn pixel_image(&mut self, bitmap: Rc<RgbaBitmap>, dest: Rect, alpha: f32) -> usize {
+        self.push_image(bitmap, dest, alpha, true)
+    }
+
+    fn push_image(
+        &mut self,
+        bitmap: Rc<RgbaBitmap>,
+        dest: Rect,
+        alpha: f32,
+        nearest: bool,
+    ) -> usize {
+        self.push_image_angle(bitmap, dest, alpha, nearest, 0.0)
+    }
+
+    /// 同 [`DrawList::push_image`]，但把位图绕 `dest` 中心旋转 `angle` 圈（1.0 = 360°）。
+    /// 像素画放大请配 `nearest = true`（走 `pixel_image_rotated`）。
+    pub fn image_rotated(
+        &mut self,
+        bitmap: Rc<RgbaBitmap>,
+        dest: Rect,
+        alpha: f32,
+        angle: f32,
+    ) -> usize {
+        self.push_image_angle(bitmap, dest, alpha, true, angle)
+    }
+
+    fn push_image_angle(
+        &mut self,
+        bitmap: Rc<RgbaBitmap>,
+        dest: Rect,
+        alpha: f32,
+        nearest: bool,
+        angle: f32,
+    ) -> usize {
         let idx = self.images.len();
         self.images.push(bitmap);
-        self.push(DrawCmd::Image { idx, dest, alpha });
+        self.push(DrawCmd::Image {
+            idx,
+            dest,
+            alpha,
+            nearest,
+            angle,
+        });
         idx
     }
 
@@ -190,6 +238,34 @@ impl DrawList {
         });
     }
 
+    /// 闭合多边形描边（3D 投影后的键帽轮廓用）。
+    ///
+    /// 这里显式补首点并保持 `closed: false`：渲染层的 `closed` 也会补首点，
+    /// 两条入口产生相同几何；保留开放折线形式可兼容旧渲染后端，圆角接缝由 join 补齐。
+    pub fn stroke_polygon(&mut self, mut pts: Vec<Point>, width: f32, color: Argb) {
+        if pts.len() < 3 {
+            return;
+        }
+        if let Some(first) = pts.first().copied() {
+            pts.push(first);
+        }
+        let start = self.points.len() as u32;
+        let len = pts.len() as u32;
+        self.points.extend(pts);
+        self.push(DrawCmd::Stroke {
+            shape: Shape::Polyline {
+                points: PointRange { start, len },
+                closed: false,
+            },
+            paint: Paint::Solid(color, BlendMode::SourceOver),
+            alpha: 1.0,
+            width,
+            cap: Cap::Round,
+            join: Join::Round,
+            blend: Blend::SourceOver,
+        });
+    }
+
     pub fn push_alpha(&mut self, alpha: f32) {
         self.push(DrawCmd::PushAlpha(alpha));
     }
@@ -261,7 +337,7 @@ impl DrawList {
     /// ★ 墨迹落点**按半径分两档**，翻译层（`runtime/render.rs`）定的：
     /// `radius > 0` 走 windui `stroke_round_rect`，传入矩形 = **墨迹外框**（库内部再内缩
     /// 半个笔宽建中心线）；`radius == 0` 才走"笔宽居中压在图元边界上"那条四条边填充。
-    /// 别照后者去给 `cap_rects` 预先内缩——那正是 2026-11-27「描边只在右/下可见」的成因。
+    /// 别照后者去给 `cap_rects` 预先内缩——那正是 「描边只在右/下可见」的成因。
     ///
     /// 与 [`Self::fill_round_rect`] 成对使用即可画出"有边框的圆角块"：
     /// 描边 + 填色两条指令，而不是"先填一颗大矩形当边框、再压一颗内衬"——
@@ -357,15 +433,15 @@ impl DrawList {
         });
     }
 
-    /// ★ 屏幕中央提示横幅（共享函数，2026-09-22）：半透明深底条 + 白字，
-    ///   **底框与文字由同一 center 推导**——文字用 [`Self::text_centered`]（垂直居中
-    ///   由渲染端保证），不再手算 baseline 魔法数。返回底框 Rect（脏区用）。
+    /// ★ 屏幕中央提示横幅（共享函数）：半透明深底条 + 白字，
+    /// **底框与文字由同一 center 推导**——文字用 [`Self::text_centered`]（垂直居中
+    /// 由渲染端保证），不再手算 baseline 魔法数。返回底框 Rect（脏区用）。
     ///
     /// 使用方：屏幕标注 / 截图 / 录屏的提示浮字（`modules::drawing::notify`）、
     /// GIF/MP4 录制倒计时、计时器（`runtime::draw_timer`）——同一函数，观感与对齐
     /// 自然一致。
     // ★ clippy::too_many_arguments：这九个参数是一次构图的全集（屏幕/文案/字号/内边距×2/
-    //   配色×2/圆角），调用端一次性给齐最直观；打包成 struct 只会平添一层造值噪声。
+    // 配色×2/圆角），调用端一次性给齐最直观；打包成 struct 只会平添一层造值噪声。
     #[allow(clippy::too_many_arguments)]
     pub fn draw_centered_banner(
         &mut self,
@@ -385,10 +461,10 @@ impl DrawList {
         self.draw_banner_at(center, text, font_pt, pad_x, pad_y, bg, fg, radius)
     }
 
-    /// ★ 任意中心点的横幅（2026-09-25 自 [`Self::draw_centered_banner`] 泛化出）：
-    ///   几何推导完全同款（底框 = 文字量得 + 内边距，文字以 `center` 居中），只是中心
-    ///   不再钉死在屏幕中央——计时器按"锚点 + 偏移"算出自己的中心后走这里。
-    ///   返回底框 Rect（脏区用）。
+    /// ★ 任意中心点的横幅（自 [`Self::draw_centered_banner`] 泛化出）：
+    /// 几何推导完全同款（底框 = 文字量得 + 内边距，文字以 `center` 居中），只是中心
+    /// 不再钉死在屏幕中央——计时器按"锚点 + 偏移"算出自己的中心后走这里。
+    /// 返回底框 Rect（脏区用）。
     // 参数与 [`Self::draw_centered_banner`] 一一对应（9 个）：横幅的几何参数本来就
     // 是一组，拆结构体反而让两处调用点不对称，豁免。
     #[allow(clippy::too_many_arguments)]
@@ -565,10 +641,19 @@ pub enum DrawCmd {
     /// 位图绘制：像素存在 `DrawList::images[idx]`，`dest` 是**世界坐标**目标矩形。
     /// 渲染层按 `View` 把矩形变换到画布本地坐标，再把位图 blit 到该矩形（见
     /// `runtime::render`）。用途：悬浮标的「PNG 图片」样式。
+    ///
+    /// `nearest`：缩放采样用**最近邻**而不是双线性。像素画（DDNet tee、程序化精灵）
+    /// 放大时必须打开——双线性会把 1px 描边摊成 2–3px 的灰渐变，观感就是"糊"。
+    /// 照片/图标类素材保持 `false`，缩放更平滑。见 `DrawList::pixel_image`。
+    /// `angle`：绕 `dest` 中心旋转的圈数（1.0 = 360°），0 = 轴对齐。走 windui
+    /// `Canvas::draw_image_rotated`（补丁 101）；DDNet 脚部就是一张原始纹理按角度转 quad，
+    /// 不再为每个角度预烘位图（桌宠脚曾因此常驻 17.28 MiB）。
     Image {
         idx: usize,
         dest: Rect,
         alpha: f32,
+        nearest: bool,
+        angle: f32,
     },
     /// 文字。`(x, y)` 是**排版盒的左上角**（不是基线！见 `TextCentered` 的说明）。
     ///
@@ -591,9 +676,9 @@ pub enum DrawCmd {
     ///
     /// 交给渲染层做，因为它手上有真东西：`measure_text` 给真实排版宽度、
     /// `text_line_metrics` 给真实 ascent/descent。渲染层据此：
-    ///   · 水平——按真实排版宽度居中；
-    ///   · 垂直——按"等宽数字的墨迹高 = 大写高 ≈ 0.7 em"把基线放在 `center.y + 0.35 em`，
-    ///     再用实测 ascent 反推盒顶。这样数字的**墨迹**中心落在 `center`。
+    /// · 水平——按真实排版宽度居中；
+    /// · 垂直——按"等宽数字的墨迹高 = 大写高 ≈ 0.7 em"把基线放在 `center.y + 0.35 em`，
+    /// 再用实测 ascent 反推盒顶。这样数字的**墨迹**中心落在 `center`。
     TextCentered {
         center: Point,
         text: String,
@@ -608,8 +693,8 @@ pub enum DrawCmd {
     ///
     /// 为什么必须落在渲染层：模块层没有字体，只能用 `estimate_width` 估宽、用 1.25 em
     /// 凑盒高。虚拟键盘的键帽图例曾这么干，后果是
-    ///   · 估宽偏大 → 文字整体左偏（用户报 "Ctrl 靠左"）；
-    ///   · 凑的盒高 ≠ 真实行高 → 垂直方向也不居中。
+    /// · 估宽偏大 → 文字整体左偏（用户报 "Ctrl 靠左"）；
+    /// · 凑的盒高 ≠ 真实行高 → 垂直方向也不居中。
     /// 而"这段字在键帽里放不放得下"同样只有拿到真实度量才答得准（`Home` / `PgUp` /
     /// `Num` / `Enter` 这类 4~5 字母的图例最容易溢出）。
     TextInBox {

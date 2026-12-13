@@ -38,7 +38,7 @@ struct Entry {
 
 /// 脚本相对路径 → VM 的缓存。
 ///
-/// ★ 生命周期约定（2026-09-30 审计）：缓存与宿主**同寿命**——生产中唯一消费者
+/// ★ 生命周期约定（审计）：缓存与宿主**同寿命**——生产中唯一消费者
 /// （击键音效）换脚本时整体替换整个缓存，无需增量回收。将来若做多宿主**共享**
 /// 缓存，必须自带"注册表重扫后按存活集合 `retain`"的 GC，否则删脚本会留僵尸 VM。
 pub struct EngineCache {
@@ -61,10 +61,10 @@ impl EngineCache {
     /// 取某个脚本的 VM；mtime 变了或缺失则重建。返回对 VM 引擎的借用。
     ///
     /// `script_path` 是脚本的**绝对路径**（含 `.lua`）；引擎以它所在目录为根加载、
-    /// `fs` 也以该目录为根。返回 `Err` = 创建/加载失败（懒加载的引擎不 cache 失败态，
-    /// 下次调用再试）。
-    fn vm(&mut self, script_path: &Path) -> Result<&ScriptingEngine, String> {
-        // 复用条件：key 命中 且 (mtime, 字节数) 都未变。
+    /// `fs` 也以该目录为根。`script_id` 是相对 lua 根的完整 id（含子目录），
+    /// 用于 `data_dir`；调用方必须保证它与路径指向同一脚本。
+    fn vm(&mut self, script_path: &Path, script_id: &str) -> Result<&ScriptingEngine, String> {
+        // 复用条件：key 命中且 (mtime, 字节数) 都未变。
         let (mtime, len) = match std::fs::metadata(script_path) {
             Ok(m) => (m.modified().ok(), m.len()),
             Err(_) => (None, 0),
@@ -82,12 +82,17 @@ impl EngineCache {
             let stem = script_path
                 .file_stem()
                 .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_string();
+                .unwrap_or("");
             let engine = ScriptingEngine::new(&dir).map_err(|e| format!("Lua VM 创建失败：{e}"))?;
             engine
-                .load_script(&stem)
+                .load_script(stem)
                 .map_err(|e| format!("脚本加载失败：{e}"))?;
+            // load_script 只知道文件 stem；数据目录需要完整相对 id。
+            engine
+                .lua()
+                .globals()
+                .set("__curseen_script_id", script_id)
+                .map_err(|e| format!("脚本 id 绑定失败：{e}"))?;
             self.entries
                 .insert(script_path.to_path_buf(), Entry { engine, mtime, len });
         }
@@ -113,7 +118,23 @@ impl EngineCache {
         host_fields: &[(&str, MValue)],
         params: &HashMap<String, Json>,
     ) -> Result<MValue, String> {
-        let engine = self.vm(script_path)?;
+        let script_id = script_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        self.run_with_id(script_path, script_id, role, host_fields, params)
+    }
+
+    /// 同 [`run`]，但允许调用方传入相对 lua 根的完整脚本 id（keysound 用）。
+    pub fn run_with_id(
+        &mut self,
+        script_path: &Path,
+        script_id: &str,
+        role: &str,
+        host_fields: &[(&str, MValue)],
+        params: &HashMap<String, Json>,
+    ) -> Result<MValue, String> {
+        let engine = self.vm(script_path, script_id)?;
         let rel = script_relative(script_path);
         engine
             .call_run_ctx(role, host_fields, params)
@@ -123,7 +144,11 @@ impl EngineCache {
     /// 只建 VM 但**不执行**，若加载期就失败则返回错误（UI 用「加载失败」区分于「运行失败」）。
     pub fn load_error(&mut self, script_path: &Path) -> Option<String> {
         let rel = script_relative(script_path);
-        match self.vm(script_path) {
+        let script_id = script_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        match self.vm(script_path, script_id) {
             Ok(_) => None,
             Err(e) => Some(format!("[{rel}] load(): {e}")),
         }
@@ -136,7 +161,20 @@ impl EngineCache {
     /// 先确保 VM 已建好（可先调 [`EngineCache::load_error`]），避免构造完 table 后
     /// mtime 又变导致 `run` 重建 VM、新旧 state 不一致。
     pub fn lua(&mut self, script_path: &Path) -> Result<&mlua::Lua, String> {
-        Ok(self.vm(script_path)?.lua())
+        let script_id = script_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        self.lua_with_id(script_path, script_id)
+    }
+
+    /// 同 [`lua`]，但携带完整脚本 id（与 [`run_with_id`] 一致）。
+    pub fn lua_with_id(
+        &mut self,
+        script_path: &Path,
+        script_id: &str,
+    ) -> Result<&mlua::Lua, String> {
+        Ok(self.vm(script_path, script_id)?.lua())
     }
 
     /// 是否已缓存某个脚本（测试用）。
@@ -200,8 +238,8 @@ mod tests {
         // 改脚本内容（mtime 变）→ 下次调用重建。
         std::fs::write(d.join("demo.lua"), "function run(ctx, params) return 2 end").unwrap();
         // ★ 显式把 mtime 拨到未来：测试跑得快时两次写入会落在同一秒内（NTFS mtime
-        //   精度 ~1s），"mtime 变了"的前提就不成立——这是测试自身的精度缺陷
-        //   （连续两轮红过），不是缓存逻辑错。拨 mtime 让前提确定性成立。
+        // 精度 ~1s），"mtime 变了"的前提就不成立——这是测试自身的精度缺陷
+        // （连续两轮红过），不是缓存逻辑错。拨 mtime 让前提确定性成立。
         {
             let f = std::fs::File::options().write(true).open(&path).unwrap();
             f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(2))

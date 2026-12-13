@@ -1,10 +1,6 @@
-// 本文件由 从 model.rs 纯移动拆出（零行为改动）。
-
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
-
-use windui::prelude::*;
 
 use crate::core::config::{
     Config, FULLSCREEN_ZOOM_MAX, FULLSCREEN_ZOOM_MIN, NOTE_ALPHA_MAX, NOTE_ALPHA_MIN,
@@ -27,11 +23,11 @@ impl PanelModel {
         let fresh = build_lua_cards(cfg, dir);
         let n = fresh.len();
         // ★ 同 id 且"形状没变"的卡片**复用旧实例**（审查修）：设置页那列脚本开关
-        //   镜像行是**面板打开时**绑的旧卡片 `toggle` 信号。整表替换会让那些行绑在
-        //   **孤儿信号**上——拨了开关看着有反应，`apply_to` 却读不到它，配置没人写。
-        //   复用之后旧句柄仍指向当前卡片，镜像行照常生效。
-        //   形状变了（schema 加参数 / 改名 / 换角色 / 包的子项变了）就不复用：那类改动
-        //   本来就要重建参数格，宁可视作"这张卡需要重开面板"。
+        // 镜像行是**面板打开时**绑的旧卡片 `toggle` 信号。整表替换会让那些行绑在
+        // **孤儿信号**上——拨了开关看着有反应，`apply_to` 却读不到它，配置没人写。
+        // 复用之后旧句柄仍指向当前卡片，镜像行照常生效。
+        // 形状变了（schema 加参数 / 改名 / 换角色 / 包的子项变了）就不复用：那类改动
+        // 本来就要重建参数格，宁可视作"这张卡需要重开面板"。
         let old = self.lua_ext_cards.get();
         let merged: Vec<LuaExtCard> = fresh
             .into_iter()
@@ -50,8 +46,8 @@ impl PanelModel {
     /// 脚本卡由 [`Self::reload_lua_cards`] 单独换（它有自己的"形状没变就复用"规则）。
     ///
     /// ★ 选中项按 **id** 重新定位，不按下标：新增文件可能插到旧项前面，按下标会
-    ///   悄悄把用户选中的效果换掉。被删掉的项：拖尾/悬浮标沿用 `index_of_or_keep`
-    ///   （下拉里标「脚本缺失」），点击效果/声音回「关闭」，键音回第一项。
+    /// 悄悄把用户选中的效果换掉。被删掉的项：拖尾/悬浮标沿用 `index_of_or_keep`
+    /// （下拉里标「脚本缺失」），点击效果/声音回「关闭」，键音回第一项。
     pub fn reload_asset_lists(&mut self, cfg: &Config) {
         let trail_id = self.catalog.id_at(self.trail_effect.get());
         self.catalog.refresh();
@@ -162,6 +158,65 @@ impl PanelModel {
         self.vk_controls
             .set(Self::vk_controls_for(&self.vk_schemes, &style_id, cfg));
         self.vk_style_built.set(style_idx);
+
+        // 键盘桌宠五类资产（形象 / 行为 / 武器 / 表情 / 粒子）：选项就是各自目录里的
+        // 文件名，目录监听触发重扫后按 **id** 重新定位选中项——新增文件插到旧项前面
+        // 时按下标会悄悄换掉用户的选择。配置里的 id 以 `cfg` 为准（面板未提交时也能
+        // 跟着磁盘走），空 id（老配置未迁移）落到第一项。
+        self.keyboard_pet_skin_names
+            .set(keyboard_pet_choices(KeyboardPetAssetKind::Skin));
+        self.keyboard_pet_skin
+            .set(keyboard_pet_skin_index(&cfg.keyboard_pet.skin));
+
+        // 桌宠布局与虚拟键盘解耦：同样按 id 保选中项（新增布局插到前面不换用户选择）。
+        let old_pet_layout = self
+            .pet_schemes
+            .get(self.keyboard_pet_layout.get())
+            .map(|e| e.id.clone());
+        let fresh_pet = crate::modules::virtual_keyboard::vk_config::pet_scheme_list();
+        let pet_idx = old_pet_layout
+            .as_deref()
+            .and_then(|id| fresh_pet.iter().position(|e| e.id == id))
+            .or_else(|| {
+                fresh_pet
+                    .iter()
+                    .position(|e| e.id == cfg.keyboard_pet.layout)
+            })
+            .or_else(|| fresh_pet.iter().position(|e| e.id == "game"))
+            .unwrap_or(0);
+        self.keyboard_pet_layout_names
+            .set(fresh_pet.iter().map(|e| e.label.clone()).collect());
+        self.pet_schemes = fresh_pet;
+        self.keyboard_pet_layout.set(pet_idx);
+        for (kind, names, idx, id) in [
+            (
+                KeyboardPetAssetKind::Behavior,
+                &self.keyboard_pet_behavior_names,
+                &self.keyboard_pet_behavior,
+                cfg.keyboard_pet.behavior.as_str(),
+            ),
+            (
+                KeyboardPetAssetKind::Weapon,
+                &self.keyboard_pet_weapon_sheet_names,
+                &self.keyboard_pet_weapon_sheet,
+                cfg.keyboard_pet.weapon_sheet.as_str(),
+            ),
+            (
+                KeyboardPetAssetKind::Emote,
+                &self.keyboard_pet_emote_sheet_names,
+                &self.keyboard_pet_emote_sheet,
+                cfg.keyboard_pet.emote_sheet.as_str(),
+            ),
+            (
+                KeyboardPetAssetKind::Particle,
+                &self.keyboard_pet_particle_sheet_names,
+                &self.keyboard_pet_particle_sheet,
+                cfg.keyboard_pet.particle_sheet.as_str(),
+            ),
+        ] {
+            names.set(keyboard_pet_choices(kind));
+            idx.set(keyboard_pet_asset_index(kind, id));
+        }
     }
 
     /// 用当前配置初始化全部信号。
@@ -194,6 +249,15 @@ impl PanelModel {
             .iter()
             .position(|d| *d == cfg.general.temp_cleanup_days)
             .unwrap_or(0);
+        // 打开面板时所在的那一页（主窗口状态记忆）。★ 页 id 优先：下标会随页序重排漂移
+        // （从 8 页重排成 7 页），按名字读才稳；老配置没有 id，走 `legacy_page_index`
+        // 把老下标翻成新下标。越界兜底到第一页，导航不失明。
+        let initial_page = cfg
+            .ui
+            .panel_page_id
+            .as_deref()
+            .and_then(crate::ui::nav::page_index)
+            .unwrap_or_else(|| crate::ui::nav::legacy_page_index(cfg.ui.panel_page));
         // 卡片展开态：`CARD_IDS` 全量播种，值 = 配置里记的（没有就取出厂默认）。
         // ★ 逐项调 `signal()` 造独立句柄——写成 `[signal(v); N]` 就成了同一个信号。
         let card_expanded: BTreeMap<&'static str, Signal<bool>> = crate::core::config::CARD_IDS
@@ -239,7 +303,7 @@ impl PanelModel {
         // 录制音频设备列表（运行期枚举；用于"来源"三态下拉）。
         //
         // ★ 配置里指定的那台设备若枚举不到（拔了 / 改了名），要**补进列表末尾**：
-        //   否则下拉会显示成「关闭」，用户随手一保存就把设置弄丢了。
+        // 否则下拉会显示成「关闭」，用户随手一保存就把设置弄丢了。
         let mut mic_devices = crate::platform::audio_capture::list_mic_devices();
         let mut speaker_devices = crate::platform::audio_capture::list_speaker_devices();
         keep_configured_device(&mut mic_devices, &cfg.record.mic_device);
@@ -256,7 +320,7 @@ impl PanelModel {
         // 虚拟键盘方案：扫 `assets/VirtualKeyboards/`（目录即来源）+ 出厂内嵌兜底。
         //
         // ★ 顺手把每个方案的控件组也建出来（外观 / 配色两卡的内容）：控件是方案声明的，
-        //   只能在"知道有哪些方案"之后按方案逐个建。
+        // 只能在"知道有哪些方案"之后按方案逐个建。
         let vk_schemes = crate::modules::virtual_keyboard::vk_config::scheme_list();
         let vk_scheme_names = vk_schemes.iter().map(|e| e.label.clone()).collect();
         let vk_layout_idx = idx_of_schemes(&vk_schemes, &cfg.virtual_keyboard.layout);
@@ -283,6 +347,22 @@ impl PanelModel {
         // ── Lua 扩展页签：扫描 `assets/lua`（构建逻辑在 `build_lua_cards`，刷新时复用同一份）。
         let lua_ext_cards = build_lua_cards(cfg, &crate::core::paths::lua_ext_dir());
 
+        // 桌宠布局下拉直接列自己的 `KeyboardPet/layouts/`（2026-12-09 与虚拟键盘解耦）：
+        // 一份文件一个选项，随包默认叫 game，不再插"默认（游戏）"长标签。
+        // 必须在 vk_schemes 被移进 Self 前算好（同一批变量在下面还要用）。
+        let pet_schemes = crate::modules::virtual_keyboard::vk_config::pet_scheme_list();
+        let pet_layout_names: Vec<String> =
+            pet_schemes.iter().map(|e| e.label.clone()).collect();
+        let pet_layout_idx = pet_schemes
+            .iter()
+            .position(|e| e.id == cfg.keyboard_pet.layout)
+            .unwrap_or_else(|| {
+                pet_schemes
+                    .iter()
+                    .position(|e| e.id == "game")
+                    .unwrap_or(0)
+            });
+
         let m = Self {
             trail_enabled: signal(t.trail_enabled),
             trail_effect: signal(effect_idx),
@@ -294,12 +374,17 @@ impl PanelModel {
             // 设置页 · 工作文件夹：自动清理下拉下标。
             temp_cleanup: signal(temp_cleanup_idx),
             show_countdown: signal(cfg.general.show_countdown),
-            // 虚拟键盘 · 直播捕获（B6 / B15）：三选一 + 窗口缩放 + 底色 + 浏览器源地址。
+            // 虚拟键盘 · 直播捕获：三选一 + 窗口缩放 + 底色 + 浏览器源地址。
             live_mode: signal(cfg.live.mode.index()),
             live_bg: signal(array_to_color(cfg.live.bg)),
             live_url: signal(cfg.live.browser_url()),
             // 初值由 `Runtime::open_panel` 按当前键盘包围盒填（面板模型自己拿不到 vk 模块）。
             live_out_size: signal(String::new()),
+            // 键盘桌宠 · 直播捕获：与虚拟键盘各自独立的一套信号。
+            pet_live_mode: signal(cfg.pet_live.mode.index()),
+            pet_live_bg: signal(array_to_color(cfg.pet_live.bg)),
+            pet_live_url: signal(cfg.pet_live.browser_url()),
+            pet_live_out_size: signal(String::new()),
             admin_launch: signal(cfg.general.admin_launch),
             hover_image: signal(t.hover_image.clone()),
             hover_params: signal(hover_cells),
@@ -317,7 +402,11 @@ impl PanelModel {
                 .iter()
                 .map(|key| {
                     let b = t.ripple_bindings.get(*key);
-                    let (script_id, params) = migrate_clickfx(b, &clickfx_catalog);
+                    let (script_id, _) = migrate_clickfx(b, &clickfx_catalog);
+                    // 历史毒值由 Config::reset_ripple_script_params 只清一次；此后
+                    // 用户正常调出的非默认参数必须在重开面板时原样恢复，不能每次
+                    // 建模都当“历史毒值”清空并在首帧写回 schema 默认。
+                    let params = b.map(|r| r.script_params.clone()).unwrap_or_default();
                     let effect_idx = clickfx_catalog.index_of(&script_id);
                     let cells: Vec<EffectParamCell> = clickfx_catalog
                         .schema_for(&script_id)
@@ -414,7 +503,7 @@ impl PanelModel {
                 50.0,
             )),
             offset_right: signal(v2s(0.0, 0.0, 50.0)),
-            // 镜像文本初值 = 滑条信号来源的那份配置值（§35：from_config 是唯一初始化
+            // 镜像文本初值 = 滑条信号来源的那份配置值（from_config 是唯一初始化
             // 点，保证"开面板即所见即配置"；整数按 0 位、浮点按各自显示位数格式化）。
             offset_left_text: signal(format!(
                 "{:.0}",
@@ -502,6 +591,22 @@ impl PanelModel {
                 &crate::core::config::PIN_CAP_LABELS,
                 &cfg.screenshot.pin_ring_cap.to_string(),
             )),
+            // 截图边框档位存**下标**（与帧率/画质同款）：配置值不在档位表里落 0（无）。
+            // 颜色播种走 `hex_to_color`：毒串回退出厂色（与运行期 `hex_rgba_or` 的兜底
+            // 同一条纪律，两条路看到的必须同色）。
+            shot_border_mode: signal(idx_of(
+                &crate::core::config::BORDER_MODE_VALUES,
+                &cfg.screenshot.border_mode,
+            )),
+            shot_border_color: signal(hex_to_color(&cfg.screenshot.border_color)),
+            shot_border_color_outer: signal(hex_to_color(&cfg.screenshot.border_color_outer)),
+            // GIF 边框线：**GIF 独立配置**，与截图卡的边框不联动。
+            gif_border_mode: signal(idx_of(
+                &crate::core::config::BORDER_MODE_VALUES,
+                &cfg.gif.border_mode,
+            )),
+            gif_border_color: signal(hex_to_color(&cfg.gif.border_color)),
+            gif_border_color_outer: signal(hex_to_color(&cfg.gif.border_color_outer)),
 
             rec_fps: signal(idx_of(
                 &crate::core::config::RECORD_FPS_LABELS,
@@ -581,7 +686,7 @@ impl PanelModel {
             )),
             vk_offset_right: signal(v2s(0.0, 0.0, 50.0)),
             // ★ 文本位数必须与 `apply_to` 里 `slider_pair_sync(.., decimals)` 一致：
-            //   位数对不上时首帧不会回写（滑条没动），但用户一拖就会跳字（"5" → "5.0"）。
+            // 位数对不上时首帧不会回写（滑条没动），但用户一拖就会跳字（"5" → "5.0"）。
             vk_offset_left_text: signal(format!(
                 "{:.1}",
                 if cfg.virtual_keyboard.placement.ends_with("left") {
@@ -603,19 +708,196 @@ impl PanelModel {
             vk_always_on_top: signal(cfg.overlay.always_on_top),
             vk_fullscreen_avoid: signal(cfg.overlay.avoid_fullscreen),
 
+            keyboard_pet_enabled: signal(cfg.keyboard_pet.enabled),
+            keyboard_pet_skin_names: signal(keyboard_pet_skins()),
+            keyboard_pet_skin: signal(keyboard_pet_skin_index(&cfg.keyboard_pet.skin)),
+            pet_schemes,
+            keyboard_pet_layout_names: signal(pet_layout_names),
+            keyboard_pet_layout: signal(pet_layout_idx),
+            // windui 滑条信号恒为 0..1；真实角度/百分比必须先归一化，否则非零
+            // 配置在面板里会被钳到一端，下一次 apply 又把配置拖回错误值。
+            keyboard_pet_rot_x: signal(v2s(cfg.keyboard_pet.view_rot_x, -180.0, 180.0)),
+            keyboard_pet_rot_x_text: signal(format!("{:.0}", cfg.keyboard_pet.view_rot_x)),
+            keyboard_pet_rot_y: signal(v2s(cfg.keyboard_pet.view_rot_y, -180.0, 180.0)),
+            keyboard_pet_rot_y_text: signal(format!("{:.0}", cfg.keyboard_pet.view_rot_y)),
+            keyboard_pet_rot_z: signal(v2s(cfg.keyboard_pet.view_rot_z, -180.0, 180.0)),
+            keyboard_pet_rot_z_text: signal(format!("{:.0}", cfg.keyboard_pet.view_rot_z)),
+            keyboard_pet_behavior_names: signal(keyboard_pet_choices(
+                KeyboardPetAssetKind::Behavior,
+            )),
+            keyboard_pet_behavior: signal(keyboard_pet_asset_index(
+                KeyboardPetAssetKind::Behavior,
+                &cfg.keyboard_pet.behavior,
+            )),
+            keyboard_pet_weapon_sheet_names: signal(keyboard_pet_choices(
+                KeyboardPetAssetKind::Weapon,
+            )),
+            keyboard_pet_weapon_sheet: signal(keyboard_pet_asset_index(
+                KeyboardPetAssetKind::Weapon,
+                &cfg.keyboard_pet.weapon_sheet,
+            )),
+            keyboard_pet_emote_sheet_names: signal(keyboard_pet_choices(
+                KeyboardPetAssetKind::Emote,
+            )),
+            keyboard_pet_emote_sheet: signal(keyboard_pet_asset_index(
+                KeyboardPetAssetKind::Emote,
+                &cfg.keyboard_pet.emote_sheet,
+            )),
+            keyboard_pet_particle_sheet_names: signal(keyboard_pet_choices(
+                KeyboardPetAssetKind::Particle,
+            )),
+            keyboard_pet_particle_sheet: signal(keyboard_pet_asset_index(
+                KeyboardPetAssetKind::Particle,
+                &cfg.keyboard_pet.particle_sheet,
+            )),
+            keyboard_pet_hue: signal(v2s(cfg.keyboard_pet.hue_rotate, -180.0, 180.0)),
+            keyboard_pet_emotes: signal(cfg.keyboard_pet.emotes),
+            keyboard_pet_expression: signal(
+                KBPET_EYE_STATES
+                    .iter()
+                    .position(|s| *s == cfg.keyboard_pet.expression)
+                    .unwrap_or(0),
+            ),
+            keyboard_pet_hue_text: signal(format!("{:.0}", cfg.keyboard_pet.hue_rotate)),
+            // 空 hex = 未设置 → UI 用全透明色表示；apply 侧反过来把透明写回空串。
+            keyboard_pet_key_fill: signal(if cfg.keyboard_pet.key_fill.is_empty() {
+                windui::geometry::Color::rgba(0, 0, 0, 0)
+            } else {
+                hex_to_color(&cfg.keyboard_pet.key_fill)
+            }),
+            keyboard_pet_key_pressed: signal(if cfg.keyboard_pet.key_fill_pressed.is_empty() {
+                windui::geometry::Color::rgba(0, 0, 0, 0)
+            } else {
+                hex_to_color(&cfg.keyboard_pet.key_fill_pressed)
+            }),
+            keyboard_pet_key_border: signal(if cfg.keyboard_pet.key_border.is_empty() {
+                windui::geometry::Color::rgba(0, 0, 0, 0)
+            } else {
+                hex_to_color(&cfg.keyboard_pet.key_border)
+            }),
+            keyboard_pet_key_text: signal(if cfg.keyboard_pet.key_text.is_empty() {
+                windui::geometry::Color::rgba(0, 0, 0, 0)
+            } else {
+                hex_to_color(&cfg.keyboard_pet.key_text)
+            }),
+            keyboard_pet_frame_fill: signal(if cfg.keyboard_pet.frame_fill.is_empty() {
+                windui::geometry::Color::rgba(0, 0, 0, 0)
+            } else {
+                hex_to_color(&cfg.keyboard_pet.frame_fill)
+            }),
+            // 圆角负数 = 未设置：滑条显示内建默认值，用户不动它就不写回（收敛安全）。
+            keyboard_pet_key_radius: signal(v2s(
+                if cfg.keyboard_pet.key_radius < 0.0 {
+                    crate::core::config::KEYBOARD_PET_DEFAULT_KEY_RADIUS
+                } else {
+                    cfg.keyboard_pet.key_radius
+                },
+                0.0,
+                0.5,
+            )),
+            keyboard_pet_key_radius_text: signal(format!(
+                "{:.2}",
+                if cfg.keyboard_pet.key_radius < 0.0 {
+                    crate::core::config::KEYBOARD_PET_DEFAULT_KEY_RADIUS
+                } else {
+                    cfg.keyboard_pet.key_radius
+                }
+            )),
+            keyboard_pet_key_font: signal(v2s(
+                if cfg.keyboard_pet.key_font_ratio > 0.0 {
+                    cfg.keyboard_pet.key_font_ratio
+                } else {
+                    crate::core::config::KEYBOARD_PET_KEY_FONT_RATIO_DEFAULT
+                },
+                0.2,
+                0.8,
+            )),
+            keyboard_pet_key_font_text: signal(format!(
+                "{:.2}",
+                if cfg.keyboard_pet.key_font_ratio > 0.0 {
+                    cfg.keyboard_pet.key_font_ratio
+                } else {
+                    crate::core::config::KEYBOARD_PET_KEY_FONT_RATIO_DEFAULT
+                }
+            )),
+            // 气泡三项：颜色空 hex = 内建默认；字号 0 = 内建 20px。
+            keyboard_pet_bubble_fill: signal(if cfg.keyboard_pet.bubble_fill.is_empty() {
+                windui::geometry::Color::rgba(0, 0, 0, 0)
+            } else {
+                hex_to_color(&cfg.keyboard_pet.bubble_fill)
+            }),
+            keyboard_pet_bubble_font: signal(v2s(
+                if cfg.keyboard_pet.bubble_font <= 0.0 {
+                    20.0
+                } else {
+                    cfg.keyboard_pet.bubble_font
+                },
+                12.0,
+                40.0,
+            )),
+            keyboard_pet_bubble_font_text: signal(format!(
+                "{:.0}",
+                if cfg.keyboard_pet.bubble_font <= 0.0 {
+                    20.0
+                } else {
+                    cfg.keyboard_pet.bubble_font
+                }
+            )),
+            keyboard_pet_bubble_text: signal(if cfg.keyboard_pet.bubble_text.is_empty() {
+                windui::geometry::Color::rgba(0, 0, 0, 0)
+            } else {
+                hex_to_color(&cfg.keyboard_pet.bubble_text)
+            }),
+            keyboard_pet_bubble_border: signal(if cfg.keyboard_pet.bubble_border.is_empty() {
+                windui::geometry::Color::rgba(0, 0, 0, 0)
+            } else {
+                hex_to_color(&cfg.keyboard_pet.bubble_border)
+            }),
+            // Q 弹速率：0 = 关闭，1~10 = 速度倍率（5.0 出厂）。
+            // ★ 不再把 0 回落成 5.0——0 是用户主动选的开关档，必须原样呈现。
+            keyboard_pet_jelly_speed: signal(v2s(
+                cfg.keyboard_pet.jelly_speed.clamp(0.0, 10.0),
+                0.0,
+                10.0,
+            )),
+            keyboard_pet_jelly_speed_text: signal(format!(
+                "{:.2}",
+                cfg.keyboard_pet.jelly_speed.clamp(0.0, 10.0)
+            )),
+            // 两个独立比例（2026-12-09 取代原总缩放）：1.00x = 出厂。范围 0.5~5.0。
+            keyboard_pet_pet_scale: signal(v2s(cfg.keyboard_pet.pet_scale, 0.1, 5.0)),
+            keyboard_pet_pet_scale_text: signal(format!("{:.2}", cfg.keyboard_pet.pet_scale)),
+            keyboard_pet_activity_width: signal(v2s(cfg.keyboard_pet.activity_width, 1.0, 10.0)),
+            keyboard_pet_activity_width_text: signal(format!(
+                "{:.0}",
+                cfg.keyboard_pet.activity_width
+            )),
+            keyboard_pet_wander_wait: signal(v2s(cfg.keyboard_pet.wander_wait_sec, 5.0, 30.0)),
+            keyboard_pet_wander_wait_text: signal(format!(
+                "{:.0}",
+                cfg.keyboard_pet.wander_wait_sec
+            )),
+            keyboard_pet_key_size: signal(v2s(cfg.keyboard_pet.key_size, 6.0, 72.0)),
+            keyboard_pet_key_size_text: signal(format!("{:.0}", cfg.keyboard_pet.key_size)),
+            // 人物与键盘距离（人物高度 %，负值 = 键盘叠到脚上）。
+            keyboard_pet_kb_gap: signal(v2s(cfg.keyboard_pet.kb_gap_pct, -200.0, 200.0)),
+            keyboard_pet_kb_gap_text: signal(format!("{:.0}", cfg.keyboard_pet.kb_gap_pct)),
+            keyboard_pet_offset_x: signal(v2s(cfg.keyboard_pet.offset_x_pct, -25.0, 25.0)),
+            keyboard_pet_offset_x_text: signal(format!("{:.1}", cfg.keyboard_pet.offset_x_pct)),
+            keyboard_pet_offset_y: signal(v2s(cfg.keyboard_pet.offset_y_pct, -25.0, 25.0)),
+            keyboard_pet_offset_y_text: signal(format!("{:.1}", cfg.keyboard_pet.offset_y_pct)),
+            keyboard_pet_placement: signal(placement_index(&cfg.keyboard_pet.placement)),
+
             hotkey_capture: signal(None),
             script_hotkey_cap: signal(None),
 
             // 面板页码还原（主窗口状态记忆）。★ 页 id 优先：下标会随页序重排漂移
-            // （2026-09-25 从 8 页重排成 7 页），按名字读才稳；老配置没有 id，
+            // （从 8 页重排成 7 页），按名字读才稳；老配置没有 id，
             // 走 `legacy_page_index` 把旧下标翻成新下标。越界兜底到第一页，导航不失明。
-            page: signal(
-                cfg.ui
-                    .panel_page_id
-                    .as_deref()
-                    .and_then(crate::ui::nav::page_index)
-                    .unwrap_or_else(|| crate::ui::nav::legacy_page_index(cfg.ui.panel_page)),
-            ),
+            page: signal(initial_page),
+            // ★ 访问过的页 = 打开面板时所在的那一页（那一页必须当场就有内容）。
+            // 其余页按需建树（见 `PanelModel::visited_pages`）。
+            visited_pages: signal(vec![initial_page]),
             enabled_key: signal(k.enabled),
             enabled_draw: signal(d.enabled),
             hk_sticky: signal(cfg.sticky_note.hotkey.clone()),
@@ -636,13 +918,13 @@ impl PanelModel {
                 _ => 0,
             }),
             // ★★ 这五个滑块**必须**走 `v2s`：滑块内部恒存 `0..=1`，配置里是真实量纲
-            //   （秒 / 比例 / 倍数）。直接把真实值塞进去的话，用户一拖，滑块按自己的
-            //   `0..=1` 刻度回写，`apply_to` 再把它当真实量纲读 —— 两端量程对不上：
-            //      · 倍率：`round()` 后只有 0/1，`clamp(1,4)` 恒为 **1** ⇒ 拖了等于没拖；
-            //      · 时长：`round().max(1)` 恒为 **1 秒**；
-            //      · 面板宽高：恰好落在 0.1–0.5 区间内，看着"能用"但映射是错的。
-            //   这正是 2026-09-18 虚拟键盘那次事故的同一类错误第三次出现，往返用例见
-            //   `tests_more::every_real_valued_slider_roundtrips_through_the_panel`。
+            // （秒 / 比例 / 倍数）。直接把真实值塞进去的话，用户一拖，滑块按自己的
+            // `0..=1` 刻度回写，`apply_to` 再把它当真实量纲读 —— 两端量程对不上：
+            // · 倍率：`round()` 后只有 0/1，`clamp(1,4)` 恒为 **1** ⇒ 拖了等于没拖；
+            // · 时长：`round().max(1)` 恒为 **1 秒**；
+            // · 面板宽高：恰好落在 0.1–0.5 区间内，看着"能用"但映射是错的。
+            // 这正是虚拟键盘那次事故的同一类错误第三次出现，往返用例见
+            // `tests_more::every_real_valued_slider_roundtrips_through_the_panel`。
             timer_duration: signal(v2s(
                 g.timer.duration_sec as f32,
                 TIMER_DURATION_MIN as f32,
@@ -651,7 +933,7 @@ impl PanelModel {
             // 输入框文本 = 配置值的十进制字面量：from_config 是唯一初始化点，保证
             // "开面板即所见即配置"（对账规则见 `apply_to` 的时长块）。
             timer_duration_text: signal(g.timer.duration_sec.to_string()),
-            // 计时器位置/大小（2026-09-25）：偏移与字号同样**必须**走 `v2s`（滑块恒存
+            // 计时器位置/大小：偏移与字号同样**必须**走 `v2s`（滑块恒存
             // 0..=1，见上方画中画偏移的同一类注释）；锚点是纯下标，直接 `as usize`。
             timer_anchor: signal(g.timer.anchor as usize),
             timer_offset_x: signal(v2s(
@@ -885,7 +1167,7 @@ impl PanelModel {
                     cleared.push((*other, *label));
                 }
             }
-            // 脚本热键也参与互斥（2026-09-29）：这把键若挂在某脚本的 `hotkey` 参数上，
+            // 脚本热键也参与互斥：这把键若挂在某脚本的 `hotkey` 参数上，
             // 一并清空（后配的赢）——否则脚本热键与功能热键同抢一把键，谁生效看派发
             // 顺序，用户看到的是"配了没反应"。
             self.clear_conflicting_script_hotkeys(&norm, None);
@@ -894,7 +1176,7 @@ impl PanelModel {
         cleared
     }
 
-    /// 脚本热键捕获落盘（2026-09-29）：写回目标 sig，**并清空所有冲突占用者**。
+    /// 脚本热键捕获落盘：写回目标 sig，**并清空所有冲突占用者**。
     ///
     /// 互斥范围与 [`Self::set_hotkey_exclusive`] 同一套口径（比较走
     /// `normalize`，忽略顺序/空白/大小写）：固定字段 + 其它脚本卡的 hotkey 参数

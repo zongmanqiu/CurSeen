@@ -8,14 +8,14 @@
 --   几乎整屏的每个像素算覆盖率，1920×1080 下约 **11 ms/帧**，是「一开聚光灯就卡、
 --   CPU 从 0 跳到 8%」的真正主因。
 --   新写法拆成两步，都避开了整屏光栅：
---     1. `ctx:rect(0,0,screen_w,screen_h, ...)` 整屏压暗：轴对齐整数矩形，走 windui
+--     1. `ctx:rect(screen_x, screen_y, screen_w, screen_h, ...)` 整屏压暗：轴对齐整数矩形，走 windui
 --        实色快路（CurSeen 补丁 031），只按行直写 ≈ 0.5 ms，不再逐像素扫描；
 --     2. `ctx:clear_circle(cx,cy,r)` 在暗罩上挖洞：Clear 混合把圆内像素清成透明，只
 --        光栅化一个 ≈ 2r×2r 的小圆（r=140 时约 0.1 ms）。
 --   两步叠加 ≈ 0.6 ms/帧，与旧实现视觉结果逐像素一致（中心透明、四周压暗、透亮面积 = πr²）。
 --
--- 注意：暗罩不依赖屏幕原点（多屏负坐标），`rect` 从 (0,0) 铺到 (screen_w,screen_h) 即
--- 覆盖本屏全部内容；clear_circle 以指针为心，自然跟随。
+-- 注意：绘制坐标是虚拟桌面世界坐标。多屏负原点时必须从 (screen_x,screen_y) 铺到
+-- 右下角；从 (0,0) 起会漏掉副屏左上区域。clear_circle 以指针为心，自然跟随。
 
 effect_name = "聚光灯"
 name = "聚光灯"
@@ -42,7 +42,7 @@ function draw(ctx, params)
   end
 
   -- ① 整屏压暗：轴对齐矩形走 windui 实色快路（补丁 031）。
-  ctx:rect(0, 0, screen_w, screen_h, 0, 0, 0, a)
+  ctx:rect(screen_x, screen_y, screen_w, screen_h, 0, 0, 0, a)
   -- ② 圆形光圈：在暗罩上挖洞（Clear 混合，只光栅化小圆）。
   ctx:clear_circle(cx, cy, r)
 end

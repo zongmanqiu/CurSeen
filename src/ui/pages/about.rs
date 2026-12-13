@@ -7,11 +7,11 @@
 //! 本页拿的是 [`UpdateState`] + 发送端这两个**值**，不认识 `Runtime`（依赖倒置，
 //! 见 [`crate::ui::PanelHost`]）。
 //!
-//! ★ 2026-09-27 用户口径：软件信息卡的文本是**定稿文案**（`CurSeen` / Copyright /
+//! ★ 用户口径：软件信息卡的文本是**定稿文案**（`CurSeen` / Copyright /
 //! 许可证 / 仓库），仓库地址是可点击链接；「更新日志」卡删除——版本变更史交给
 //! Gitee Release，面板里手抄一份必然与线上脱节。
 //!
-//! ★ 2026-11-09：仓库链接由"两个完整 URL 分两行"收成一行 `仓库：Gitee | GitHub`
+//! ★ 仓库链接由"两个完整 URL 分两行"收成一行 `仓库：Gitee | GitHub`
 //! （两个短名各自可点）——地址当显示文本会把卡片撑得很宽。
 
 use windui::prelude::*;
@@ -26,7 +26,7 @@ use crate::update::state::UpdateState;
 const HOMEPAGE: &str = "https://gitee.com/qiuzongman/curseen";
 
 /// GitHub 镜像仓库（只读镜像，不提供更新下载——更新包唯一来源是 Gitee，
-/// 见 `update::checker` 的域名白名单）。2026-10-08 用户建仓后补上。
+/// 见 `update::checker` 的域名白名单）。
 const GITHUB_MIRROR: &str = "https://github.com/zongmanqiu/CurSeen";
 
 /// 赞助二维码（真码）。**源是矢量**：`assets/images/WeChatPay.svg` / `ALiPay.svg`；
@@ -68,15 +68,15 @@ pub fn build_about_page(
 
     // ── 软件信息 ──
     //
-    // 标题行：中英双语名「CurSeen 可寻」（2026-10-08 用户定稿：英文名 + 中文名谐音
-    // Seek→寻）整体用 FONT_DISPLAY（2026-09-27 用户口径"要大一点"），后跟正常字号
+    // 标题行：中英双语名「CurSeen 可寻」（用户定稿：英文名 + 中文名谐音
+    // Seek→寻）整体用 FONT_DISPLAY（用户口径"要大一点"），后跟正常字号
     // 的版本号——版本取编译期 `CARGO_PKG_VERSION`，与 Cargo.toml 永远同源，不会手抄漂移。
     //
     // 仓库地址走 `Element::link`：链接色 + 下划线 + 悬停手型，点击由 windui 的
     // `EventCtx::open_url` 交平台层 `ShellExecuteW` 用系统默认浏览器打开——不自己拼
     // `Command::new("explorer")`，那是"碰运气"通路（有默认浏览器被改过的机器会开错）。
     //
-    // `.spacing(10)` 是行距（2026-09-27 用户反馈：不带间距的四行挤成一坨）。
+    // `.spacing(10)` 是行距（用户反馈：不带间距的四行挤成一坨）。
     let title_row = Element::row()
         .child(
             Element::label("CurSeen 可寻")
@@ -91,9 +91,9 @@ pub fn build_about_page(
         .cross(Align::End)
         .spacing(10);
 
-    // ★ 仓库行（2026-11-09 用户口径）：原来两个完整 URL 并排两行，太长、把卡片撑得很宽，
-    //   收成一行「仓库：Gitee | GitHub」，两个名字各自可点。
-    //   显示文本必须是**短名**而不是 URL：把地址当链接文字既占宽度，又看不出哪个是哪个源。
+    // ★ 仓库行（用户口径）：原来两个完整 URL 并排两行，太长、把卡片撑得很宽，
+    // 收成一行「仓库：Gitee | GitHub」，两个名字各自可点。
+    // 显示文本必须是**短名**而不是 URL：把地址当链接文字既占宽度，又看不出哪个是哪个源。
     let repo_row = Element::row()
         .child(
             Element::label("仓库：")
@@ -122,16 +122,16 @@ pub fn build_about_page(
         Element::col()
             .child(title_row)
             .child(
-                // ★ 广告语（2026-10-08 定稿，与 README 主标题同源）：副标题位，
-                //   次级色 + 与正文同字号——只降层级，不抢主标题。
+                // ★ 广告语（定稿，与 README 主标题同源）：副标题位，
+                // 次级色 + 与正文同字号——只降层级，不抢主标题。
                 Element::label("键鼠所至 · 屏幕所书 · 不止所见")
                     .font_size(tokens::FONT_MD)
                     .fg(to_color(tokens::TEXT_SECONDARY)),
             )
             .child(
                 // ★ 版权符号用 `©`（U+00A9）而不是 `(C)`：面板与 README 同一写法，
-                //   且 `©` 是法定标记的通行写法——此前这里写成两个空格，是符号被
-                //   漏掉的痕迹（2026-09-28 修正）。
+                // 且 `©` 是法定标记的通行写法——此前这里写成两个空格，是符号被
+                // 漏掉的痕迹（修正）。
                 Element::label("Copyright © 2026 邱宗满")
                     .font_size(tokens::FONT_MD)
                     .fg(to_color(tokens::TEXT_SECONDARY)),
@@ -144,15 +144,15 @@ pub fn build_about_page(
             .child(repo_row)
             .cross(Align::Start)
             .spacing(10)
-            // ★ 卡不撑满（2026-09-27 用户口径定稿）：文字等内容靠左，背景色块按内容
-            //   所需宽度收缩——本页三张卡都不加 `.width_match()`。此前为修"一分为二"
-            //   加过撑满，用户实测后改要 Pecia 式的紧凑靠左观感。
-            // ★ 顶部内 padding = `PAGE_TOP_MARGIN`（2026-09-27 二轮"顶部间隔仍不同"）：
-            //   本卡底色与页面白底几乎不可分辨，视觉上第一个"看得见的元素"是卡内
-            //   文字——padding(16) 把它压到 y≈66，而卡片页标题色带内的文字只偏
-            //   ~2px（y≈53）。色带/卡底的**边缘**七页早已统一（y=51），差的是
-            //   **文字锚点**。顶 padding 收到 4 后文字 y≈55，与卡片页带内文字对齐；
-            //   其余三边仍 16。
+            // ★ 卡不撑满（用户口径定稿）：文字等内容靠左，背景色块按内容
+            // 所需宽度收缩——本页三张卡都不加 `.width_match()`。此前为修"一分为二"
+            // 加过撑满，用户实测后改要 Pecia 式的紧凑靠左观感。
+            // ★ 顶部内 padding = `PAGE_TOP_MARGIN`（二轮"顶部间隔仍不同"）：
+            // 本卡底色与页面白底几乎不可分辨，视觉上第一个"看得见的元素"是卡内
+            // 文字——padding(16) 把它压到 y≈66，而卡片页标题色带内的文字只偏
+            // ~2px（y≈53）。色带/卡底的**边缘**七页早已统一（y=51），差的是
+            // **文字锚点**。顶 padding 收到 4 后文字 y≈55，与卡片页带内文字对齐；
+            // 其余三边仍 16。
             .padding_edges(windui::geometry::Insets {
                 left: 16,
                 top: tokens::PAGE_TOP_MARGIN,
@@ -161,14 +161,14 @@ pub fn build_about_page(
             })
             .bg(to_color(tokens::CARD_BG))
             .corner(tokens::CORNER_RADIUS)
-            // ★ 首卡顶部间隔与卡片页同源（`tokens::PAGE_TOP_MARGIN`，2026-09-27 用户
-            //   口径"每个标签页首个 UI 元素距顶的间隔都要相同"）：此前是 16，比卡片页
-            //   标题条的 4 多 12px（真机实测色带 y=51 vs 本卡 y=63）。只改 top——
-            //   bottom 16 仍是卡间距。
-            // ★ 卡间距（2026-09-28 用户口径："三个内容块之间的间隔太大"）：此前卡间
-            //   16+16=32px，是页面上下边距（16px）的两倍，观感失衡。收敛为**卡间 16px**
-            //   （相邻两卡各出 8）——与滚动容器的 16px 边距同量级；末卡 bottom=0，
-            //   页底只剩容器 padding 16。
+            // ★ 首卡顶部间隔与卡片页同源（`tokens::PAGE_TOP_MARGIN`，用户
+            // 口径"每个标签页首个 UI 元素距顶的间隔都要相同"）：此前是 16，比卡片页
+            // 标题条的 4 多 12px（真机实测色带 y=51 vs 本卡 y=63）。只改 top——
+            // bottom 16 仍是卡间距。
+            // ★ 卡间距（用户口径："三个内容块之间的间隔太大"）：此前卡间
+            // 16+16=32px，是页面上下边距（16px）的两倍，观感失衡。收敛为**卡间 16px**
+            // （相邻两卡各出 8）——与滚动容器的 16px 边距同量级；末卡 bottom=0，
+            // 页底只剩容器 padding 16。
             .margin_edges(windui::geometry::Insets {
                 left: 0,
                 top: tokens::PAGE_TOP_MARGIN,
@@ -179,9 +179,9 @@ pub fn build_about_page(
 
     // ── 版本更新 ──
     //
-    // ★ 2026-10-31 用户口径：点说明窗里的「更新」后，**按钮原地变成下载进度**，
-    //   不让用户盯着没反应的按钮等网络。`downloading` 从 `DownloadStarted` 开始为真
-    //   （不等第一块数据），失败时回到按钮；`progress` 为 -1 时用不确定态进度条。
+    // ★ 用户口径：点说明窗里的「更新」后，**按钮原地变成下载进度**，
+    // 不让用户盯着没反应的按钮等网络。`downloading` 从 `DownloadStarted` 开始为真
+    // （不等第一块数据），失败时回到按钮；`progress` 为 -1 时用不确定态进度条。
     let downloading = up.downloading;
     let check_btn = {
         let sender = sender.clone();
@@ -251,7 +251,12 @@ pub fn build_about_page(
             )
             .child(
                 // 白框：`padding(2) + 纯白底`，码的白画布与卡片浅灰底之间就有了轮廓。
-                Element::image_bytes(bytes)
+                //
+                // ★ 延迟解码（`image_bytes_lazy`）：源 PNG 是 530×490 的位图，解码后
+                // 就是 1.1MB + 0.96MB 的 RGBA，而它只在「关于」页才看得见、且只显示
+                // 160dp。**画面完全一致**（同一份字节、同一套像素），只是解码推迟到
+                // 这张图第一次被绘制时——不翻到本页就一像素位图都不占。
+                Element::image_bytes_lazy(bytes)
                     .width(DONATE_QR_SIZE)
                     .height(DONATE_QR_SIZE)
                     .fit(Fit::Contain)
@@ -280,15 +285,15 @@ pub fn build_about_page(
                     .cross(Align::Start)
                     .margin_xy(0, 12),
             )
-            // ★ 卡不撑满、内容靠左（2026-09-27 用户口径定稿）：卡宽 = 两码实际宽度
-            //   （164×2 + 间隔 28 + 自身 padding 32 = 388px），"赞助"标题与码组都靠左，
-            //   与前两张卡同一套对齐口径。qr_block 内部的 `cross(Align::Center)` 只管
-            //   "微信/支付宝"标签在码宽内居中，保持不变。
+            // ★ 卡不撑满、内容靠左（用户口径定稿）：卡宽 = 两码实际宽度
+            // （164×2 + 间隔 28 + 自身 padding 32 = 388px），"赞助"标题与码组都靠左，
+            // 与前两张卡同一套对齐口径。qr_block 内部的 `cross(Align::Center)` 只管
+            // "微信/支付宝"标签在码宽内居中，保持不变。
             .padding(16)
             .bg(to_color(tokens::CARD_BG))
             .corner(tokens::CORNER_RADIUS)
             // 卡间 16px 的下半（8）；bottom=0：页底只剩滚动容器 padding 16，
-            // 与页面顶边距同量级（2026-09-28 卡间距收敛）。
+            // 与页面顶边距同量级（卡间距收敛）。
             .margin_edges(windui::geometry::Insets {
                 left: 0,
                 top: 8,
@@ -299,7 +304,7 @@ pub fn build_about_page(
 
     // 滚动容器。★ content 保留 `width_match()`：让内边距与卡片左缘稳定在视口上，
     // 三张卡自身按内容宽收缩（都不加 Match）、在整宽的 content 里靠左（col 默认
-    // `Align::Start`；2026-09-27 用户口径定稿：文字靠左、色块按所需宽度显示）。
+    // `Align::Start`；用户口径定稿：文字靠左、色块按所需宽度显示）。
     Element::scroll().child(content.padding(16).width_match())
 }
 

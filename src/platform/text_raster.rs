@@ -20,10 +20,10 @@ use windows::core::HSTRING;
 use windows::Win32::Foundation::{COLORREF, RECT};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
-    GetTextExtentPoint32W, SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
-    DT_CALCRECT, DT_LEFT, DT_NOPREFIX, DT_TOP, DT_WORDBREAK, FF_DONTCARE, FW_NORMAL, OUT_TT_PRECIS,
-    TRANSPARENT,
+    GetTextExtentPoint32W, SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DIB_RGB_COLORS, DT_CALCRECT, DT_LEFT, DT_NOPREFIX, DT_TOP, DT_WORDBREAK,
+    FF_DONTCARE, FW_NORMAL, OUT_TT_PRECIS, TRANSPARENT,
 };
 
 use super::screenshot::Shot;
@@ -41,7 +41,7 @@ pub const MAX_W_LOGICAL: i32 = 520;
 ///
 /// `max_w` 为**物理像素**下的最大宽度（贴图窗按 90% 屏宽算出来传进来）。
 ///
-/// 宽度按内容收紧（2026-10-09 用户报"贴图太宽"）：先逐行量文本的**自然宽度**
+/// 宽度按内容收紧（用户报"贴图太宽"）：先逐行量文本的**自然宽度**
 /// （`GetTextExtentPoint32W`，不换行），最长行放得下就按它收窄贴图——"你好"不再
 /// 撑成 520px 的横条；放不下才把换行宽度夹到 `max_w - 2*PAD`（不低于 [`MIN_WRAP`]），
 /// 由 `DrawTextW` 的 `DT_WORDBREAK` 换行。空串返回 `None`（调用方提示"没有可贴的内容"）。
@@ -93,7 +93,7 @@ pub fn render_text(text: &str, max_w: i32, scale: f32) -> Option<Shot> {
         SetTextColor(dc, COLORREF(0x0000_0000)); // COLORREF = 0x00BBGGRR，全零即黑
 
         // ⓪ 量自然宽度：按显式 `\n` 拆行，取最长行的像素宽（不含换行）。
-        //    全部行都 ≤ max_wrap 时按自然宽度收窄贴图，不再强撑满宽。
+        // 全部行都 ≤ max_wrap 时按自然宽度收窄贴图，不再强撑满宽。
         let natural_w = {
             let mut m = 0i32;
             for line in text.split('\n') {
@@ -199,6 +199,129 @@ pub fn render_text(text: &str, max_w: i32, scale: f32) -> Option<Shot> {
     }
 }
 
+/// 把一段**单行**文字渲染成透明底、指定颜色的位图（键帽图例的 3D 透视用）。
+///
+/// 与 [`render_text`] 的区别：那边是"贴图"，白底黑字、要换行；这边要贴进投影后的
+/// 键帽四边形，必须是透明底、紧贴墨迹、任意字号。做法是黑底白字渲染一次，再把
+/// 灰度当 alpha、颜色由调用方指定——GDI 的 32bpp DIB 不维护 alpha，这是唯一不引入
+/// 额外字体栈的路径。
+///
+/// 返回的位图是**非预乘 RGBA8**（与 `core::image` 的统一像素货币一致）。
+pub fn render_label(
+    text: &str,
+    px: i32,
+    color: (u8, u8, u8),
+) -> Option<crate::core::image::RgbaBitmap> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let font_px = px.clamp(6, 256);
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    if wide.is_empty() {
+        return None;
+    }
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        if dc.is_invalid() {
+            return None;
+        }
+        let face = HSTRING::from("Microsoft YaHei UI");
+        let font = CreateFontW(
+            -font_px,
+            0,
+            0,
+            0,
+            FW_NORMAL.0 as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_TT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            ANTIALIASED_QUALITY,
+            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+            &face,
+        );
+        let old_font = SelectObject(dc, font.into());
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, COLORREF(0x00FF_FFFF)); // COLORREF = 0x00BBGGRR，白色
+
+        let mut size = windows::Win32::Foundation::SIZE::default();
+        let _ = GetTextExtentPoint32W(dc, &wide, &mut size);
+        if size.cx <= 0 || size.cy <= 0 {
+            SelectObject(dc, old_font);
+            let _ = DeleteObject(font.into());
+            let _ = DeleteDC(dc);
+            return None;
+        }
+        let (w, h) = (size.cx, size.cy);
+        if w > 4096 || h > 1024 {
+            SelectObject(dc, old_font);
+            let _ = DeleteObject(font.into());
+            let _ = DeleteDC(dc);
+            return None;
+        }
+
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                biSizeImage: (w as u32) * (h as u32) * 4,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let bmp = match CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            Ok(b) => b,
+            Err(_) => {
+                SelectObject(dc, old_font);
+                let _ = DeleteObject(font.into());
+                let _ = DeleteDC(dc);
+                return None;
+            }
+        };
+        let old_bmp = SelectObject(dc, bmp.into());
+        let total = (w as usize) * (h as usize) * 4;
+        // 黑底：白字与背景的亮度差就是 alpha。
+        std::ptr::write_bytes(bits as *mut u8, 0x00, total);
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
+        DrawTextW(dc, &mut wide, &mut rc, DT_LEFT | DT_TOP | DT_NOPREFIX);
+
+        let mut bgra = vec![0_u8; total];
+        // SAFETY: `bits` 是 CreateDIBSection 成功返回的数据区，长度正是 `total`
+        // （biSizeImage = w*h*4）；`bgra` 也是 `total` 字节，两块内存不重叠。
+        std::ptr::copy_nonoverlapping(bits as *const u8, bgra.as_mut_ptr(), total);
+
+        SelectObject(dc, old_bmp);
+        let _ = DeleteObject(bmp.into());
+        SelectObject(dc, old_font);
+        let _ = DeleteObject(font.into());
+        let _ = DeleteDC(dc);
+
+        let mut rgba = vec![0_u8; total];
+        for (s, d) in bgra.chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
+            // 白字黑底：三通道最大值就是覆盖率（ClearType 的彩边也落在同一灰度档）。
+            let a = s[0].max(s[1]).max(s[2]);
+            d[0] = color.0;
+            d[1] = color.1;
+            d[2] = color.2;
+            d[3] = a;
+        }
+        crate::core::image::RgbaBitmap::new(w as u32, h as u32, rgba)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,7 +345,7 @@ mod tests {
         assert!(s.h > 60, "长文本应换行（高度 {} 太小）", s.h);
     }
 
-    /// 短文本按内容收窄：不再强撑到上限宽（2026-10-09 用户报"贴图太宽"）。
+    /// 短文本按内容收窄：不再强撑到上限宽（用户报"贴图太宽"）。
     #[cfg(windows)]
     #[test]
     fn short_text_fits_its_content_not_the_max_width() {
@@ -257,5 +380,32 @@ mod tests {
         let s = render_text("abc", 400, 1.0).expect("应能渲染");
         let p = &s.bgra[0..4];
         assert_eq!((p[0], p[1], p[2]), (255, 255, 255), "左上角应是白底");
+    }
+
+    /// 键帽图例：透明底、颜色由调用方指定、墨迹处 alpha 足够实。
+    #[cfg(windows)]
+    #[test]
+    fn label_has_transparent_background_and_colored_ink() {
+        let b = render_label("W", 14, (255, 0, 0)).expect("应能渲染");
+        assert!(b.w > 2 && b.h > 8, "尺寸不合理：{}×{}", b.w, b.h);
+        assert!(
+            b.rgba
+                .chunks_exact(4)
+                .all(|p| p[0] == 255 && p[1] == 0 && p[2] == 0),
+            "RGB 必须是调用方指定的颜色"
+        );
+        assert!(
+            b.rgba.chunks_exact(4).any(|p| p[3] > 128),
+            "必须有实心墨迹（否则字没画上去）"
+        );
+        let a_at = |x: u32, y: u32| b.rgba[((y * b.w + x) * 4 + 3) as usize];
+        assert!(a_at(0, 0) < 64, "左上角应是透明底：{}", a_at(0, 0));
+    }
+
+    /// 空串不产生位图（键帽没有图例时不画）。
+    #[cfg(windows)]
+    #[test]
+    fn blank_label_is_rejected() {
+        assert!(render_label("   ", 14, (255, 255, 255)).is_none());
     }
 }

@@ -22,7 +22,7 @@
 //! `GetWindowRect` 在 Win10/11 上会把**不可见的缩放边框**算进去（本机实测差 `L7 T0 R7 B7`），
 //! 拿它当选框会**胖出一圈桌面**；`DWMWA_EXTENDED_FRAME_BOUNDS` 才是 DWM 真正画出来的可见外框。
 //!
-//! ## 第二步：`EXT` 就是"含边框线"的那一圈 —— 曾内缩过，**2026-09-23 用户实测推翻**
+//! ## 第二步：`EXT` 就是"含边框线"的那一圈 —— 曾内缩过，** 用户实测推翻**
 //!
 //! 真机实测（一次性探针脚本已随 `temp/` 清理；当时的探针窗 = 纯绿满屏
 //! 背景上一个 640×420 客户区的窗口）：
@@ -30,8 +30,8 @@
 //! ```text
 //! ① 窗口真实可见边界 == EXT，四边零误差（EXT 642×452，逐值一致）
 //! ② EXT 的最外圈 1px = **背景的 60% + 灰(117.5) 的 40%**（反解式 `obs = 0.6*bg + 47`，
-//!    绿/品红/红/蓝四色背景逐值吻合）—— 这就是 DWM 给窗口画的那圈**边框线**，
-//!    它是半透明的，所以像素值看起来像"被冲淡的背景色"。
+//! 绿/品红/红/蓝四色背景逐值吻合）—— 这就是 DWM 给窗口画的那圈**边框线**，
+//! 它是半透明的，所以像素值看起来像"被冲淡的背景色"。
 //! ③ EXT 之内 1px 已是**不透明**的窗口内容（实测纯白 255,255,255）
 //! ```
 //!
@@ -40,7 +40,7 @@
 //!
 //! ```text
 //! 不内缩（= EXT 原样）："边框线向外多了 1px … 图片边缘有边框外的颜色"
-//! 内缩 1px          ："边框线向内少了 1px … 裁剪太多了，连程序窗口的边框线都没有"
+//! 内缩 1px ："边框线向内少了 1px … 裁剪太多了，连程序窗口的边框线都没有"
 //! ```
 //!
 //! 两句抱怨指着**同一圈像素**，方向相反；而 ② ③ 说明这圈像素**就是**窗口自己的边框线
@@ -70,8 +70,8 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, GWL_STYLE,
-    GW_OWNER, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
-    WS_SYSMENU, WS_THICKFRAME,
+    GW_OWNER, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::platform::display::ScreenRect;
@@ -103,7 +103,7 @@ const DENY_CLASSES: [&str; 7] = [
 /// 把"想框任务栏"这条正常诉求一起毙掉，所以单独放行。
 const SHELL_CLASSES: [&str; 2] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
 
-/// 我们自己窗口里**值得推荐**的那几类的标题前缀（2026-09-28 用户报"无法识别本体窗口"）。
+/// 我们自己窗口里**值得推荐**的那几类的标题前缀（用户报"无法识别本体窗口"）。
 ///
 /// 贴图、便签、画中画放大都是"摆在桌面上的一块内容"，用户完全可能想把它们截进图里；
 /// 冻结帧（BitBlt）也确实抓到了它们的像素。放行的判据只认**标题前缀**——这几类窗口
@@ -119,7 +119,7 @@ const OWN_SELECTABLE_PREFIXES: [&str; 3] = ["CurSeen 贴图", "CurSeen 便签", 
 /// 光标悬在正文上时按标题匹配不到 —— 正文才是便签的大头，必须认类名。
 const OWN_SELECTABLE_CLASSES: [&str; 1] = ["CurSeenStickyBodyClass"];
 
-/// 按**标题精确相等**放行（2026-10-08 用户报"选区对 CurSeen 本体窗口不起作用"）：
+/// 按**标题精确相等**放行（用户报"选区对 CurSeen 本体窗口不起作用"）：
 /// 控制面板的标题就是 `CurSeen`（`ui::panel::TITLE`）。不能用前缀——全仓所有自窗标题
 /// 都以 `CurSeen ` 开头（覆盖层 "CurSeen Overlay"、选区窗 "CurSeen 截图区域"…），
 /// 前缀匹配等于把全部门放穿。精确相等只有面板一个，用户就是想把自己的软件截进图里
@@ -168,7 +168,7 @@ pub fn detect_at(x: i32, y: i32) -> Option<ScreenRect> {
     pick_at(&scan.cands, x, y).map(|c| c.rect)
 }
 
-/// DWM 那圈可见边框的**不透明度**（本机实测 `0.4`，见模块头 §第二步）。
+/// DWM 那圈可见边框的**不透明度**。
 ///
 /// 抓屏拿到的是它**已经与背景合成**的结果：`obs = (1 - a) * bg + a * border`
 /// （GDI `BitBlt` 不给半透明，alpha 恒 255，两种抓法都是这个值 —— 见
@@ -185,33 +185,45 @@ pub const FRAME_BORDER_ALPHA: f32 = 0.4;
 /// 半透明边框线，值得按 [`FRAME_BORDER_ALPHA`] 反解成不透明（否则边缘会混进 60% 桌面色
 /// —— 用户报了三次的"多了 1px"）。
 ///
-/// ★ 只认**别人的窗**：我们自己的区域选择窗此刻正铺满整个虚拟桌面，用户截全屏时它的
-/// 外框恰好等于选区 —— 不排除 `own_process` 就会把"截全屏"误判成"贴窗口边框"。
+/// ★ 本进程窗口**按白名单放行**（见 [`is_selectable`] 的自窗分支）：控制面板
+/// `"CurSeen"`、贴图、便签、画中画都算合法捕获目标——用户会拿设置窗对拍别的截图工具，
+/// 把它们排除掉会让"截我们自己的窗"永远走 GDI（边框脏、四角不透明）。
+/// 区域选择窗（标题 `"CurSeen 截图区域"`）不在白名单里：它此刻铺满整个虚拟桌面，
+/// 用户截全屏时它的外框恰好等于选区，若放行就会把"截全屏"误判成"贴窗口边框"。
 ///
 /// 比对用 `clip_to_desktop` 后的外框，与 [`candidate_of`] 给推荐框的口径一致（窗口可以
 /// 有一半在屏外，推荐框会被钳，这里必须同款钳法才能对上）。
 pub fn rect_is_window_frame(want: ScreenRect) -> bool {
-    let mut scan = FrameScan { want, hit: false };
+    window_at_rect(want).is_some()
+}
+
+/// [`rect_is_window_frame`] 的**带句柄版**：逐值相等的那个窗口句柄（用于 WGC 重抓本体）。
+///
+/// 与 `rect_is_window_frame` 共用同一次枚举/同一套判据（逐值相等、自窗按白名单
+/// 放行、区域选择等分层自窗排除、用 `clip_to_desktop` 钳过的外框），只是多记住
+/// 命中者的 `HWND`——两个函数不会漂移。
+pub fn window_at_rect(want: ScreenRect) -> Option<HWND> {
+    let mut scan = FrameScan { want, hwnd: None };
     unsafe {
         let _ = EnumWindows(
             Some(frame_proc),
             LPARAM(std::ptr::from_mut(&mut scan) as isize),
         );
     }
-    scan.hit
+    scan.hwnd
 }
 
-/// [`rect_is_window_frame`] 的枚举状态。
+/// [`rect_is_window_frame`] / [`window_at_rect`] 的枚举状态。
 struct FrameScan {
     want: ScreenRect,
-    hit: bool,
+    hwnd: Option<HWND>,
 }
 
 /// # Safety
 /// 仅作为 `EnumWindows` 的回调使用，`lparam` 必须指向存活到调用结束的 [`FrameScan`]。
 unsafe extern "system" fn frame_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let scan = unsafe { &mut *(lparam.0 as *mut FrameScan) };
-    if scan.hit {
+    if scan.hwnd.is_some() {
         return BOOL(0); // 已经找到了，提前收工
     }
     // 粗筛：尺寸对不上就不必问 DWM（逐值相等 ⇒ 尺寸必然相等）。
@@ -227,7 +239,11 @@ unsafe extern "system" fn frame_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         Some(c) => c,
         None => return BOOL(1),
     };
-    if c.own_process || !is_selectable(&c) {
+    // ★ 不再无条件排除本进程：白名单（控制面板 `"CurSeen"`）本来就是「摆出来让用户截
+    // 的」，这里若再 blanket 排除，白名单等于白写—— 用户拿设置窗对拍
+    // Quicker，发现它的四角永远不透明、边框也不干净，根因就是它从没走到 WGC
+    // （被这道判断挡在外面）。判据收在 [`is_capture_target`] 里，单测钉住。
+    if !is_capture_target(&c) {
         return BOOL(1);
     }
     if c.rect.x == scan.want.x
@@ -235,7 +251,8 @@ unsafe extern "system" fn frame_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         && c.rect.w == scan.want.w
         && c.rect.h == scan.want.h
     {
-        scan.hit = true;
+        scan.hwnd = Some(hwnd);
+        return BOOL(0);
     }
     BOOL(1)
 }
@@ -286,7 +303,7 @@ unsafe fn candidate_of(hwnd: HWND, own_pid: u32) -> Option<Candidate> {
 
     // 外框：先 DWM 的可见外框，拿不到再退 `GetWindowRect`。
     // ★ `EXT` **原样使用，不内缩**（见模块头）：它的最外圈就是 DWM 画给窗口的边框线，
-    //   内缩 = 把边框线一起裁掉（用户实测："裁剪太多了，连程序窗口的边框线都没有"）。
+    // 内缩 = 把边框线一起裁掉（用户实测："裁剪太多了，连程序窗口的边框线都没有"）。
     let mut r = RECT::default();
     let ok = unsafe {
         DwmGetWindowAttribute(
@@ -417,6 +434,26 @@ pub(crate) fn is_selectable(c: &Candidate) -> bool {
     c.has_title || c.ex_style & WS_EX_APPWINDOW.0 != 0 || c.style & chrome != 0
 }
 
+/// 「这一刀贴着某个窗框」判据里的**最终取舍**：这个候选算不算可捕获的窗口。
+///
+/// 比 [`is_selectable`] 多一条**只针对本进程**的收紧：分层自窗（贴图 / 便签 / 画中画）
+/// 仍然排除。
+///
+/// 为什么它们不能进 WGC 那条路：它们是逐像素 alpha 的分层窗，GDI 抓的是"屏幕上看到的
+/// 样子"（含透出来的背后内容），而 `CreateForWindow` 只会拿到窗自身表面——产物语义会变
+/// （贴图半透明处从"透着桌面"变成"带着 alpha 的孤立像素"）。这不在那次
+/// 修复的范围内，保持原判据。
+///
+/// 换来的能力：控制面板（标题恰为 `"CurSeen"`、普通非分层窗）终于能走 WGC——用户拿它
+/// 对拍别的截图工具时，四角才会是透明的、边框才是本色。区域选择窗标题
+/// `"CurSeen 截图区域"` 不在白名单，截全屏不会被误判成"贴窗框"。
+pub(crate) fn is_capture_target(c: &Candidate) -> bool {
+    if c.own_process && c.ex_style & WS_EX_LAYERED.0 != 0 {
+        return false;
+    }
+    is_selectable(c)
+}
+
 /// 从 z 序自上而下的候选里挑第一个"含着光标且值得推荐"的。
 ///
 /// `EnumWindows` 自顶向下枚举，所以**先遇到的就是用户眼里的那个** —— 两个窗口重叠时，
@@ -482,8 +519,8 @@ mod tests {
     }
 
     /// ★ 但贴图 / 便签 / 画中画是用户想截进图里的"桌面内容"，要按标题前缀放行；
-    ///   控制面板按标题**精确相等**放行（2026-10-08 用户报"选区对本体窗口不起作用"）；
-    ///   且放行后工具体/owner 之类的通用规则不再适用（贴图就是工具窗、便签正文带 owner）。
+    /// 控制面板按标题**精确相等**放行（用户报"选区对本体窗口不起作用"）；
+    /// 且放行后工具体/owner 之类的通用规则不再适用（贴图就是工具窗、便签正文带 owner）。
     #[test]
     fn keeps_our_pin_sticky_pip_and_panel_windows() {
         for title in ["CurSeen 贴图 #3", "CurSeen 便签", "CurSeen 画中画放大"] {
@@ -535,6 +572,47 @@ mod tests {
             ..app(tiny)
         };
         assert!(!is_selectable(&c), "小于最小边长的白名单窗照样不推荐");
+    }
+
+    /// ★ `rect_is_window_frame` / `window_at_rect` 的最终判据：
+    /// 控制面板要放行（否则"截我们自己"永远走 GDI：边框脏、四角不透明），
+    /// 分层自窗（贴图/便签/画中画）仍排除（GDI 与 WGC 的产物语义不同），
+    /// 区域选择窗仍排除（截全屏时它铺满整屏，放行就会误判）。
+    #[test]
+    fn capture_target_allows_panel_but_not_layered_own_windows() {
+        let panel = Candidate {
+            own_process: true,
+            title: "CurSeen".into(),
+            has_title: true,
+            ..app(R)
+        };
+        assert!(is_capture_target(&panel), "控制面板应当算捕获目标");
+
+        let pin = Candidate {
+            own_process: true,
+            title: "CurSeen 贴图 #3".into(),
+            has_title: true,
+            ex_style: WS_EX_TOOLWINDOW.0 | WS_EX_LAYERED.0,
+            has_owner: true,
+            ..app(R)
+        };
+        assert!(!is_capture_target(&pin), "分层自窗不该走 WGC 那条路");
+
+        let region = Candidate {
+            own_process: true,
+            title: "CurSeen 截图区域".into(),
+            has_title: true,
+            ..app(R)
+        };
+        assert!(!is_capture_target(&region), "区域选择窗必须排除（截全屏）");
+
+        assert!(is_capture_target(&app(R)), "普通应用窗照旧");
+        // 别人的分层窗不受这条影响：GDI 抓到的就是屏幕所见。
+        let other_layered = Candidate {
+            ex_style: WS_EX_LAYERED.0,
+            ..app(R)
+        };
+        assert!(is_capture_target(&other_layered));
     }
 
     /// 隐藏 / 最小化 / cloaked 的窗口都不是"看得见的那个"。
@@ -694,7 +772,7 @@ mod tests {
         }
     }
 
-    /// ★ 内缩那一圈半透明可见边框：**已删除**（2026-09-23 用户实测推翻）。
+    /// ★ 内缩那一圈半透明可见边框：**已删除**（用户实测推翻）。
     ///
     /// 那条路曾把 EXT 的最外圈当成"窗口外的颜色"剔掉，判据是"每边各让 1px、尺寸小 2"。
     /// 真机两次反馈说明那一圈**就是**窗口的边框线（DWM 画的 40% 不透明灰），剔掉等于
@@ -822,7 +900,7 @@ mod tests {
             let _ = GetWindowRect(hwnd, &mut gw);
             let cand = candidate_of(hwnd, 0);
             // ★ `rect_is_window_frame` 必须在**窗口还活着**的时候问：它靠枚举可见顶层窗，
-            //   窗口一销毁就只剩 false（那会把判据变成"恒 false"的假绿）。
+            // 窗口一销毁就只剩 false（那会把判据变成"恒 false"的假绿）。
             let own_hit = cand.as_ref().is_some_and(|c| rect_is_window_frame(c.rect));
             let _ = DestroyWindow(hwnd);
 
@@ -855,9 +933,9 @@ mod tests {
     /// `candidate_of`，才能把"多 1px / 少 1px"两件事同时钉死。
     ///
     /// 判据（两条一起看）：
-    ///   ① 推荐框 == EXT，**四边差全 0**；
-    ///   ② 与 `GetWindowRect` 的关系 —— 两者在本机不同时，推荐框必须落在 EXT 那一侧。
-    ///      少了 ②，"推荐框 == EXT"有可能只是"两条路碰巧一样"，证伪不了误用。
+    /// ① 推荐框 == EXT，**四边差全 0**；
+    /// ② 与 `GetWindowRect` 的关系 —— 两者在本机不同时，推荐框必须落在 EXT 那一侧。
+    /// 少了 ②，"推荐框 == EXT"有可能只是"两条路碰巧一样"，证伪不了误用。
     ///
     /// 环境不支持（建窗失败 / 拿不到 EXT）时**跳过**，不制造假红。
     #[test]
@@ -899,10 +977,10 @@ mod tests {
     /// 两者都是假绿，所以**正负各测一次**，而且两半的样本必须不同（见下）。
     ///
     /// ★ 判据刻意分成两半，因为"自己的窗"这一半**必然是 false**：
-    ///   - 负向用**本进程**建的探测窗 —— 稳定、不依赖外部环境，钉住"不许把 CurSeen 自己的
-    ///     窗当目标"（区域选择窗铺满全屏，截全屏时它的外框恰好等于选区）；
-    ///   - 正向只能用**别人的**应用窗口（本进程的窗本来就该被排除）。机器上没有别的应用
-    ///     窗口时跳过这一半，不制造假红。
+    /// - 负向用**本进程**建的探测窗 —— 稳定、不依赖外部环境，钉住"不许把 CurSeen 自己的
+    /// 窗当目标"（区域选择窗铺满全屏，截全屏时它的外框恰好等于选区）；
+    /// - 正向只能用**别人的**应用窗口（本进程的窗本来就该被排除）。机器上没有别的应用
+    /// 窗口时跳过这一半，不制造假红。
     #[test]
     fn rect_is_window_frame_only_matches_verbatim() {
         let Some(rw) = (unsafe { real_window_rects() }) else {

@@ -34,6 +34,77 @@ pub mod web_out;
 
 use crate::core::geometry::Rect;
 use crate::platform::display::{dpi_scale, ScreenRect};
+use crate::runtime::Runtime;
+
+/// 直播捕获的**目标模块**。每个模块拥有完全独立的一套呈现资源
+/// （配置 / 绘制列表 / 画布原点 / 小窗 / 浏览器源），可同时开、互不串画面。
+/// 新增可捕获模块时在这里加一个变体并补齐下面的分派分支即可。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveTarget {
+    /// 虚拟键盘。沿用原有标题 / 配置 / 端口，保证老用户零回归。
+    VirtualKeyboard,
+    /// 键盘桌宠。独立标题 / 配置 / 端口。
+    KeyboardPet,
+}
+
+impl LiveTarget {
+    /// 直播软件窗口列表里显示的标题，也是 e2e 找窗/关窗对账用的键。
+    pub fn title(self) -> &'static str {
+        match self {
+            LiveTarget::VirtualKeyboard => "CurSeen 虚拟键盘",
+            LiveTarget::KeyboardPet => "CurSeen 键盘桌宠 - Tee",
+        }
+    }
+
+    /// 这个模块在直播设置面板里的存储键（面板展开态 id）。
+    pub fn panel_key(self) -> &'static str {
+        match self {
+            LiveTarget::VirtualKeyboard => "virtual_keyboard.live",
+            LiveTarget::KeyboardPet => "keyboard_pet.live",
+        }
+    }
+
+    /// 模块的直播配置（三选一模式 / 位置 / 底色 / 端口）。
+    pub fn settings<'a>(self, rt: &'a Runtime) -> &'a crate::core::config::LiveLayerSettings {
+        match self {
+            LiveTarget::VirtualKeyboard => &rt.config.live,
+            LiveTarget::KeyboardPet => &rt.config.pet_live,
+        }
+    }
+
+    /// 同上，可写引用（拖动记位置 / 关窗收回桌面时用）。
+    pub fn settings_mut<'a>(self, rt: &'a mut Runtime) -> &'a mut crate::core::config::LiveLayerSettings {
+        match self {
+            LiveTarget::VirtualKeyboard => &mut rt.config.live,
+            LiveTarget::KeyboardPet => &mut rt.config.pet_live,
+        }
+    }
+
+    /// windui `single(id)` 的窗口身份。两扇直播窗必须用不同 id，
+    /// 否则被当成同一扇互相顶掉。
+    pub fn single_id(self) -> &'static str {
+        match self {
+            LiveTarget::VirtualKeyboard => "live",
+            LiveTarget::KeyboardPet => "live_pet",
+        }
+    }
+
+    /// 模块的直播内容包围盒（世界物理坐标 `(x, y, w, h)`）。
+    /// 键盘取真实键帽并集；桌宠取形象+气泡的 content_bounds（与世界坐标同系）。
+    pub fn content_bounds(self, rt: &Runtime) -> Option<(f32, f32, f32, f32)> {
+        match self {
+            LiveTarget::VirtualKeyboard => rt.vk.layout_world_bounds(&rt.config.virtual_keyboard),
+            LiveTarget::KeyboardPet => {
+                // 直播用**紧致**信封，不是桌面覆盖层那套 96px 粗估环：框就是观众
+                // 看到的画幅，多留的空白会直接变成"人物头顶一片空"（2026-12-13）。
+                let r = rt
+                    .keyboard_pet
+                    .live_content_bounds(&rt.config.keyboard_pet)?;
+                Some((r.x as f32, r.y as f32, r.w as f32, r.h as f32))
+            }
+        }
+    }
+}
 
 /// 世界坐标（物理像素）↔ 窗口本地逻辑坐标的换算器。
 ///
@@ -150,7 +221,7 @@ pub struct LayerSession {
     pub pins: usize,
     /// ★ 贴图窗里有**选中**的那一张（最后一次左键点中的）。
     ///
-    /// 用户口径（2026-09-17）：Esc 只关选中的那一张。一张都没选中时 Esc 不归贴图管
+    /// 用户口径：Esc 只关选中的那一张。一张都没选中时 Esc 不归贴图管
     /// ——否则"随手按个 Esc"会把所有贴图一次清空（用户报的正是这个）。
     pub pin_selected: bool,
 }
@@ -188,9 +259,9 @@ impl LayerSession {
     /// 就把它盖住、点不动。两者打开期间标注输入都已整体挂起（`Runtime::input_suspended`），
     /// 所以让开穿透不会在点它们的时候顺手画出一笔。
     ///
-    /// ★ 裁剪窗是 2026-09-20 夜补进来的：它原先靠 `HWND_TOPMOST` 压在覆盖层之上（也就压住了
-    ///   自己的文件对话框，见《踩坑记录》§2.7），改成不置顶之后就必须由这里给它让路——**这是同一次
-    ///   改动的两半，改一半就会从"对话框点不到"变成"窗口点不到"**。
+    /// ★ 裁剪窗是夜补进来的：它原先靠 `HWND_TOPMOST` 压在覆盖层之上（也就压住了
+    /// 自己的文件对话框，见《踩坑记录》），改成不置顶之后就必须由这里给它让路——**这是同一次
+    /// 改动的两半，改一半就会从"对话框点不到"变成"窗口点不到"**。
     pub fn click_through(&self, own_window_open: bool) -> bool {
         !self.active() || own_window_open
     }
@@ -207,7 +278,7 @@ impl LayerSession {
             EscapeTarget::Annotate
         } else if self.pin_selected {
             // ★ 只有"选中了某一张"时 Esc 才归贴图管（用户口径：Esc 只取消我选中的那张）。
-            //   一张都没选中 → 落到 `None`：用户的 Esc 归他自己，不被我们顺手清空贴图。
+            // 一张都没选中 → 落到 `None`：用户的 Esc 归他自己，不被我们顺手清空贴图。
             EscapeTarget::Pins
         } else {
             EscapeTarget::None

@@ -5,9 +5,9 @@
 //! 面板是**标注层的一部分**：画进 `DrawList`（最后画，压在所有笔迹之上），点击由
 //! `DrawingController` 在 `begin_stroke` **之前**做命中测试接住。这样：
 //!
-//!   · 零窗口成本——不新建 HWND、不动穿透样式、不碰焦点与 z 序；
-//!   · 与笔迹天然同层——进入标注才出现，退出标注自动消失，不需要显隐管理；
-//!   · 复用既有输入通路——鼠标事件本来就来自低级钩子，命中测试就地做掉。
+//! · 零窗口成本——不新建 HWND、不动穿透样式、不碰焦点与 z 序；
+//! · 与笔迹天然同层——进入标注才出现，退出标注自动消失，不需要显隐管理；
+//! · 复用既有输入通路——鼠标事件本来就来自低级钩子，命中测试就地做掉。
 //!
 //! 代价只有一个：点按钮与"拖拽画一笔"共用同一个左键。区分办法是看这一下的**位移与时长**
 //! （见 `DrawingController::begin_stroke`）：按下即命中就执行动作并吞掉这次手势，否则才是笔触。
@@ -87,8 +87,8 @@ impl ToolbarHints {
 /// `DrawingAction` → 工具栏按钮（没有对应按钮的返回 `None`）。
 ///
 /// ★ 与 [`GROUPS`] 是"快捷键序 / 按钮序"同源的另一半：正本顺序在
-///   `core::hotkeys::DRAW_TOOL_ORDER`，本函数补上"动作 → 按钮"这一跳，两边一合就能测出
-///   "按钮序 == 快捷键序"（`button_order_matches_the_hotkey_order`），不必再手抄一份顺序。
+/// `core::hotkeys::DRAW_TOOL_ORDER`，本函数补上"动作 → 按钮"这一跳，两边一合就能测出
+/// "按钮序 == 快捷键序"（`button_order_matches_the_hotkey_order`），不必再手抄一份顺序。
 pub fn tool_action(a: crate::core::hotkeys::DrawingAction) -> Option<ToolbarAction> {
     use crate::core::hotkeys::DrawingAction as A;
     Some(match a {
@@ -120,9 +120,9 @@ pub fn hints(hk: &crate::core::config::DrawingHotkeys) -> ToolbarHints {
         (ToolbarAction::Rect, "矩形", k(&hk.draw_hk_rect)),
         (ToolbarAction::Ellipse, "椭圆", k(&hk.draw_hk_ellipse)),
         (ToolbarAction::Text, "文字", k(&hk.draw_hk_text)),
-        // ★ 序号**有**可配键位（`draw_hk_stamp`，2026-10-01 起）：工具栏悬停气泡要跟着
-        //   配的键显示，配空就是不显示键名（与其余各工具同款口径）。原来这里写死空串，
-        //   等于气泡永远不报这把键——用户配了键也看不见。
+        // ★ 序号**有**可配键位（`draw_hk_stamp`，起）：工具栏悬停气泡要跟着
+        // 配的键显示，配空就是不显示键名（与其余各工具同款口径）。原来这里写死空串，
+        // 等于气泡永远不报这把键——用户配了键也看不见。
         (ToolbarAction::Stamp, "序号", k(&hk.draw_hk_stamp)),
         (ToolbarAction::Mosaic, "马赛克", k(&hk.draw_hk_mosaic)),
         (ToolbarAction::Eraser, "橡皮擦", k(&hk.draw_hk_eraser)),
@@ -161,14 +161,14 @@ pub enum ToolbarAction {
     Save,
     /// ★ 打勾「完成」：截图编辑态**确认这次截图**，落默认位置、**不弹框**。
     ///
-    /// 为什么要有它（2026-10-03 用户口径："截图，如果进入编辑状态。底部是不是要有
+    /// 为什么要有它（用户口径："截图，如果进入编辑状态。底部是不是要有
     /// 打勾选项？表示OK了？现在只有退出选项。"）：编辑态末尾本来只有两颗 ——
     /// 「保存」是**另存为**（弹原生框），「退出」是**取消整次截图**（丢弃）。用户画完
     /// 想直接说"就这张"，两条都得挑一个不想要的语义，等于没有"OK"。
     ///
     /// ★ 只在**截图编辑态**出现（[`Self::visible_in`]）：屏幕标注 / 白板的「退出」
-    ///   本身就是"留档到默认位置后退出"（用户 2026-09-23 口径），那一档已经有 OK 语义了，
-    ///   再加一颗同功能的按钮只会让人以为两者有区别。
+    /// 本身就是"留档到默认位置后退出"（用户口径），那一档已经有 OK 语义了，
+    /// 再加一颗同功能的按钮只会让人以为两者有区别。
     Done,
     Exit,
 }
@@ -187,8 +187,8 @@ const GROUPS: [&[ToolbarAction]; 4] = [
         ToolbarAction::Ellipse,
     ],
     // ★ 组序 = [`crate::core::hotkeys::DRAW_TOOL_ORDER`]（唯一顺序来源）：快捷键列表、
-    //   屏幕页「快捷键」子卡、设置页集合表都照这张表排（2026-10-01 用户口径）。
-    //   橡皮擦排在马赛克**右边**——按 4 键切橡皮与工具栏上第四格是同一个位置。
+    // 屏幕页「快捷键」子卡、设置页集合表都照这张表排（用户口径）。
+    // 橡皮擦排在马赛克**右边**——按 4 键切橡皮与工具栏上第四格是同一个位置。
     &[
         ToolbarAction::Text,
         ToolbarAction::Stamp,
@@ -201,7 +201,7 @@ const GROUPS: [&[ToolbarAction]; 4] = [
         ToolbarAction::Clear,
         ToolbarAction::Save,
         // ★ 挨着「保存」：「完成」与「保存」是同一件事的两种落点（默认位置 / 用户挑的
-        //   位置），挨着放才看得出是这一族；「退出」是取消，单独隔开一点。
+        // 位置），挨着放才看得出是这一族；「退出」是取消，单独隔开一点。
         ToolbarAction::Done,
         ToolbarAction::Exit,
     ],
@@ -232,13 +232,13 @@ pub struct Layout {
     /// 每个按钮的动作与矩形，**只含当前模式下可见的那些**。
     ///
     /// ★ 为什么是 `Vec` 而不是定长数组：隐藏的按钮不能占位 —— 占位会让"组间分隔线"
-    ///   的下标算术（`cells[acc-1]` / `cells[acc]`）指向一根不存在的格子，线会画歪。
-    ///   顺序恒定，末尾不追加空位。
+    /// 的下标算术（`cells[acc-1]` / `cells[acc]`）指向一根不存在的格子，线会画歪。
+    /// 顺序恒定，末尾不追加空位。
     pub cells: Vec<(ToolbarAction, Rect)>,
     /// 各组**过滤后**的长度，与 [`Self::cells`] 同序（给组间分隔线定位用）。
     ///
     /// ★ 为什么不写成"分组表下标"再让绘制侧回头查 `GROUPS`：隐藏格之后两者的下标不再
-    ///   一一对应，拿未过滤的组长算边界就会把线画到按钮中间。直接把过滤后的长度交出去。
+    /// 一一对应，拿未过滤的组长算边界就会把线画到按钮中间。直接把过滤后的长度交出去。
     pub groups: Vec<usize>,
 }
 
@@ -253,16 +253,16 @@ pub struct Layout {
 /// 见 [`ToolbarAction::Done`]）。判据在 [`ToolbarAction::visible_in`]，这里只负责照它
 /// 过滤后排布 —— 隐藏的按钮不占宽、不占位。
 ///
-/// # `anchor`：跟随选区（★ 2026-09-23）
+/// # `anchor`：跟随选区（★ ）
 ///
 /// 截图编辑态里工具栏**不能**再钉在屏幕底边居中：那块地方往往在选区之外，用户刚画完的
 /// 那一笔在画面另一头，眼睛要来回跑。用户口径是"应该跟随截图区域，显示在附近"。
 ///
 /// 传 `Some(选区世界矩形)` 时的规矩：
 /// - **水平**与选区**中心对齐**（不是左右边对齐）：选区很窄时工具条会伸出去，对齐中心
-///   至少保证"它就在选区正下方"一眼看得出来；
+/// 至少保证"它就在选区正下方"一眼看得出来；
 /// - **垂直**优先放在选区**下方**（不与选区重叠），下方放不下就放**上方**，
-///   上下都放不下（选区几乎占满屏幕）才退回屏幕底边；
+/// 上下都放不下（选区几乎占满屏幕）才退回屏幕底边；
 /// - 无论怎么放都钳进屏幕，且与屏幕边保留 [`EDGE_KEEP`]。
 pub fn layout(screen: ScreenRect, scale: f32, anchor: Option<Rect>, shot_edit: bool) -> Layout {
     let s = scale.max(0.01);
@@ -271,7 +271,7 @@ pub fn layout(screen: ScreenRect, scale: f32, anchor: Option<Rect>, shot_edit: b
     let pad = PAD * s;
 
     // ★ 先按模式过滤再排布：宽度与格子都从同一份可见表算，不会出现"底板按 17 格算、
-    //   实际只画 16 格"这种左右对不上的错位。
+    // 实际只画 16 格"这种左右对不上的错位。
     let groups: Vec<Vec<ToolbarAction>> = GROUPS
         .iter()
         .map(|g| {
@@ -390,7 +390,7 @@ pub fn draw(
 
     // 组间分隔线：组边界下标 = 各组**过滤后**长度的前缀和（最后一组的末尾不算边界）。
     // ★ 用 `l.groups` 而不是 `GROUPS`：有按钮被模式隐藏时两者下标不再一一对应，
-    //   拿未过滤的组长算边界会把线画到按钮中间。
+    // 拿未过滤的组长算边界会把线画到按钮中间。
     let mut acc = 0usize;
     for g in l.groups.iter() {
         acc += g;
@@ -430,7 +430,7 @@ pub fn draw(
         draw_icon(list, *action, *r, s, fg, pens);
     }
 
-    // ── 悬停气泡：工具名 + 快捷键（2026-09-29 用户建议）──
+    // ── 悬停气泡：工具名 + 快捷键（用户建议）──
     //
     // 图标是纯几何自绘的，17px 下"这颗到底是哪把工具"全靠认形状；悬停给一行字，
     // 顺带把快捷键也告诉用户 —— 工具栏本来就没有文字标签，这是唯一补信息的地方。
@@ -540,21 +540,21 @@ fn draw_icon(list: &mut DrawList, action: ToolbarAction, r: Rect, s: f32, fg: Ar
         }
         ToolbarAction::Stamp => {
             // ★ 实心圆 + 反色居中数字：与新版序号贴纸的实际绘制严格一致
-            //    （此前是空心圆 + 从圆心起排的"1"——文字偏右、看起来不在圆里）。
-            //    居中与字号都**复用贴纸那两条规则**（`shapes::stamp_label_size` +
-            //    `DrawCmd::TextCentered`），避免图标与实物各写一份而悄悄漂移。
-            //    反色用底板浅色 —— 深图标上的浅字对比最大。
+            // （此前是空心圆 + 从圆心起排的"1"——文字偏右、看起来不在圆里）。
+            // 居中与字号都**复用贴纸那两条规则**（`shapes::stamp_label_size` +
+            // `DrawCmd::TextCentered`），避免图标与实物各写一份而悄悄漂移。
+            // 反色用底板浅色 —— 深图标上的浅字对比最大。
             let radius = h * 0.9;
             list.fill_circle(c, radius, fg);
             let size = shapes::stamp_label_size(radius, 1);
             list.text_centered(c, "1", size, BAR_BG, None);
         }
         ToolbarAction::Eraser => {
-            // ★ 橡皮（2026-09-29 用户："图标很丑，根本不像正常的橡皮擦"）。
-            //   旧版是 45° 的**实心八边形**，17px 里看着就是一个菱形块，认不出是什么。
-            //   改成真实橡皮的侧面：约 -32° 斜置的圆角厚块，**下半（橡皮本体）浅灰 +
-            //   上半（套壳）深色**，中间留一道底色缝——"双色分截"是橡皮最强的识别
-            //   特征，比任何轮廓都管用（铅笔、记号笔都不会这么分截）。
+            // ★ 橡皮（用户："图标很丑，根本不像正常的橡皮擦"）。
+            // 旧版是 45° 的**实心八边形**，17px 里看着就是一个菱形块，认不出是什么。
+            // 改成真实橡皮的侧面：约 -32° 斜置的圆角厚块，**下半（橡皮本体）浅灰 +
+            // 上半（套壳）深色**，中间留一道底色缝——"双色分截"是橡皮最强的识别
+            // 特征，比任何轮廓都管用（铅笔、记号笔都不会这么分截）。
             let ang = -32.0_f32.to_radians();
             let (ux, uy) = (ang.cos(), ang.sin()); // 长轴：左下 → 右上
             let (nx, ny) = (-ang.sin(), ang.cos()); // 法向（长轴左转 90°）
@@ -590,7 +590,7 @@ fn draw_icon(list: &mut DrawList, action: ToolbarAction, r: Rect, s: f32, fg: Ar
                 fg,
             );
             // ③ 分界缝：两色直接相接在软渲染下会有毛边，留一道底色缝更干净，
-            //    也更像真橡皮"套壳与橡皮之间那道槽"。
+            // 也更像真橡皮"套壳与橡皮之间那道槽"。
             list.draw_line(pt(cut, hw), pt(cut, -hw), 1.2 * s, BAR_BG);
             // ④ 外描边：浅灰本体在近白的工具条上边界发虚，描一道才立得住。
             let ring = [
@@ -601,8 +601,8 @@ fn draw_icon(list: &mut DrawList, action: ToolbarAction, r: Rect, s: f32, fg: Ar
         }
         ToolbarAction::Mosaic => {
             // 2×2 小方格（打码块的象形）。格子留一道缝，一眼读出"一块一块的"。
-            // ★ 外包络 = 2g+gap，起点必须按**外包络**居中——旧版按 `off = g+gap` 的一半
-            //   定起点，整体往右下偏了 gap/2（用户报"图标偏右下"）。
+            // ★ 外包络 = 2g+gap，点必须按**外包络**居中——旧版按 `off = g+gap` 的一半
+            // 定起点，整体往右下偏了 gap/2（用户报"图标偏右下"）。
             let g = h * 0.62; // 单格边长
             let gap = h * 0.16;
             let total = 2.0 * g + gap;
@@ -633,7 +633,7 @@ fn draw_icon(list: &mut DrawList, action: ToolbarAction, r: Rect, s: f32, fg: Ar
             );
         }
         ToolbarAction::Redo => {
-            // 重做 = 撤销的镜像（2026-09-22）：弧的 x 取反 + 箭头朝右。
+            // 重做 = 撤销的镜像：弧的 x 取反 + 箭头朝右。
             let radius = h * 0.88;
             let cy = c.y + h * 0.22;
             let mut arc = Vec::with_capacity(13);
@@ -676,7 +676,7 @@ fn draw_icon(list: &mut DrawList, action: ToolbarAction, r: Rect, s: f32, fg: Ar
             );
         }
         ToolbarAction::Save => {
-            // 保存（导出 PNG）：竖线 + 下载箭头 + 底托盘（2026-09-22）。
+            // 保存（导出 PNG）：竖线 + 下载箭头 + 底托盘。
             list.draw_line(
                 Point::new(c.x, c.y - h * 0.8),
                 Point::new(c.x, c.y + h * 0.3),
@@ -704,7 +704,7 @@ fn draw_icon(list: &mut DrawList, action: ToolbarAction, r: Rect, s: f32, fg: Ar
             );
         }
         ToolbarAction::Done => {
-            // 打勾（2026-10-03 用户口径："底部是不是要有打勾选项？表示OK了？"）。
+            // 打勾（用户口径："底部是不是要有打勾选项？表示OK了？"）。
             // 两段折线：短划 + 长勾。刻意不画外框 —— 末组里「保存」「退出」都是带外框的
             // 器物形，打勾若也套个框就成了第四个"按钮容器"，反而看不出它是"确认"这一类。
             list.draw_polyline(
@@ -870,7 +870,7 @@ mod tests {
     }
 
     /// ★ 工具栏按钮序（前三组，也就是**有快捷键的那批**）必须与
-    /// `core::hotkeys::DRAW_TOOL_ORDER` 逐项同序（2026-10-01 用户口径："快捷键顺序要和
+    /// `core::hotkeys::DRAW_TOOL_ORDER` 逐项同序（用户口径："快捷键顺序要和
     /// 工具栏一样"）。
     ///
     /// 三处同序（工具栏 / 屏幕页「快捷键」子卡 / 设置页集合表）里的正本是 core 那张表：
@@ -913,7 +913,7 @@ mod tests {
             ToolbarAction::Clear,
             ToolbarAction::Save,
             // ★ 新按钮必须进这份清单：`every_action_draws_something` 的价值就在于
-            //   "加了一个动作但忘了画图标"会红。漏了它就是白加一颗空按钮。
+            // "加了一个动作但忘了画图标"会红。漏了它就是白加一颗空按钮。
             ToolbarAction::Done,
             ToolbarAction::Exit,
         ] {
@@ -955,7 +955,7 @@ mod tests {
             Some(&hints),
         );
         // （`TextCentered` 不唯一——序号贴纸的图标里也有一个居中的 "1"，所以按
-        //  "含不含工具名"认气泡，而不是"有没有居中文字"。）
+        // "含不含工具名"认气泡，而不是"有没有居中文字"。）
         let tip_of = |l: &DrawList, name: &str| -> Option<String> {
             l.cmds().iter().find_map(|c| match c {
                 crate::core::draw::DrawCmd::TextCentered { text, .. } if text.contains(name) => {
@@ -1088,13 +1088,13 @@ mod tests {
         );
     }
 
-    /// ★ 任务 2 的回归锁：打勾「完成」**只在截图编辑态**出现（2026-10-03 用户口径
+    /// ★ 任务 2 的回归锁：打勾「完成」**只在截图编辑态**出现（用户口径
     /// "底部是不是要有打勾选项？表示OK了？现在只有退出选项。"）。
     ///
     /// 钉住三件事，缺一件这个功能就还能悄悄坏掉：
     /// ① 编辑态有、标注态没有；
     /// ② 隐藏时**不留空位**（`cells` 里不能残留一颗零宽的 `Done`）——占位会让分隔线
-    ///    的下标算术指向不存在的格子，把线画到按钮中间；
+    /// 的下标算术指向不存在的格子，把线画到按钮中间；
     /// ③ 隐藏时底板宽度要跟着缩（否则标注态会多出一截空白，右边看着像少了个按钮）。
     #[test]
     fn the_done_check_only_shows_up_in_shot_edit() {
@@ -1109,7 +1109,7 @@ mod tests {
         );
         assert!(
             !annot.cells.iter().any(|(a, _)| *a == ToolbarAction::Done),
-            "标注 / 白板不该有「完成」——那一档的「退出」本身就是留档后退出（用户 2026-09-23 口径），\
+            "标注 / 白板不该有「完成」——那一档的「退出」本身就是留档后退出（用户口径），\
              再加一颗同功能的只会让人以为两者有区别"
         );
 
@@ -1166,10 +1166,10 @@ mod tests {
         assert_eq!(exit, done + 1, "「退出」应在「完成」之后（取消排最后）");
     }
 
-    /// ★ 打勾图标的**实际坐标**（2026-10-03）。
+    /// ★ 打勾图标的**实际坐标**。
     ///
     /// 为什么坐标要单测钉住、而像素探针不够：`render_probe` 的形状判据（重心 + 跨度）
-    /// 只在**整体**挪位或压扁时才变红 —— 2026-10-03 实测：故意把打勾的**第一段**
+    /// 只在**整体**挪位或压扁时才变红 —— 实测：故意把打勾的**第一段**
     /// （短划）挪到格子底边 `c.y + h*0.98`、第二段（长勾）保持不动，24 项判据**全过**
     /// （重心 55%、跨度 50%，都在阈值内）。而图形已经明显不对了。
     ///

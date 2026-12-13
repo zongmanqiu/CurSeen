@@ -33,13 +33,13 @@ pub fn render_key_popups(
         // 「不透明度无法调整背景颜色」就是这条（背景色自带 alpha=255，乘子又没传）。
         // 与 Python `overlay.py` 的 `bg.setAlpha(alpha)` 等价。
         list.fill_round_rect_alpha(rect, 6.0, settings.bg_color, b.alpha);
-        // 边框已删（2026-09-25 晚用户口径：不要边框线）——原 1px #3C3C3C 描边整体移除。
+        // 边框已删（用户口径：不要边框线）——原 1px #3C3C3C 描边整体移除。
 
         // 逐行绘制
         let text_x = rect.x + KEY_PADDING;
         // ★ 锚点是**墨迹盒顶边**，不是基线（见 `PopupBox::text_top`）。这里曾写
-        //   `rect.y + KEY_PADDING + b.ascent`（照搬 Python 的 PyQt 基线语义），
-        //   整行被多推下去一个 ascent —— 字号 16 时 12.8px，肉眼就是"文字偏下"。
+        // `rect.y + KEY_PADDING + b.ascent`（照搬 Python 的 PyQt 基线语义），
+        // 整行被多推下去一个 ascent —— 字号 16 时 12.8px，肉眼就是"文字偏下"。
         let mut line_y = rect.y + b.text_top;
 
         for line in &b.lines {
@@ -72,7 +72,7 @@ fn draw_plain(
             x += advance(tok, font_px);
             i += 1;
         } else if is_count_badge(tok) {
-            // "x{N}" 计数徽标（2026-09-22 统一格式）：单 token，整体 symbol_color。
+            // "x{N}" 计数徽标（统一格式）：单 token，整体 symbol_color。
             // 旧实现是 "x"+" "+"N" 三 token 拼合——键名（ini 自定义，如 "LMB"）与 "x"
             // 之间的空格依赖 token 推进宽度，实测丢过一次（用户报 "LMBx 5"）；
             // 徽标并成单 token 后，与键名的间距只由前面的空格 token 决定，不可能再丢。
@@ -178,7 +178,7 @@ fn draw_segment(
 }
 
 /// 计算文字推进宽度。委托 [`super::layout::text_advance`] 的分类字宽表
-/// （2026-09-22 起 ASCII 一律 0.5×字号的旧近似会让 M/W 等宽字形墨迹
+/// （ASCII 一律 0.5×字号的旧近似会让 M/W 等宽字形墨迹
 /// 超出推进量、压过后续空格段——"LMBx 5" 的根因）。
 fn advance(text: &str, size: f32) -> f32 {
     super::layout::text_advance(text, size)
@@ -195,7 +195,7 @@ mod tests {
     ///
     /// 它曾经在逐行绘制之后以「dirty rect」的名义追加一次整盒清除；而 `Clear` 在渲染层
     /// 是「把该矩形抹成透明」，于是弹窗刚画完就被自己擦掉，屏上一个字都看不见。
-    /// ★ 绘制级间距门禁（2026-09-22 计数格式统一）：`"LMB x5"` 的徽标段前必须保留
+    /// ★ 绘制级间距门禁（计数格式统一）：`"LMB x5"` 的徽标段前必须保留
     /// 一个空格宽的推进——旧三 token 徽标曾在键名与 "x" 之间丢过空格（用户报
     /// "LMBx 5"）。本用例直接检查绘制指令的 x 坐标，间距错立刻红。
     #[test]

@@ -1,4 +1,3 @@
-// 本文件由 从 pin.rs 纯移动拆出（零行为改动）；共享状态与对外 API 留在 `mod.rs`。
 use crate::core::image::RgbaBitmap;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -68,8 +67,8 @@ pub(super) fn transform_pin(rc: &Rc<RefCell<PinCanvas>>, f: impl FnOnce(RgbaBitm
 /// 1. 先重建渲染对象（`img` 与 `bitmap` 必须是同一份像素，漏了就拉伸）；
 /// 2. 新窗口尺寸 = 新图 × 当前缩放 + 2×`FRAME`（左上角不动）；
 /// 3. **写完画布状态、释放可变借用，再动窗口**——`SetWindowPos` 会同步重入本窗的 paint，
-///    还持着 `borrow_mut` 就是 `RefCell already mutably borrowed` → panic 整进程崩
-///    （用户实测：右键旋转必崩，见下方两段式借用注释）；
+/// 还持着 `borrow_mut` 就是 `RefCell already mutably borrowed` → panic 整进程崩
+/// （用户实测：右键旋转必崩，见下方两段式借用注释）；
 /// 4. 踢一次全局重排。
 ///
 /// 返回 `false` = 渲染对象没建起来（像素为 0 或后端拒绝），此时**什么都不改**。
@@ -102,15 +101,17 @@ pub(super) fn set_canvas_bitmap(rc: &Rc<RefCell<PinCanvas>>, new_bmp: RgbaBitmap
         let mut c = rc.borrow_mut();
         c.bitmap = Rc::new(new_bmp);
         c.img = new_img;
+        // 换图后重新判定"要不要让 DWM 切圆角"（旋转保留角透明，脚本回写可能换成方图）。
+        c.corner.set(false);
         c.target_size.set(Some((
             ((nw as f32 / dpi).round() as i32).max(1),
             ((nh as f32 / dpi).round() as i32).max(1),
         )));
     }
     // ★ 尺寸必须移出上面的 `borrow_mut` 块再改：`SetWindowPos` 会**同步**重入本窗的
-    //   paint（WM_SIZE → measure → `rc.borrow()`）。若此刻还持着可变借用，就是
-    //   `RefCell already mutably borrowed` → panic(abort) 整进程崩溃（用户实测：右键
-    //   旋转/镜像必崩）。先写完画布状态、释放借用，再动窗口，两段式借用。
+    // paint（WM_SIZE → measure → `rc.borrow()`）。若此刻还持着可变借用，就是
+    // `RefCell already mutably borrowed` → panic(abort) 整进程崩溃（用户实测：右键
+    // 旋转/镜像必崩）。先写完画布状态、释放借用，再动窗口，两段式借用。
     if hwnd != 0 {
         // 保持左上角不动，只换尺寸（旋转换宽高）。
         if let Some((wx, wy, _, _)) = crate::platform::win_util::window_rect_hwnd(hwnd) {
@@ -127,7 +128,7 @@ pub fn apply_script_image(hwnd: isize, bitmap: RgbaBitmap) -> Result<(), String>
         return Err("这一项要在贴图上右键触发：没有指定的那张贴图".to_string());
     }
     // ★ "必须在 UI 线程"这条不需要单独判据：登记表是线程局部的，站错线程只会查不到条目，
-    //   自然落到下面那句"找不到那张贴图"。再立一套线程 id 比对，只会有一天两把尺子各说一遍。
+    // 自然落到下面那句"找不到那张贴图"。再立一套线程 id 比对，只会有一天两把尺子各说一遍。
     let rc = pin_by_hwnd(hwnd).ok_or_else(|| "找不到那张贴图（可能已经关掉了）".to_string())?;
     if set_canvas_bitmap(&rc, bitmap) {
         Ok(())

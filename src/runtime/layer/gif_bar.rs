@@ -17,15 +17,15 @@
 //! 不在这里。边框由**覆盖层主窗**绘制（`overlay` 读 `Runtime::gif_selection`），因为只有
 //! 穿透的画布才能既画满选框一圈、又不挡住框内操作。
 //!
-//! ## 为什么按钮是**画出来的图形**（2026-09-20 用户口径）
+//! ## 为什么按钮是**画出来的图形**（用户口径）
 //!
 //! 用户要的是"播放器上那两颗键"的直觉：**开始/停止共用一颗键**，未录时是绿色三角形、
 //! 录起来变成红色圆形；裁剪是一把剪刀。文字标签做不到这个（"开始/停止"四个字反而要求
 //! 用户先读再想）。所以整条控件条改成自绘画布 —— 与裁剪窗同一套做法（`Widget::paint`）。
 //!
 //! ★ 「完成」按钮**已删除**（用户："我想象不出完成按钮有什么必要，实际也没用过"）。
-//!   收起选框仍然只有一条路：再按一次 GIF 快捷键（`Runtime::begin_gif_selection`）。
-//!   点「裁剪」也会顺带把它收掉（进裁剪窗的语义就是"这段录完了"）。
+//! 收起选框仍然只有一条路：再按一次 GIF 快捷键（`Runtime::begin_gif_selection`）。
+//! 点「裁剪」也会顺带把它收掉（进裁剪窗的语义就是"这段录完了"）。
 //!
 //! ## 为什么它必须置顶（补丁 014 的同源问题）
 //!
@@ -50,11 +50,11 @@ use windui::text::{TextEngine, TextStyle};
 /// 窗口标题（按标题找窗 / 日志 / 置顶守护用）。
 pub const BAR_TITLE: &str = "CurSeen GIF";
 
-/// 长截图控件条的窗口标题（2026-10-09 双条共存）。
+/// 长截图控件条的窗口标题（双条共存）。
 ///
 /// ★ 两条流的控件条现在是**两个独立窗口**（用户要求 GIF 选框与长截图选框可以同时
-///   挂着、各自的按钮条都要在）。按标题找窗的一族 API（置顶 / 关闭 / 跟随 / 重画）
-///   都靠标题区分，所以标题必须不同——同名会让 `FindWindowW` 只找到其中一个。
+/// 挂着、各自的按钮条都要在）。按标题找窗的一族 API（置顶 / 关闭 / 跟随 / 重画）
+/// 都靠标题区分，所以标题必须不同——同名会让 `FindWindowW` 只找到其中一个。
 pub const SCROLL_BAR_TITLE: &str = "CurSeen Scroll";
 
 /// 模式 → 各自的窗口标题。
@@ -74,7 +74,7 @@ pub(crate) fn bar_tag(mode: BarMode) -> &'static str {
     }
 }
 
-/// 控件条服务的对象。两条流（录制 / 长截图）**各开一条窗**（2026-10-09 双条共存，
+/// 控件条服务的对象。两条流（录制 / 长截图）**各开一条窗**（双条共存，
 /// 用户要求两个选框能同时挂着），按钮集与图标语义按此分岔。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BarMode {
@@ -144,12 +144,12 @@ fn color(c: (u8, u8, u8), a: u8) -> Color {
 /// 控件条落点与尺寸：选框**正下方、右对齐**（条右缘贴选框右缘，与"左上到右下"拉框的
 /// 落点同侧，视线不用跳），宽度按尺寸文本自适应（见 [`content_w_for`]；下方放不下就翻到上方。
 ///
-/// ★ 右对齐理由（用户 2026-09-20）：GIF 选框是"左上到右下"拖出来的，选框右缘就是收笔的
-///   位置，按钮跟着右缘放最顺手。
+/// ★ 右对齐理由（用户 ）：GIF 选框是"左上到右下"拖出来的，选框右缘就是收笔的
+/// 位置，按钮跟着右缘放最顺手。
 ///
 /// ★ 两个方向都必须在选框**外**：压到框上就会被裁进 GIF（见本模块头注释）。
 /// ★ 钳进虚拟桌面：副屏在主屏左侧时 `vs.x` 为负，直接 clamp 会算错，所以按
-///   `[vs.x, vs.x + vs.w]` 这个区间钳，而不是从 0 开始。
+/// `[vs.x, vs.x + vs.w]` 这个区间钳，而不是从 0 开始。
 ///
 /// 返回 `(x, y, w, h)`（**物理像素**）。
 pub fn bar_rect(sel: ScreenRect, vs: ScreenRect) -> (i32, i32, i32, i32) {
@@ -293,7 +293,7 @@ struct BarCanvas {
     rt: Rc<RefCell<Runtime>>,
     /// 选框尺寸文本的**兜底值**（开窗时算一次）。正常路径下 paint 每帧动态读当前
     /// 选框（长截图就绪态可拖拽调整、GIF 未上膛也能拖——旧实现拖动后标签停在旧值，
-    /// 2026-10-01 用户要求实时显示）；读不到（极端窗口期）才退到这个兜底。
+    /// 用户要求实时显示）；读不到（极端窗口期）才退到这个兜底。
     size_text: String,
     /// 服务对象（录制 / 长截图），开窗时定。窗随流生死（`sync_gif_bar` 按 selection
     /// 对账），每条流一条窗、不同标题（`bar_title`）。
@@ -498,7 +498,7 @@ impl Widget for BarCanvas {
     }
 }
 
-/// 打开**指定模式**的控件条（2026-10-09 双条共存：每条流一个独立窗口）。
+/// 打开**指定模式**的控件条（双条共存：每条流一个独立窗口）。
 ///
 /// 只读自己模式的选框：Rec 读 `gif_selection`，Scroll 读 `scroll_bar_selection`；
 /// 该模式的选框不在就什么都不做（开/关的幂等对账在 `overlay::sync_gif_bar`）。
@@ -517,6 +517,11 @@ pub(crate) fn open(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, mode: BarMode)
     };
     let title = bar_title(mode);
     let (x, y, w, h) = bar_rect_for(sel, vs, mode);
+    // bar_rect 的 w/h 是供 SetWindowPos 使用的物理像素；Window::new 收逻辑 dp。
+    // 首开若直接传物理值，高 DPI 下会先放大 dpi 倍，再被 250ms 对账突然缩回。
+    let dpi = crate::platform::display::dpi_scale_at(x + w / 2, y + h / 2);
+    let lw = ((w as f32 / dpi).round() as i32).max(1);
+    let lh = ((h as f32 / dpi).round() as i32).max(1);
     let size_text = format!("{} × {}", sel.w, sel.h);
 
     let canvas = BarCanvas::new(rt.clone(), size_text.clone(), mode);
@@ -524,10 +529,10 @@ pub(crate) fn open(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, mode: BarMode)
     log::info!("控件条开（{mode:?}）@ ({x},{y}) {w}×{h}，选框 {size_text}");
 
     ctx.open_window(
-        Window::new(title, w, h)
+        Window::new(title, lw, lh)
             .single(bar_tag(mode))
             // ★ 无边框 + 不可缩放：这是贴在屏幕上的一条工具，不是对话框。
-            //   配合 windui 补丁 022-a，外圈 8 逻辑像素不再是缩放热区。
+            // 配合 windui 补丁 022-a，外圈 8 逻辑像素不再是缩放热区。
             .frameless(true)
             .resizable(false)
             .position(x, y)
@@ -535,7 +540,7 @@ pub(crate) fn open(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, mode: BarMode)
             .on_close_request(move |_ctx| {
                 // 关窗（Alt+F4 / 系统菜单）= 收起，与再按一次快捷键同义。
                 // ★ 关窗**只改状态**，窗口的生死由 `overlay::sync_gif_bar` 对账，
-                //   所以这里不必也不能自己再发一条 WM_CLOSE（会自吞一次）。
+                // 所以这里不必也不能自己再发一条 WM_CLOSE（会自吞一次）。
                 let mut g = rt_done.borrow_mut();
                 if mode == BarMode::Scroll {
                     // 长截图：✕ = 取消（就绪清掉 / 采集丢弃画布）。
@@ -549,7 +554,7 @@ pub(crate) fn open(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, mode: BarMode)
     );
 
     // ★ 补一次置顶（**不抢焦点**）：`Window::new` 建的普通窗不带 `WS_EX_TOPMOST`，
-    //   不补就会被任何被抬到前面的窗口盖住。之后的维持交给 `TopmostKeeper::guard_aux`。
+    // 不补就会被任何被抬到前面的窗口盖住。之后的维持交给 `TopmostKeeper::guard_aux`。
     if !crate::platform::win_util::set_topmost_by_title(title) {
         log::warn!("GIF 控件条置顶失败（找不到窗口或 SetWindowPos 失败）");
     }
@@ -569,7 +574,7 @@ mod tests {
         }
     }
 
-    /// ★ 双条共存（2026-10-09 用户要求 GIF 选框与长截图选框同时挂、按钮条都要在）：
+    /// ★ 双条共存（用户要求 GIF 选框与长截图选框同时挂、按钮条都要在）：
     /// 两条流的控件条是**两个独立窗口**——标题与单实例标签必须互不相同。
     /// 标题同名会让 `FindWindowW` 一族（置顶/关闭/跟随/重画）只命中一个；
     /// 标签同名会让 windui 的 `Window::single` 拒开第二个。
@@ -932,7 +937,7 @@ mod tests {
         }
     }
 
-    // ─────────────────── 长截图模式（2026-10-01 两段式新增） ───────────────────
+    // ─────────────────── 长截图模式（两段式新增） ───────────────────
 
     /// 长截图布局：两颗键（开始/停止 + ✕）在窗内、竖直居中、不重叠；剪刀区**零尺寸**
     /// （命中恒 None，绘制被跳过）；条比录制模式窄。
@@ -987,7 +992,7 @@ mod tests {
     }
 
     /// 尺寸标签必须**动态**跟随选框（长截图就绪态可拖拽调整；旧实现开窗时算一次，
-    /// 拖动后停在旧值——2026-10-01 用户要求实时显示）。
+    /// 拖动后停在旧值—— 用户要求实时显示）。
     #[test]
     fn size_label_follows_the_live_selection() {
         let mut rt = Runtime::new(Config::default());

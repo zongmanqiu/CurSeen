@@ -25,31 +25,31 @@
 //!
 //! ```text
 //! ┌──────────────────────────────┐
-//! │  [+]  [透][置][锁][收]  [×]  │  ← A 标题栏窗（自绘；只上色这一条 + 三边 1px 边环）
+//! │ [+] [透][置][锁][收] [×] │ ← A 标题栏窗（自绘；只上色这一条 + 三边 1px 边环）
 //! ├──────────────────────────────┤
-//! │                              │  ← B 正文窗（独立顶层窗）
-//! │         EDIT 文本区            │     里面是它的子 EDIT（自动换行 / IME / Ctrl+滚轮改字号）
-//! │          （可编辑 + IME）        │
+//! │ │ ← B 正文窗（独立顶层窗）
+//! │ EDIT 文本区 │ 里面是它的子 EDIT（自动换行 / IME / Ctrl+滚轮改字号）
+//! │ （可编辑 + IME） │
 //! └──────────────────────────────┘
 //! ```
 //! ★★★ **为什么是两张：为了让「背景颜色的透明度」和「编辑区颜色的透明度」真的能分开生效。**
-//!   `LWA_ALPHA` 只给**整张窗口**一个 alpha：一张窗里无论哪个区域，最终都乘同一个值
-//!   —— GDI 又完全不认 alpha（`COLORREF` 就是 `0x00BBGGRR`，第 4 个字节直接被丢），
-//!   于是"颜色里的透明度"在单窗结构下**永远没有任何作用**（旧 bug：设了跟没设一个样）。
-//!   拆成两张 layered 窗后，标题栏与正文各持一个 alpha，与桌面合成的结果和
-//!   "每个区域独立半透明"**数学上完全等价**。
-//!   · TITLE_H 以下的区域标题栏窗**一字不上色**（上了色就会被正文层叠一遍，拿出双重底色）；
-//!   · 正文窗里 EDIT 仍是真子窗体，所以 `WM_CTLCOLOREDIT` / IME / 焦点三件套全都照旧
-//!     （只是接收者从标题栏窗换成了正文窗）。
+//! `LWA_ALPHA` 只给**整张窗口**一个 alpha：一张窗里无论哪个区域，最终都乘同一个值
+//! —— GDI 又完全不认 alpha（`COLORREF` 就是 `0x00BBGGRR`，第 4 个字节直接被丢），
+//! 于是"颜色里的透明度"在单窗结构下**永远没有任何作用**（旧 bug：设了跟没设一个样）。
+//! 拆成两张 layered 窗后，标题栏与正文各持一个 alpha，与桌面合成的结果和
+//! "每个区域独立半透明"**数学上完全等价**。
+//! · TITLE_H 以下的区域标题栏窗**一字不上色**（上了色就会被正文层叠一遍，拿出双重底色）；
+//! · 正文窗里 EDIT 仍是真子窗体，所以 `WM_CTLCOLOREDIT` / IME / 焦点三件套全都照旧
+//! （只是接收者从标题栏窗换成了正文窗）。
 //!
 //! ★ 图标：`＋` 新增；`◐` 透明度（弹出拖动条）；`\u{1f4cc}` 置顶开关；
-//!   `\u{1f512}/\u{1f513}` 锁定（\u{1f512}=已锁）；`▼/▲` 收起/展开；`×` 关闭。
-//!   左侧 ＋，右侧五个从右往左排（透明度按用户口径放在**置顶左侧**）。
-//!   （字形定义见 `btn_glyph`，Segoe UI Symbol 单色字形，随文字色着色。）
-//!   锁定 = 文本只读 + 不可拖动/缩放 + 置顶/收起/关闭全禁（只留 ＋ 与解锁）。
+//! `\u{1f512}/\u{1f513}` 锁定（\u{1f512}=已锁）；`▼/▲` 收起/展开；`×` 关闭。
+//! 左侧 ＋，右侧五个从右往左排（透明度按用户口径放在**置顶左侧**）。
+//! （字形定义见 `btn_glyph`，Segoe UI Symbol 单色字形，随文字色着色。）
+//! 锁定 = 文本只读 + 不可拖动/缩放 + 置顶/收起/关闭全禁（只留 ＋ 与解锁）。
 //! * 顶层置顶：`WS_EX_TOOLWINDOW`（不进任务栏），置顶切换走 `SetWindowPos`。
-//!   **不带** `WS_EX_NOACTIVATE`，否则点不进 Edit 输入（要抢一次焦点才可打字）。
-//!   正文窗以标题栏窗为 owner（所有者窗恒在 owner 之上，owner 销毁时自动跟着走）。
+//! **不带** `WS_EX_NOACTIVATE`，否则点不进 Edit 输入（要抢一次焦点才可打字）。
+//! 正文窗以标题栏窗为 owner（所有者窗恒在 owner 之上，owner 销毁时自动跟着走）。
 //!
 //! # 透明度：**总不透明度 × 颜色的不透明度**
 //!
@@ -143,10 +143,10 @@ const BTN_ALPHA: u8 = 5;
 /// 从 `LPARAM` 里取出打包的两个坐标：**低 16 位 x、高 16 位 y，且都是有符号**。
 ///
 /// ★★★ 这个函数存在的唯一理由是把"取 y"写对。曾经就地写成
-///   `let cy = (lparam.0 as u16 as u32 >> 16) as i32;` —— Rust 里 `as` 的优先级
-///   **高于** `>>`，所以它等于 `(低位 as u32) >> 16`，**恒为 0**。后果是整条标题栏
-///   只有"按住能拖"，五个按钮一个都点不中（`hit_btn` 收到的 y 永远落在按钮矩形上方）。
-///   凡要拆 `LPARAM` 坐标，一律走这里，别再手抄表达式。
+/// `let cy = (lparam.0 as u16 as u32 >> 16) as i32;` —— Rust 里 `as` 的优先级
+/// **高于** `>>`，所以它等于 `(低位 as u32) >> 16`，**恒为 0**。后果是整条标题栏
+/// 只有"按住能拖"，五个按钮一个都点不中（`hit_btn` 收到的 y 永远落在按钮矩形上方）。
+/// 凡要拆 `LPARAM` 坐标，一律走这里，别再手抄表达式。
 fn lparam_xy(lparam: LPARAM) -> (i32, i32) {
     let v = lparam.0;
     let x = (v & 0xFFFF) as u16 as i16 as i32;
@@ -210,8 +210,8 @@ enum Cmd {
     /// 关掉**全部**已开的便签（功能开关关掉的边沿，见 `StickyNoteModule::tick`）。
     ///
     /// ★ 为什么不用 [`Cmd::Shutdown`]：那个会 `quit = true` 并让 pump 线程退出、
-    ///   顺带 `join` —— 而功能开关是**可以再开**的，用户重开勾选后还得能呼出便签。
-    ///   这条只销毁窗、线程继续活着。
+    /// 顺带 `join` —— 而功能开关是**可以再开**的，用户重开勾选后还得能呼出便签。
+    /// 这条只销毁窗、线程继续活着。
     CloseAll,
     Shutdown,
 }
@@ -307,7 +307,7 @@ impl StickyManager {
     /// 关掉全部已开的便签，**但让 pump 线程继续活着**（功能开关用；重开勾选还能再呼出）。
     ///
     /// ★ 不在调用方线程直接 `DestroyWindow`：便签窗是**别的线程**建的（`spawn_note`
-    ///   在 pump 线程里跑），跨线程销毁要靠消息，命令队列正是为此存在的。
+    /// 在 pump 线程里跑），跨线程销毁要靠消息，命令队列正是为此存在的。
     /// 不为"关开关"这件事**起** pump 线程：还没起过 ⇒ 一张便签都没有 ⇒ 无事可做。
     pub fn close_all_notes(&mut self) {
         if let Some(tx) = &self.tx {
@@ -451,11 +451,15 @@ fn spawn_note(cfg: &NoteCfg) -> Option<HWND> {
         .chain(std::iter::once(0))
         .collect();
     let edit_cls: Vec<u16> = "EDIT\0".encode_utf16().collect();
-    let (sw, sh) = {
-        let (_x, _y, rw, rh) = win_util::virtual_screen_rect();
-        (rw.max(1), rh.max(1))
-    };
-    let (x, y) = ((sw - DEFAULT_W) / 2, (sh - DEFAULT_H) / 2);
+    let (vx, vy, right, bottom) = win_util::virtual_screen_rect();
+    let sw = (right - vx).max(1);
+    let sh = (bottom - vy).max(1);
+    // 以虚拟屏左上角为基准居中；多张新窗级联，避免完全重叠。偏移按已开窗口数
+    // 循环取 28px 步进，不做持久化（便签位置本来就不保存）。
+    let existing = WINDOWS.lock().map(|w| w.len()).unwrap_or(0) as i32;
+    let cascade = (existing % 8) * 28;
+    let x = vx + (sw - DEFAULT_W).max(0) / 2 + cascade;
+    let y = vy + (sh - DEFAULT_H).max(0) / 2 + cascade;
 
     unsafe {
         let hwnd = CreateWindowExW(
@@ -463,10 +467,10 @@ fn spawn_note(cfg: &NoteCfg) -> Option<HWND> {
             PCWSTR(class.as_ptr()),
             PCWSTR(title.as_ptr()),
             // 纯 `WS_POPUP`，**绝不**加 WS_CAPTION/WS_THICKFRAME 之类的原生 chrome：
-            //   那些会让 DWM 渲染出原生标题条 / 分割线 / 边缘悬停残留（用户看到"标题栏
-            //   没遮挡干净"的元凶）。缩放与拖动完全由 `WM_NCHITTEST` 手动命中接管
-            //   （HTLEFT/HTTOP/…、HTCAPTION），与 WeNote 的 clsWindow 同款做法——
-            //   返回 HT* 后系统自动跑 resize/move 模态循环，无需 WS_SIZEBOX。
+            // 那些会让 DWM 渲染出原生标题条 / 分割线 / 边缘悬停残留（用户看到"标题栏
+            // 没遮挡干净"的元凶）。缩放与拖动完全由 `WM_NCHITTEST` 手动命中接管
+            // （HTLEFT/HTTOP/…、HTCAPTION），与 WeNote 的 clsWindow 同款做法——
+            // 返回 HT* 后系统自动跑 resize/move 模态循环，无需 WS_SIZEBOX。
             WINDOW_STYLE(WS_POPUP.0 | WS_CLIPCHILDREN.0),
             x,
             y,
@@ -480,9 +484,9 @@ fn spawn_note(cfg: &NoteCfg) -> Option<HWND> {
         .ok()?;
 
         // ── 正文窗：**独立顶层窗**（owner = 标题栏窗），自己也是一张 layered 窗。
-        //   ★ 为什么要单独一张：标题栏要能比正文更透（或反之），而 `LWA_ALPHA` 一张窗
-        //     只发一个 alpha。两窗的 hazards 是位置要自己同步（见 `layout_body`）。
-        //   owner 关系顺带解决两件事：恒在 owner 之上、owner 销毁时自动跟着销毁。
+        // ★ 为什么要单独一张：标题栏要能比正文更透（或反之），而 `LWA_ALPHA` 一张窗
+        // 只发一个 alpha。两窗的 hazards 是位置要自己同步（见 `layout_body`）。
+        // owner 关系顺带解决两件事：恒在 owner 之上、owner 销毁时自动跟着销毁。
         let body = CreateWindowExW(
             WINDOW_EX_STYLE((WS_EX_TOOLWINDOW | WS_EX_LAYERED).0),
             PCWSTR(body_cls.as_ptr()),
@@ -501,7 +505,7 @@ fn spawn_note(cfg: &NoteCfg) -> Option<HWND> {
 
         // EDIT 子控件（多行、自动换行、回车换行）—— 现在挂在**正文窗**下。
         // ★ 不带 `WS_VSCROLL`：那是"强制常显滚动条"。`ES_MULTILINE | ES_AUTOVSCROLL`
-        //   是"内容超出一屏才出现滚动条 + 自动下滚"，正是用户要求的第三种行为。
+        // 是"内容超出一屏才出现滚动条 + 自动下滚"，正是用户要求的第三种行为。
         let edit_style = WINDOW_STYLE(
             WS_CHILD.0
                 | WS_VISIBLE.0
@@ -526,7 +530,7 @@ fn spawn_note(cfg: &NoteCfg) -> Option<HWND> {
 
         // 字号字体（EDIT 初始字体）。★ 挂进 WinState 管生命周期：apply_look 换字号时
         // DeleteObject 旧的、WM_NCDESTROY 删最后的——否则 Ctrl+滚轮每调一格泄一个
-        // HFONT（GDI 句柄进程级，泄露审计 2026-09-30）。
+        // HFONT（GDI 句柄进程级，泄露审计 ）。
         let font = make_font(cfg.font_size);
         let st = Box::new(WinState {
             body,
@@ -549,8 +553,8 @@ fn spawn_note(cfg: &NoteCfg) -> Option<HWND> {
         register_lock(hwnd);
 
         // ★ EDIT 子类化：Ctrl+滚轮（改字号）必须自己转发给正文窗。EDIT 会把滚轮当滚动
-        //   吃掉，而它的母公司现在是正文窗（顶层），再没有 DefWindowProc 替我们往上层转。
-        //   原 proc 存在 EDIT 的 `GWLP_USERDATA` 里——系统 EDIT 控件不用这一段。
+        // 吃掉，而它的母公司现在是正文窗（顶层），再没有 DefWindowProc 替我们往上层转。
+        // 原 proc 存在 EDIT 的 `GWLP_USERDATA` 里——系统 EDIT 控件不用这一段。
         let prev_proc = SetWindowLongPtrW(
             edit,
             GWLP_WNDPROC,
@@ -577,7 +581,7 @@ fn spawn_note(cfg: &NoteCfg) -> Option<HWND> {
         sync_topmost(hwnd);
         // 两个 alpha 一起按当前配置刷（新开窗直接用 `NoteCfg` 的 alpha）。
         // ★ 先把窗口区域裁掉正文内区再刷 alpha：不裁的话标题栏窗的层 alpha
-        //   会透过它的未绘区域漏进正文（见 `update_frame_region`）。
+        // 会透过它的未绘区域漏进正文（见 `update_frame_region`）。
         update_frame_region(hwnd);
         layout_body(hwnd);
         apply_note_alpha(hwnd);
@@ -588,10 +592,10 @@ fn spawn_note(cfg: &NoteCfg) -> Option<HWND> {
         // 到 EDIT。
         //
         // ★★★ `SendMessageW(edit, WM_SETFOCUS)` 是**伪造焦点** —— 它只让 EDIT 画个光标，
-        //      `GetFocus()` 仍然停在母窗上。键盘消息因此全发给母窗（它的 DefWindowProc
-        //      不处理字符），表现就是"文本框看得见、打不进字"（真机提权探针实测：
-        //      `GetGUIThreadInfo(note线程).hwndFocus` = 母窗 hwnd，不是 EDIT）。
-        //      焦点必须是 SetFocus 真给。
+        // `GetFocus()` 仍然停在母窗上。键盘消息因此全发给母窗（它的 DefWindowProc
+        // 不处理字符），表现就是"文本框看得见、打不进字"（真机提权探针实测：
+        // `GetGUIThreadInfo(note线程).hwndFocus` = 母窗 hwnd，不是 EDIT）。
+        // 焦点必须是 SetFocus 真给。
         win_util::focus_window_handle(hwnd);
         let _ = SetFocus(Some(edit));
         Some(hwnd)
@@ -619,8 +623,8 @@ fn body_state(h: HWND) -> Option<*mut BodyState> {
 
 /// 改**这一张**便签的总不透明度：只动它自己的配置镜像与两层的 alpha，**从不回写配置**。
 ///
-/// ★ 用户口径（2026-09-27）：标题栏弹出来的那个条只改当前便签；面板里「透明度」
-///   是出厂默认值，两者不是一个东西。写回去等于"拖一张便签把全局默认也改了"。
+/// ★ 用户口径：标题栏弹出来的那个条只改当前便签；面板里「透明度」
+/// 是出厂默认值，两者不是一个东西。写回去等于"拖一张便签把全局默认也改了"。
 fn apply_total_alpha(hwnd: HWND, v: u32) {
     let Some(p) = state(hwnd) else { return };
     let v = v.clamp(NOTE_ALPHA_MIN, NOTE_ALPHA_MAX);
@@ -680,7 +684,7 @@ fn btn_glyph(flags: u8, which: u8) -> char {
     match which {
         BTN_TOP => '\u{1F4CC}',
         // ◐ 半明半暗的圆 —— 一看就是"透明度"，且这个字形在 Segoe UI Symbol 里是
-        //   **单色**的（跟 SetTextColor 走），不会被回退成彩色 emoji。
+        // **单色**的（跟 SetTextColor 走），不会被回退成彩色 emoji。
         BTN_ALPHA => '\u{25D0}',
         BTN_LOCK => {
             if flags & FLG_LOCKED != 0 {
@@ -737,7 +741,7 @@ fn state(h: HWND) -> Option<*mut WinState> {
 }
 
 /// ★★ **最终不透明度 = 总不透明度 × 颜色自身的不透明度**（用户口径
-/// 2026-09-27），换算成 `SetLayeredWindowAttributes` 要的 0–255。
+/// ），换算成 `SetLayeredWindowAttributes` 要的 0–255。
 ///
 /// ```text
 /// alpha = round( total_pct/100 \u{00d7} color_a/255 \u{00d7} 255 )
@@ -759,8 +763,8 @@ pub fn layered_alpha(total_pct: u32, color_a: u8) -> u8 {
 /// 前景（`fg`，含自己的 alpha）画在不透光的底色 `bg` 上的**最终 RGB**。
 ///
 /// ★ GDI 不认 alpha：`COLORREF` 里就 3 个字节，`SetTextColor` 给的第 4 个字节直接被丢。
-///   好在 layer 内部本来就不透光，把"半透明的 fg"按 alpha 预混进它下面的底色再交给 GDI，
-///   结果和"fg 自己半透明合成上去"**完全等价**（不是近似）——见模块头的表格。
+/// 好在 layer 内部本来就不透光，把"半透明的 fg"按 alpha 预混进它下面的底色再交给 GDI，
+/// 结果和"fg 自己半透明合成上去"**完全等价**（不是近似）——见模块头的表格。
 fn over(bg: [u8; 4], fg: [u8; 4]) -> [u8; 4] {
     mix_color(bg, fg, (fg[3] as f32) / 255.0)
 }
@@ -782,10 +786,10 @@ fn thread_in_modal_loop() -> bool {
 /// 把标题栏窗的**窗口区域**裁成"标题条 + 边缘环"：从全矩形挖掉正文内区。
 ///
 /// ★★★ 这是"背景色 alpha 一调，整个窗口都跟着变"的修法。探针实证：正文窗垫在
-///   标题栏窗上，而标题栏窗的正文区域虽然没画任何东西，GDI 未绘区域**并不透明**
-///   —— 正文窗半透明合成时透出的正是它，于是背景色的层 alpha 漏进了正文区。
-///   `SetWindowRgn` 之后这块区域从窗口上物理消失：不渲染、不挡鼠标、层 alpha
-///   管不到它，两窗的透明度彻底解耦。
+/// 标题栏窗上，而标题栏窗的正文区域虽然没画任何东西，GDI 未绘区域**并不透明**
+/// —— 正文窗半透明合成时透出的正是它，于是背景色的层 alpha 漏进了正文区。
+/// `SetWindowRgn` 之后这块区域从窗口上物理消失：不渲染、不挡鼠标、层 alpha
+/// 管不到它，两窗的透明度彻底解耦。
 ///
 /// 系统接管区域对象（无需 DeleteObject）；`WM_SIZE` 与开窗时都要重算。
 fn update_frame_region(hwnd: HWND) {
@@ -811,7 +815,7 @@ fn update_frame_region(hwnd: HWND) {
 /// 把标题栏窗与正文窗的 alpha 一起按当前配置刷一遍。
 ///
 /// ★ 两窗各自的系数不同（背景色 alpha vs 编辑区色 alpha），所以必须**成对**刷新：
-///   只刷一张就会在同一张便签上出现"标题栏比正文更透"这种没人要的效果。
+/// 只刷一张就会在同一张便签上出现"标题栏比正文更透"这种没人要的效果。
 fn apply_note_alpha(hwnd: HWND) {
     let Some(p) = state(hwnd) else { return };
     let st = unsafe { &*p };
@@ -862,8 +866,8 @@ fn apply_look(hwnd: HWND, cfg: Option<&NoteCfg>) {
 /// 把标题栏窗的置顶状态**同步给正文窗**。
 ///
 /// ★ owner 关系只保证"正文窗恒在标题栏窗之上"，**不能**替它决定是不是 topmost
-///   （它是独立顶层窗，有自己的 z 序）。不同步就会出现"标题栏在最上层、正文被别的
-///   窗口盖住"——这正是把一扇窗拆成两扇要还的债。
+/// （它是独立顶层窗，有自己的 z 序）。不同步就会出现"标题栏在最上层、正文被别的
+/// 窗口盖住"——这正是把一扇窗拆成两扇要还的债。
 fn sync_topmost(hwnd: HWND) {
     let Some(p) = state(hwnd) else {
         return;
@@ -892,7 +896,7 @@ fn sync_topmost(hwnd: HWND) {
 fn apply_to(hwnd: HWND, cfg: &NoteCfg) {
     apply_look(hwnd, Some(cfg));
     // ★ 两张窗的 alpha 都要按新配置刷：颜色 alpha 也可能刚变过（[`apply_note_alpha`]
-    //   读的是已写进 `WinState` 的镜像，所以顺序必须是"先 look 后 alpha"）。
+    // 读的是已写进 `WinState` 的镜像，所以顺序必须是"先 look 后 alpha"）。
     apply_note_alpha(hwnd);
 }
 
@@ -962,10 +966,10 @@ fn mix_color(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
 /// [`btn_glyph`]）。
 ///
 /// ★★★ 几何铁律（用户逐条挑刺后定案）：
-///   ① **横平竖直的笔画一律 `FillRect` + 显式矩形，不用 `LineTo`**——GDI 宽笔的端点
-///      会向右/下多铺一像素，笔画两端不对称。`RECT` 左闭右开：盖住 `[cx-a, cx+a]`
-///      得写 `left=cx-a, right=cx+a+1`；笔画本身偏在中心一格时两端再各让 1px。
-///   ② **斜线只允许 45°**（dx == dy），像素阶梯最干净、无锯齿。
+/// ① **横平竖直的笔画一律 `FillRect` + 显式矩形，不用 `LineTo`**——GDI 宽笔的端点
+/// 会向右/下多铺一像素，笔画两端不对称。`RECT` 左闭右开：盖住 `[cx-a, cx+a]`
+/// 得写 `left=cx-a, right=cx+a+1`；笔画本身偏在中心一格时两端再各让 1px。
+/// ② **斜线只允许 45°**（dx == dy），像素阶梯最干净、无锯齿。
 ///
 fn draw_icon(dc: HDC, r: RECT, which: u8, flags: u8, bg: [u8; 4], fg: [u8; 4]) {
     let active = btn_active(flags, which);
@@ -1025,8 +1029,8 @@ fn btn_active(flags: u8, which: u8) -> bool {
 /// 标题栏窗**允许上色**的矩形：标题栏那一条 + 左/右/底三条 1px 边环。
 ///
 /// ★★★ 正文区**整块不在其中** —— 那里归正文窗（[`BODY_CLASS`]）。标题栏窗一旦在正文区
-///   也铺一层底色，正文层半透明时它就会透上来，配出来的颜色比配置深一档
-///   （"明明设的是一个色，看着像两个"），而且**不报错**。
+/// 也铺一层底色，正文层半透明时它就会透上来，配出来的颜色比配置深一档
+/// （"明明设的是一个色，看着像两个"），而且**不报错**。
 /// ★ 它同时是单测的抓手："标题栏窗究竟有没有僭越到正文层"这件事只能算，不能看。
 fn frame_paint_rects(cw: i32, ch: i32) -> Vec<RECT> {
     // 收起态：整窗就剩标题栏那一条，画边环没意义（还会画到窗外）。
@@ -1073,9 +1077,9 @@ fn frame_paint_rects(cw: i32, ch: i32) -> Vec<RECT> {
 /// 标题栏：只在 [`frame_paint_rects`] 给出的范围里铺底，再逐个画按钮图标（见 [`draw_icon`]）。
 ///
 /// ★★★ 以前是**整张客户区先铺一遍底色**，现在不行了：正文是独立 layered 窗，标题栏窗
-///   在那块区域上色就会与它叠一遍（两张窗各自半透明 → 拿出双重底色）。
-///   现在只上"标题栏 + 1px 边环"，没上色的地方仍然是"透明黑"（layered 窗的本性），
-///   不会透出桌面，也不会抢正文的地盘。
+/// 在那块区域上色就会与它叠一遍（两张窗各自半透明 → 拿出双重底色）。
+/// 现在只上"标题栏 + 1px 边环"，没上色的地方仍然是"透明黑"（layered 窗的本性），
+/// 不会透出桌面，也不会抢正文的地盘。
 fn draw_titlebar(hwnd: HWND) {
     let Some(p) = state(hwnd) else { return };
     let st = unsafe { &*p };
@@ -1096,8 +1100,8 @@ fn draw_titlebar(hwnd: HWND) {
             let _ = SetBkColor(dc, bg);
             let _ = SetBkMode(dc, TRANSPARENT);
             // ★ 图标 / 文字的**最终色**：把文字色自带的 alpha 预混进底色（见 [`over`]——
-            //   层内不透光，这样处理与"文字独立半透明"等价）。不这么做，取色器里调文字
-            //   透明度依旧是"设了跟没设一个样"（GDI 直接丢掉 COLORREF 的第 4 个字节）。
+            // 层内不透光，这样处理与"文字独立半透明"等价）。不这么做，取色器里调文字
+            // 透明度依旧是"设了跟没设一个样"（GDI 直接丢掉 COLORREF 的第 4 个字节）。
             let ink = over(st.cfg.bg, st.cfg.text);
             // 每按钮一个**矢量状态图标**（悬停底纹 = 整个按钮矩形，按钮已占满栏高）。
             for which in [
@@ -1121,9 +1125,9 @@ fn draw_titlebar(hwnd: HWND) {
                     // 其余：现成符号字形。
                     let g = btn_glyph(st.flags, which);
                     // ★ 置顶状态靠**图钉姿态**区分。\u{1f4cc} 字形**天生斜躺**（针头朝左下）：
-                    //   未置顶 = 原生姿态直接画；已置顶 = 绕**按钮中心**视觉逆时针转
-                    //   45°，针头立直朝下。不用 lfEscapement——DrawTextW 布局按未旋转
-                    //   度量计算，旋转字形会整体漂出按钮；世界变换绕中心转，零漂移。
+                    // 未置顶 = 原生姿态直接画；已置顶 = 绕**按钮中心**视觉逆时针转
+                    // 45°，针头立直朝下。不用 lfEscapement——DrawTextW 布局按未旋转
+                    // 度量计算，旋转字形会整体漂出按钮；世界变换绕中心转，零漂移。
                     let tilted = which == BTN_TOP && st.flags & FLG_TOPMOST != 0;
                     let sym = symbol_font(17);
                     let sym_obj = HGDIOBJ(sym.0);
@@ -1140,7 +1144,7 @@ fn draw_titlebar(hwnd: HWND) {
                     let n = g.encode_utf16(&mut buf).len();
                     if tilted {
                         // ★ 立正姿态的视觉重心比 DT_VCENTER 的排版中心偏下 3px
-                        //   （字形斜边质量分布所致，用户实测），旋转前先上移。
+                        // （字形斜边质量分布所致，用户实测），旋转前先上移。
                         r.top -= 3;
                         r.bottom -= 3;
                         // 绕 (mx, my) 做**视觉逆时针** 45° 旋转：M = T·R·T⁻¹
@@ -1198,9 +1202,9 @@ fn draw_titlebar(hwnd: HWND) {
 /// 把键盘焦点交给 EDIT 子控件。
 ///
 /// ★ 便签"能不能打字"全看焦点在不在这个 EDIT 上：键盘消息永远发给焦点窗，而母窗自己
-///   不处理字符（`DefWindowProc` 也不会替子控件收字），焦点停在母窗 = 打不出第二个字。
-///   这几条路径都会被激活（点标题栏按钮后焦点回到母窗、点子窗、窗口被激活……），
-///   所以统一在这里补给 EDIT，别指望系统替我们记住。
+/// 不处理字符（`DefWindowProc` 也不会替子控件收字），焦点停在母窗 = 打不出第二个字。
+/// 这几条路径都会被激活（点标题栏按钮后焦点回到母窗、点子窗、窗口被激活……），
+/// 所以统一在这里补给 EDIT，别指望系统替我们记住。
 fn focus_edit(hwnd: HWND) {
     let Some(p) = state(hwnd) else { return };
     let st = unsafe { &*p };
@@ -1213,7 +1217,7 @@ fn focus_edit(hwnd: HWND) {
 /// 折叠这次该用的两个高度：**（要记住的高度，窗口的目标高度）**。
 ///
 /// ★ 抽成纯函数只为把"展开必须回到折叠前的高度"钉进单测。真机踩过：折叠过程自己派发的
-///   `WM_SIZE` 把记着的高度覆盖成 26，展开只能回到 `26.max(26+40) = 66`（220 → 26 → **66**）。
+/// `WM_SIZE` 把记着的高度覆盖成 26，展开只能回到 `26.max(26+40) = 66`（220 → 26 → **66**）。
 fn collapse_height(coll: bool, cur_h: i32, normal_h: i32) -> (i32, i32) {
     if coll {
         (cur_h.max(TITLE_H), TITLE_H)
@@ -1225,9 +1229,9 @@ fn collapse_height(coll: bool, cur_h: i32, normal_h: i32) -> (i32, i32) {
 /// 收起 / 展开。
 ///
 /// ★★★ 标志必须**在改尺寸之前**立好。`SetWindowPos` 会**同步**派发 `WM_SIZE`，
-///   `on_frame_resized` 正是靠 `FLG_COLLAPSED` 决定"要不要把 `normal_h` 记成当前高度"——
-///   标志若晚一步（旧代码放在函数末尾），折叠时 `normal_h` 就被同步改成的 26 覆盖，
-///   于是展开只能回到 `26.max(26+40) = 66`（真机实测 220 → 26 → **66**，回不去）。
+/// `on_frame_resized` 正是靠 `FLG_COLLAPSED` 决定"要不要把 `normal_h` 记成当前高度"——
+/// 标志若晚一步（旧代码放在函数末尾），折叠时 `normal_h` 就被同步改成的 26 覆盖，
+/// 于是展开只能回到 `26.max(26+40) = 66`（真机实测 220 → 26 → **66**，回不去）。
 fn set_collapsed(hwnd: HWND, coll: bool) {
     let Some(p) = state(hwnd) else { return };
     let st = unsafe { &mut *p };
@@ -1286,9 +1290,9 @@ fn on_frame_resized(hwnd: HWND) {
 /// 把正文窗贴到标题栏窗的正文区上（**屏幕坐标**）。
 ///
 /// ★★★ 拆成两窗的代价就在这里：以前 EDIT 是子窗体，移动/缩放由系统代劳；现在正文是
-///   独立顶层窗，必须自己跟上。`WM_WINDOWPOSCHANGED` 是唯一同时覆盖"移动 + 缩放 +
-///   层级变化"的消息，所以只在那一处调用 —— 分开钩 `WM_MOVE`/`WM_SIZE` 早晚漏一条
-///   （漏了就是"正文停在原地、标题栏跑了"）。
+/// 独立顶层窗，必须自己跟上。`WM_WINDOWPOSCHANGED` 是唯一同时覆盖"移动 + 缩放 +
+/// 层级变化"的消息，所以只在那一处调用 —— 分开钩 `WM_MOVE`/`WM_SIZE` 早晚漏一条
+/// （漏了就是"正文停在原地、标题栏跑了"）。
 fn layout_body(hwnd: HWND) {
     let Some(p) = state(hwnd) else { return };
     let st = unsafe { &*p };
@@ -1338,12 +1342,12 @@ extern "system" fn note_wndproc(
     unsafe {
         match msg {
             // 命中测试（WeNote/clsWindow 同款：完全自管，不借任何原生 chrome）：
-            //   ・四边 7px 内返回 HTLEFT/HTTOP/… —— 系统据此自动跑 resize 模态循环，
-            //     实现"拖边框线放大"，窗口本身仍是裸 WS_POPUP、无原生标题条；
-            //   ・标题栏非按钮区返回 HTCAPTION —— 拖动移动；有按钮则进 HTCLIENT 走点击；
-            //   ・正文区 HTCLIENT —— EDIT 子控件收鼠标，点进可打字（含中文 IME）。
-            //   lParam 低/高 16 位各是一个**有符号**屏幕坐标（不能当 POINT 读，POINT 是
-            //   32 位字段会把 x 吞进 y）。无边框 ⇒ 窗口矩形 == 客户区，坐标可直接用。
+            // ・四边 7px 内返回 HTLEFT/HTTOP/… —— 系统据此自动跑 resize 模态循环，
+            // 实现"拖边框线放大"，窗口本身仍是裸 WS_POPUP、无原生标题条；
+            // ・标题栏非按钮区返回 HTCAPTION —— 拖动移动；有按钮则进 HTCLIENT 走点击；
+            // ・正文区 HTCLIENT —— EDIT 子控件收鼠标，点进可打字（含中文 IME）。
+            // lParam 低/高 16 位各是一个**有符号**屏幕坐标（不能当 POINT 读，POINT 是
+            // 32 位字段会把 x 吞进 y）。无边框 ⇒ 窗口矩形 == 客户区，坐标可直接用。
             WM_NCHITTEST => {
                 const RB: i32 = 7; // 可拖边的命中宽度
                 const HT_CLIENT: isize = 1;
@@ -1369,10 +1373,10 @@ extern "system" fn note_wndproc(
                 let r = x >= w - RB;
                 let t = y < RB;
                 // ★ 收起态（整窗只剩标题栏高）底部**不做**缩放边：否则 ▾ 按钮下半截
-                //   全落在 HT_BOTTOM，点击变成拖高度，"展开"永远点不中（用户实测）。
+                // 全落在 HT_BOTTOM，点击变成拖高度，"展开"永远点不中（用户实测）。
                 let b = y >= h - RB && h > TITLE_H;
                 // ★ 锁定 = 位置也锁：全客户区 HTCLIENT，既不给 HTCAPTION（拖不动）
-                //   也不给 HT*EDGE（缩不了）。EDIT 子控件在正文区照常收鼠标（只读）。
+                // 也不给 HT*EDGE（缩不了）。EDIT 子控件在正文区照常收鼠标（只读）。
                 let code = if state(hwnd).map(|p| (*p).flags & FLG_LOCKED != 0) == Some(true) {
                     HT_CLIENT
                 } else if t && l {
@@ -1437,9 +1441,9 @@ extern "system" fn note_wndproc(
             // 按钮点击。
             //
             // ★★★ 坐标**必须**走 [`lparam_xy`]：就地写 `(lparam.0 as u16 as u32 >> 16)` 会
-            //   因为 `as` 优先级高于 `>>` 而恒为 0，于是 `hit_btn` 永远比不到任何按钮
-            //   （按钮矩形占满整条标题栏，y∈[0,TITLE_H)）—— 症状正是"标题栏只能拖，五个按钮全哑"。
-            //   顺带：正文区按下时把焦点递给 EDIT，点空白也不至于把焦点丢回母窗。
+            // 因为 `as` 优先级高于 `>>` 而恒为 0，于是 `hit_btn` 永远比不到任何按钮
+            // （按钮矩形占满整条标题栏，y∈[0,TITLE_H)）—— 症状正是"标题栏只能拖，五个按钮全哑"。
+            // 顺带：正文区按下时把焦点递给 EDIT，点空白也不至于把焦点丢回母窗。
             WM_LBUTTONDOWN | WM_LBUTTONUP => {
                 let (cx, cy) = lparam_xy(lparam);
                 if msg == WM_LBUTTONUP {
@@ -1511,26 +1515,26 @@ extern "system" fn note_wndproc(
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             // 焦点：两条路径都得把焦点送到 EDIT。
-            //   ・WM_ACTIVATE —— 窗口被激活（点窗口任意处、Alt+Tab 回来）；
-            //   ・WM_SETFOCUS —— 点标题栏按钮后焦点回到本窗。
+            // ・WM_ACTIVATE —— 窗口被激活（点窗口任意处、Alt+Tab 回来）；
+            // ・WM_SETFOCUS —— 点标题栏按钮后焦点回到本窗。
             //
             // ★★★ 激活时的聚焦**必须延迟**：真机探针（note_drag_probe）抓到的铁证是
-            //   「按下 → WM_NCHITTEST → WM_MOUSEACTIVATE(HTCAPTION) → WM_ACTIVATE」之后
-            //   WM_NCLBUTTONDOWN 再也没来 —— 旧代码在 WM_ACTIVATE 里**同步** SetFocus 到
-            //   正文窗里的 EDIT，而正文窗是另一张**顶层**窗，这一下把标题栏窗当场反激活
-            //   （WM_ACTIVATE wp=1 紧跟 wp=0），系统的标题点击派发链（按下 → NC 消息 →
-            //   SC_MOVE 模态循环）被自己人掐断，「按住标题栏拖不动」。单窗旧版 EDIT 是
-            //   同窗子控件，SetFocus 不跨顶层，所以从来没暴露。
-            //   现在只投一条延迟焦点消息；真正聚焦时若正处移动/缩放模态循环或透明度
-            //   弹窗开着，则跳过（拖动中抢焦会打断循环；弹窗抢焦会让它闪开即关）。
-            //   （EDIT 现在是**正文窗**的子控件，`WM_PARENTNOTIFY` 这条旧兜底因此收不到
-            //    了——好在 EDIT 所在的正文窗自己也会被打字之路正确聚焦。）
+            // 「按下 → WM_NCHITTEST → WM_MOUSEACTIVATE(HTCAPTION) → WM_ACTIVATE」之后
+            // WM_NCLBUTTONDOWN 再也没来 —— 旧代码在 WM_ACTIVATE 里**同步** SetFocus 到
+            // 正文窗里的 EDIT，而正文窗是另一张**顶层**窗，这一下把标题栏窗当场反激活
+            // （WM_ACTIVATE wp=1 紧跟 wp=0），系统的标题点击派发链（按下 → NC 消息 →
+            // SC_MOVE 模态循环）被自己人掐断，「按住标题栏拖不动」。单窗旧版 EDIT 是
+            // 同窗子控件，SetFocus 不跨顶层，所以从来没暴露。
+            // 现在只投一条延迟焦点消息；真正聚焦时若正处移动/缩放模态循环或透明度
+            // 弹窗开着，则跳过（拖动中抢焦会打断循环；弹窗抢焦会让它闪开即关）。
+            // （EDIT 现在是**正文窗**的子控件，`WM_PARENTNOTIFY` 这条旧兜底因此收不到
+            // 了——好在 EDIT 所在的正文窗自己也会被打字之路正确聚焦。）
             WM_ACTIVATE => {
                 let r = DefWindowProcW(hwnd, msg, wparam, lparam);
                 if (wparam.0 & 0xFFFF) != WA_INACTIVE {
                     let _ = PostMessageW(Some(hwnd), WM_APP_NOTE_FOCUS, WPARAM(0), LPARAM(0));
                     // ★ 自愈：置顶态被系统/别的窗口挤掉时，激活瞬间重断一次
-                    //   （WS_EX_TOPMOST 读不回来，只能靠标志重放）。
+                    // （WS_EX_TOPMOST 读不回来，只能靠标志重放）。
                     if let Some(pp) = state(hwnd) {
                         if (*pp).flags & FLG_TOPMOST != 0 {
                             let _ = SetWindowPos(
@@ -1549,10 +1553,10 @@ extern "system" fn note_wndproc(
                 r
             }
             // 延迟聚焦（见 WM_ACTIVATE 的注释）。三个让路条件，缺一不可：
-            //   ・模态循环中 —— 抢焦 = 反激活 = 移动/缩放循环中途夭折；
-            //   ・左键按住 —— 积压的延迟消息若在"按下→派发"的窗口内被处理，
-            //     同样会把激活状态打掉，`WM_NCLBUTTONDOWN` 就再也不投了（探针实证）；
-            //   ・弹窗开着 —— 抢焦会触发它的 WM_KILLFOCUS，"点开即关"。
+            // ・模态循环中 —— 抢焦 = 反激活 = 移动/缩放循环中途夭折；
+            // ・左键按住 —— 积压的延迟消息若在"按下→派发"的窗口内被处理，
+            // 同样会把激活状态打掉，`WM_NCLBUTTONDOWN` 就再也不投了（探针实证）；
+            // ・弹窗开着 —— 抢焦会触发它的 WM_KILLFOCUS，"点开即关"。
             WM_APP_NOTE_FOCUS => {
                 let btn_down = GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0;
                 if !thread_in_modal_loop() && !btn_down {
@@ -1565,16 +1569,16 @@ extern "system" fn note_wndproc(
             }
             WM_SETFOCUS => {
                 // ★★★ 与 WM_ACTIVATE 同理：**同步** SetFocus(EDIT) 会把激活权交回正文窗
-                //   （EDIT 在另一张顶层窗里），标题点击派发链当场被打断（探针实证：
-                //   WM_SETFOCUS 紧跟 WM_ACTIVATE(0→1)，随后 WM_NCLBUTTONDOWN 消失）。
-                //   一律走延迟消息，让点击先走完自己的派发。
+                // （EDIT 在另一张顶层窗里），标题点击派发链当场被打断（探针实证：
+                // WM_SETFOCUS 紧跟 WM_ACTIVATE(0→1)，随后 WM_NCLBUTTONDOWN 消失）。
+                // 一律走延迟消息，让点击先走完自己的派发。
                 let r = DefWindowProcW(hwnd, msg, wparam, lparam);
                 let _ = PostMessageW(Some(hwnd), WM_APP_NOTE_FOCUS, WPARAM(0), LPARAM(0));
                 r
             }
-            // 滚轮：**不做事**（2026-09-29 用户口径——透明度弹窗上的滚轮与标题栏
-            //   Ctrl+滚轮都删了：拖动条已直观可调，滚轮档与"正文滚轮调字号"的心智
-            //   冲突、有误触风险）。吞掉即可，别转 DefWindowProc（滚动无关）。
+            // 滚轮：**不做事**（用户口径——透明度弹窗上的滚轮与标题栏
+            // Ctrl+滚轮都删了：拖动条已直观可调，滚轮档与"正文滚轮调字号"的心智
+            // 冲突、有误触风险）。吞掉即可，别转 DefWindowProc（滚动无关）。
             WM_MOUSEWHEEL => {
                 // 刻意吞掉：标题栏不再支持滚轮调透明度（见上注释）。
                 LRESULT(0)
@@ -1586,7 +1590,7 @@ extern "system" fn note_wndproc(
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             // EDIT 的配色（`WM_CTLCOLOREDIT`）已经随 EDIT 一起搬到正文窗去了，见
-            //   `body_wndproc` —— 本窗不再有子 EDIT，这段如果留着就是死代码。
+            // `body_wndproc` —— 本窗不再有子 EDIT，这段如果留着就是死代码。
             // 关闭：锁定态**直接吞掉**（用户定案：锁定 = 不可关，不再弹二次确认）。
             WM_CLOSE => {
                 let locked = state(hwnd).map(|p| (*p).flags & FLG_LOCKED != 0) == Some(true);
@@ -1598,8 +1602,8 @@ extern "system" fn note_wndproc(
             // 释放状态（含背景画刷）。
             WM_NCDESTROY => {
                 // 先把可能开着的「透明度」弹窗收掉：它是本窗的 owned 窗，理论上下一步
-                //   系统也会连它一起销毁，但那样它的 `WM_NCDESTROY` 会反过来访问一个
-                //   已经释放的 `WinState`。先销毁 = 收尾永远是我主导。
+                // 系统也会连它一起销毁，但那样它的 `WM_NCDESTROY` 会反过来访问一个
+                // 已经释放的 `WinState`。先销毁 = 收尾永远是我主导。
                 if let Some(p) = state(hwnd) {
                     if let Some(h) = (*p).popup.take() {
                         let _ = DestroyWindow(h);
@@ -1653,8 +1657,8 @@ fn on_btn(hwnd: HWND, which: u8) {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                 );
                 // ★ GWL_EXSTYLE **读不出** WS_EX_TOPMOST（Win32 文档明言该样式不可
-                //   检索，读回恒 0）—— 不能拿它当"真实状态"。以 SetWindowPos 返回值
-                //   为准：失败就回滚标志，图标与实际永不失步。
+                // 检索，读回恒 0）—— 不能拿它当"真实状态"。以 SetWindowPos 返回值
+                // 为准：失败就回滚标志，图标与实际永不失步。
                 if SetWindowPos(
                     hwnd,
                     Some(if st.flags & FLG_TOPMOST != 0 {
@@ -1681,7 +1685,7 @@ fn on_btn(hwnd: HWND, which: u8) {
                     return;
                 }
                 // 弹出 / 收起拖动条（toggle）。★ 先把 `st` 这段可变借用收掉
-                //   （`open_alpha_popup` 自己要拿 `WinState`，不能抱着借用来开）。
+                // （`open_alpha_popup` 自己要拿 `WinState`，不能抱着借用来开）。
                 let _ = st;
                 open_alpha_popup(hwnd);
             }
@@ -1719,8 +1723,8 @@ fn on_btn(hwnd: HWND, which: u8) {
 /// 正文窗的窗口过程：它是 EDIT 的母窗，负责编辑区配色 + 接住 Ctrl+滚轮（改字号）。
 ///
 /// ★ 为什么需要这层壳：正文区必须是一张**独立 layered 窗**（才有自己的 alpha），而 EDIT
-///   又必须是某个窗的子控件（才有 IME / 焦点 / `WM_CTLCOLOREDIT`）。壳只做转发与配色，
-///   不画任何东西（正文区里的一切都是 EDIT 画的）。
+/// 又必须是某个窗的子控件（才有 IME / 焦点 / `WM_CTLCOLOREDIT`）。壳只做转发与配色，
+/// 不画任何东西（正文区里的一切都是 EDIT 画的）。
 extern "system" fn body_wndproc(
     hwnd: HWND,
     msg: u32,
@@ -1749,17 +1753,17 @@ extern "system" fn body_wndproc(
                 LRESULT(0)
             }
             // 编辑区配色（**wParam 才是 HDC，lParam 是控件 HWND** —— 与直觉相反，且与
-            //   `WM_NCHITTEST`/`WM_LBUTTON*` 那批"坐标在 lParam"的习惯正好反过来）。
-            //   把 lParam 当 DC 用时 `SetBkColor`/`SetTextColor`/`SetBkMode` 全都静默失败
-            //   （句柄非法，不报错）—— 于是只有**返回的画刷**生效，表现极具迷惑性：
-            //     ・整块背景看着是对的（擦除用了我们的 bg 画刷）；
-            //     ・但 **EDIT 画文本行时用默认白底**，深底便签上就是"正文顶部一条白"，
-            //       文字色也回落到默认黑 —— 用户报的"颜色不统一"正是这一条。
-            //   真机像素判据（探针 v11/v12/v13）：白条 = 便签内 y=28..47（EDIT 内 y=2..21），
-            //   每行文本一条、跟着 EDIT 走、隐藏 EDIT 即消失。
+            // `WM_NCHITTEST`/`WM_LBUTTON*` 那批"坐标在 lParam"的习惯正好反过来）。
+            // 把 lParam 当 DC 用时 `SetBkColor`/`SetTextColor`/`SetBkMode` 全都静默失败
+            // （句柄非法，不报错）—— 于是只有**返回的画刷**生效，表现极具迷惑性：
+            // ・整块背景看着是对的（擦除用了我们的 bg 画刷）；
+            // ・但 **EDIT 画文本行时用默认白底**，深底便签上就是"正文顶部一条白"，
+            // 文字色也回落到默认黑 —— 用户报的"颜色不统一"正是这一条。
+            // 真机像素判据（探针 v11/v12/v13）：白条 = 便签内 y=28..47（EDIT 内 y=2..21），
+            // 每行文本一条、跟着 EDIT 走、隐藏 EDIT 即消失。
             // ★ 只读 / 禁用的 EDIT 发的是 **WM_CTLCOLORSTATIC**（不是 CTLCOLOREDIT）——
-            //   不接管的话 DefWindowProc 回 COLOR_3DFACE（240,240,240）灰白，锁定态
-            //   编辑区整块变浅。两条消息共用同一套配色。
+            // 不接管的话 DefWindowProc 回 COLOR_3DFACE（240,240,240）灰白，锁定态
+            // 编辑区整块变浅。两条消息共用同一套配色。
             WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
                 if let Some(bp) = body_state(hwnd) {
                     let frame = (*bp).frame;
@@ -1780,7 +1784,7 @@ extern "system" fn body_wndproc(
                 LRESULT(0)
             }
             // 回收挂在 GWLP_USERDATA 上的 Box<BodyState>：没有这一支，每张便签关一次
-            // 就漏一个堆块（泄露审计 2026-09-30）。清掉指针防重入。
+            // 就漏一个堆块（泄露审计 ）。清掉指针防重入。
             WM_NCDESTROY => {
                 let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut BodyState;
                 if !p.is_null() {
@@ -1804,7 +1808,7 @@ type RawWndProc =
 /// EDIT 控件的子类过程：**只做一件事** —— 把 Ctrl+滚轮交给正文窗。
 ///
 /// ★ EDIT 会把滚轮当"滚动正文"吃掉；它的母窗现在是正文窗（顶层），再没有
-///   `DefWindowProc` 替我们往上层转发。不转这一手，Ctrl+滚轮改字号就废了。
+/// `DefWindowProc` 替我们往上层转发。不转这一手，Ctrl+滚轮改字号就废了。
 extern "system" fn edit_wndproc(
     hwnd: HWND,
     msg: u32,
@@ -1873,7 +1877,7 @@ fn alpha_from_x(x: i32) -> u32 {
     let t = popup_track_rect();
     let span = (t.right - t.left).max(1) as f32;
     // ★ +0.5：按**像素中心**映射。不留这个偏移，拖到轨道最右端只能到 99（差一格），
-    //   用户一定会来报"拖到底也不是 100"。
+    // 用户一定会来报"拖到底也不是 100"。
     let f = (((x - t.left) as f32 + 0.5) / span).clamp(0.0, 1.0);
     let v = NOTE_ALPHA_MIN as f32 + f * (NOTE_ALPHA_MAX - NOTE_ALPHA_MIN) as f32;
     v.round()
@@ -1952,8 +1956,8 @@ extern "system" fn alpha_popup_wndproc(
                 let _ = ReleaseCapture();
                 LRESULT(0)
             }
-            // ★ 滚轮调节已删（2026-09-29 用户口径）：拖动条已直观可调，且便签正文
-            //   滚轮另有"调字号"语义，弹窗上再挂一份既重复又有误触风险。
+            // ★ 滚轮调节已删（用户口径）：拖动条已直观可调，且便签正文
+            // 滚轮另有"调字号"语义，弹窗上再挂一份既重复又有误触风险。
             WM_KEYDOWN => {
                 let k = wparam.0 as u32;
                 if k == VK_ESCAPE.0 as u32 || k == VK_RETURN.0 as u32 {
@@ -2123,8 +2127,8 @@ mod tests {
     #[test]
     fn alpha_clamped_10_100() {
         // ★ 走**真函数**（`layered_alpha`），不再就地复算一遍公式：复算的那份改了
-        //   实现不会红，等于给错了的换算发通行证（踩过：旧用例算的是整除 127，
-        //   真函数四舍五入是 128）。
+        // 实现不会红，等于给错了的换算发通行证（踩过：旧用例算的是整除 127，
+        // 真函数四舍五入是 128）。
         for (v, want) in [(10u32, 26u8), (50, 128), (100, 255)] {
             let a = layered_alpha(v, 255);
             assert_eq!(a, want, "总不透明度 {v}（颜色完全不透明）换算不符");
@@ -2134,7 +2138,7 @@ mod tests {
         assert_eq!(layered_alpha(9999, 255), 255);
     }
 
-    /// ★ 用户口径（2026-09-27）：**最终不透明度 = 总不透明度 × 颜色的不透明度**。
+    /// ★ 用户口径：**最终不透明度 = 总不透明度 × 颜色的不透明度**。
     ///
     /// 这不是"两个旋钮各自有效"就完事——必须真的是**相乘**：只让后者生效（旧 bug）
     /// 或只让前者生效，都会让另一半变成摆设。
@@ -2163,7 +2167,7 @@ mod tests {
             "总不透明度单调"
         );
         // ⑤ 颜色 alpha = 0 → 夹到 1：`LWA_ALPHA = 0` 是"整张窗彻底不可见"，
-        //    用户会以为便签崩了，宁可留 1/255。
+        // 用户会以为便签崩了，宁可留 1/255。
         assert_eq!(layered_alpha(100, 0), 1, "全透色也要留一点可见性");
     }
 
@@ -2251,7 +2255,7 @@ mod tests {
         assert_eq!(alpha_from_x(t.left - 50), NOTE_ALPHA_MIN);
         assert_eq!(alpha_from_x(t.right + 50), NOTE_ALPHA_MAX);
         assert_eq!(alpha_from_x(0), NOTE_ALPHA_MIN);
-        // x ↔ 值 往返一致（滑块画的位置必须就是点下时得到的值，差 1px 以内）。
+        // x ↔ 值往返一致（滑块画的位置必须就是点下时得到的值，差 1px 以内）。
         for v in [10u32, 25, 50, 73, 90, 100] {
             let x = thumb_x(v);
             assert!(
@@ -2273,7 +2277,7 @@ mod tests {
     fn collapse_restores_the_height_it_was_before() {
         // 220 → 折叠(记 220) → 展开必须回到 220。
         // ★ 旧代码的失败形态：折叠时 WM_SIZE 把记着的高度覆盖成 26，
-        //   展开就只能回到 26.max(26+40) = 66。
+        // 展开就只能回到 26.max(26+40) = 66。
         let (remember, target) = collapse_height(true, 220, DEFAULT_H);
         assert_eq!(
             (remember, target),
@@ -2287,7 +2291,7 @@ mod tests {
     #[test]
     fn ctl_color_puts_dc_in_wparam() {
         // ★ 反直觉但必须如此：DC 在 wParam、控件 HWND 在 lParam。
-        //   取反的话 SetBkColor 全部静默失败 → 深底便签上"正文顶部一条白"。
+        // 取反的话 SetBkColor 全部静默失败 → 深底便签上"正文顶部一条白"。
         let dc = 0x1234usize;
         let edit = 0xABCDusize;
         let (got_dc, got_hwnd) = ctl_color_parts(WPARAM(dc), LPARAM(edit as isize));
@@ -2298,7 +2302,7 @@ mod tests {
     #[test]
     fn lparam_xy_unpacks_signed_coords() {
         // 三条：屏内正值、负坐标（多显示器左上象限）、以及"曾经踩的那个"
-        //   错写 `(lparam.0 as u16 as u32 >> 16)` —— 它对**任何** lParam 都给 y=0。
+        // 错写 `(lparam.0 as u16 as u32 >> 16)` —— 它对**任何** lParam 都给 y=0。
         let pack = |x: i32, y: i32| LPARAM(((y as u16 as isize) << 16) | (x as u16 as isize));
         assert_eq!(lparam_xy(pack(120, 13)), (120, 13));
         assert_eq!(lparam_xy(pack(-40, -7)), (-40, -7));
@@ -2312,7 +2316,7 @@ mod tests {
     #[test]
     fn every_titlebar_button_is_hittable_at_its_center() {
         // ★ 守卫发生过一次的真 bug：WM_LBUTTONUP 里把 y 拆错成 0，于是五个按钮一个都
-        //   点不中。这里取**每个按钮自己的矩形中心**喂给 `hit_btn`，逐个断言命中。
+        // 点不中。这里取**每个按钮自己的矩形中心**喂给 `hit_btn`，逐个断言命中。
         let cw = 272;
         for b in [
             BTN_ADD,
@@ -2377,7 +2381,7 @@ mod tests {
 
     #[test]
     fn hit_btn_geometry_right_aligned() {
-        // 四个右侧按钮从右往左排：× 最右，置 最左。
+        // 四个右侧按钮从右往左排：× 最右，置最左。
         let cw = 272;
         let close = btn_rect(cw, BTN_CLOSE);
         let top = btn_rect(cw, BTN_TOP);

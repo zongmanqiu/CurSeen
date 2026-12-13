@@ -1,12 +1,13 @@
 //! 配置读写。文件位置：`<程序目录>/config.json`（便携化，见 `core::paths`）。
 //!
 //! 三个必须保持不变的性质（否则用户升级时会丢配置）：
-//!   1. 字段名与 Python 版**完全一致**（snake_case）
-//!   2. 缺失字段用 `#[serde(default)]` 补默认值 → 老配置文件能直接读
-//!   3. 未知字段**忽略**（不报错）→ 不加 `#[serde(deny_unknown_fields)]`
+//! 1. 字段名与 Python 版**完全一致**（snake_case）
+//! 2. 缺失字段用 `#[serde(default)]` 补默认值 → 老配置文件能直接读
+//! 3. 未知字段**忽略**（不报错）→ 不加 `#[serde(deny_unknown_fields)]`
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -24,23 +25,25 @@ mod sections;
 mod store;
 use defaults::*;
 pub use defaults::{
-    auto_bitrate_kbps, GifSettings, DEFAULT_BITRATE, DEFAULT_GIF_LONG_EDGE, DEFAULT_MIC_DENOISE,
-    DEFAULT_PIN_RING_CAP, GIF_FPS_LABELS, GIF_FPS_VALUES, GIF_MAX_LONG_EDGE, GIF_SIZE_LABELS,
-    GIF_SIZE_LONG_EDGE, MIC_DENOISE_LABELS, MIC_DENOISE_VALUES, PIN_CAP_LABELS, PIN_CAP_VALUES,
-    RECORD_BITRATE_KBPS, RECORD_BITRATE_LABELS, RECORD_BITRATE_LEGACY_INDEX, RECORD_BITRATE_VALUES,
-    RECORD_FPS_LABELS, RECORD_FPS_VALUES, RECORD_HARDWARE_LABELS, RECORD_RESOLUTION_LABELS,
-    RECORD_RESOLUTION_LONG_EDGE,
+    auto_bitrate_kbps, GifSettings, BORDER_MODE_LABELS, BORDER_MODE_VALUES, DEFAULT_BITRATE,
+    DEFAULT_GIF_LONG_EDGE, DEFAULT_MIC_DENOISE, DEFAULT_PIN_RING_CAP, GIF_FPS_LABELS,
+    GIF_FPS_VALUES, GIF_MAX_LONG_EDGE, GIF_SIZE_LABELS, GIF_SIZE_LONG_EDGE, MIC_DENOISE_LABELS,
+    MIC_DENOISE_VALUES, PIN_CAP_LABELS, PIN_CAP_VALUES, RECORD_BITRATE_KBPS, RECORD_BITRATE_LABELS,
+    RECORD_BITRATE_LEGACY_INDEX, RECORD_BITRATE_VALUES, RECORD_FPS_LABELS, RECORD_FPS_VALUES,
+    RECORD_HARDWARE_LABELS, RECORD_RESOLUTION_LABELS, RECORD_RESOLUTION_LONG_EDGE,
 };
 pub use sections::{
-    default_card_expanded, AudioRecordSettings, ButtonRippleCfg, ButtonSoundCfg, ClipPanelGeom,
-    ClipSettings, DrawingHotkeys, DrawingSettings, GeneralSettings, GlobalSettings, HotkeySettings,
-    KeyDisplaySettings, LiveLayerSettings, LiveMode, MagnifierFullscreenSettings,
-    MagnifierPipSettings, NoteSettings, OverlaySettings, ParamValue, Pen, RecordSettings,
-    ScreenshotSettings, TimerSettings, TrailDetail, TrailSettings, UiSettings,
-    VirtualKeyboardSettings, CARD_IDS, CLIP_ENTRIES_LABELS, CLIP_ENTRIES_VALUES,
-    FULLSCREEN_ZOOM_MAX, FULLSCREEN_ZOOM_MIN, NOTE_ALPHA_MAX, NOTE_ALPHA_MIN, NOTE_FONT_MAX,
-    NOTE_FONT_MIN, PIP_PANEL_MAX, PIP_PANEL_MIN, PIP_ZOOM_MAX, PIP_ZOOM_MIN, TIMER_DURATION_MAX,
-    TIMER_DURATION_MIN, TIMER_FONT_MAX, TIMER_FONT_MIN, TIMER_OFFSET_MAX, TIMER_OFFSET_MIN,
+    default_card_expanded, default_keyboard_pet_width_pct, default_pet_live, AudioRecordSettings, ButtonRippleCfg,
+    ButtonSoundCfg, ClipPanelGeom, ClipSettings, DrawingHotkeys, DrawingSettings, GeneralSettings,
+    GlobalSettings, HotkeySettings, KeyDisplaySettings, KeyboardPetSettings, LiveLayerSettings,
+    LiveMode, MagnifierFullscreenSettings, MagnifierPipSettings, NoteSettings, OverlaySettings,
+    ParamValue, Pen, RecordSettings, ScreenshotSettings, TimerSettings, TrailDetail, TrailSettings,
+    UiSettings, VirtualKeyboardSettings, CARD_IDS, CLIP_ENTRIES_LABELS, CLIP_ENTRIES_VALUES,
+    FULLSCREEN_ZOOM_MAX, FULLSCREEN_ZOOM_MIN, KEYBOARD_PET_DEFAULT_KEY_RADIUS,
+    KEYBOARD_PET_KEY_FONT_RATIO_DEFAULT, NOTE_ALPHA_MAX,
+    NOTE_ALPHA_MIN, NOTE_FONT_MAX, NOTE_FONT_MIN, PIP_PANEL_MAX, PIP_PANEL_MIN, PIP_ZOOM_MAX,
+    PIP_ZOOM_MIN, TIMER_DURATION_MAX, TIMER_DURATION_MIN, TIMER_FONT_MAX, TIMER_FONT_MIN,
+    TIMER_OFFSET_MAX, TIMER_OFFSET_MIN,
 };
 pub use store::{
     StoreSettings, UpdateSettings, DEFAULT_STORE_GITEE_URL, DEFAULT_STORE_GITHUB_URL,
@@ -50,14 +53,33 @@ pub use store::{
 /// 父目录 fsync 的实现，由 `platform` 在启动时注册（见 [`Config::save`] 第 ④ 步）。
 ///
 /// ★ 用注入而不是直接调 `platform::win_util::sync_dir`：依赖方向是
-///   `core ← platform`，`core` 反向引用 `platform` 就是分层违规（AGENTS.md 第三节）。
-///   抓屏那条路（`core::backdrop::Backdrop::capture` 收一个抓屏函数）是同一个手法。
+/// `core ← platform`，`core` 反向引用 `platform` 就是分层违规（AGENTS.md 第三节）。
+/// 抓屏那条路（`core::backdrop::Backdrop::capture` 收一个抓屏函数）是同一个手法。
 /// 未注册时（单测 / 平台未提供）跳过该步——见 `save` 里的说明。
 static DIR_SYNC: OnceLock<fn(&Path) -> bool> = OnceLock::new();
 
 /// 注册父目录 fsync 实现。幂等：重复注册保留**先注册**的那个（钩子只应有一个实现）。
 pub fn set_dir_sync(f: fn(&Path) -> bool) {
     let _ = DIR_SYNC.set(f);
+}
+
+/// 配置只读标志：读取失败且重试耗尽后置位，进程存活期内所有 `save()` 跳过写盘。
+///
+/// ★ 为什么需要：`Config::load()` 的"读取失败"（文件被同步盘/杀软短暂独占、权限不足）
+/// 返回 `Err`，而 `lib.rs` 入口可以对它 `unwrap_or_default()` 回落成出厂值。若照常
+/// `save()`，这份**没有迁移标记**的出厂值会覆盖用户原配置且不留备份。置位本标志后，
+/// 本次进程以"只读模式"运行：内存里用回落的默认配置，但绝不写盘，用户的原文件保持原样。
+/// 与 [`DIR_SYNC`] 同为进程级、只增不减（一旦读失败，本次会话就不再信任写盘）。
+static CONFIG_READ_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// 置位只读模式（读取失败耗尽重试时调用）。幂等。
+pub fn set_config_read_only() {
+    CONFIG_READ_ONLY.store(true, Ordering::Relaxed);
+}
+
+/// 当前是否处于配置只读模式。
+pub fn config_read_only() -> bool {
+    CONFIG_READ_ONLY.load(Ordering::Relaxed)
 }
 
 /// 测试用：钩子是否已注册（避免测试之间互相污染时无法判因）。
@@ -80,7 +102,7 @@ pub struct Config {
     pub key_display: KeyDisplaySettings,
     #[serde(default)]
     pub drawing: DrawingSettings,
-    /// 截图与贴图（屏幕页顶层卡之一；原「录制」页，2026-09-25 重排）。
+    /// 截图与贴图（屏幕页顶层卡之一；原「录制」页，重排）。
     #[serde(default)]
     pub screenshot: ScreenshotSettings,
     /// 视频录制（屏幕页顶层卡之三；原「屏幕录制」）。
@@ -93,9 +115,19 @@ pub struct Config {
     /// 各效果按路由表决定画进桌面 / 直播 / 两者。
     #[serde(default)]
     pub live: LiveLayerSettings,
+    /// 键盘桌宠的直播捕获设置（独立于虚拟键盘的 `live`）。
+    /// 出厂 = 桌面模式（不改现有行为）；端口默认 8766，与键盘的 8765 分开，
+    /// 两路浏览器源可同时开而互不抢端口。老配置缺此字段时由 serde 补默认。
+    #[serde(default = "default_pet_live")]
+    pub pet_live: LiveLayerSettings,
     /// 虚拟键盘（「键盘」页，与击键回显并列）。
     #[serde(default)]
     pub virtual_keyboard: VirtualKeyboardSettings,
+    /// 键盘桌宠（PNG 图层式形象 + 小键盘，独立模块；与 `virtual_keyboard` 并列）。
+    /// 旧键 `desk_pet` 由 `persist::migrate_keyboard_pet_namespace` 在 JSON 层搬过来，
+    /// alias 只作二次兜底（例如测试直接反序列化老 JSON）。
+    #[serde(default, alias = "desk_pet")]
+    pub keyboard_pet: KeyboardPetSettings,
     /// 击键音效（「键盘」页）：按键时按 Lua 脚本选定的音效发声。
     #[serde(default)]
     pub key_sound: KeySoundSettings,
@@ -108,7 +140,7 @@ pub struct Config {
     pub ui: UiSettings,
     #[serde(default)]
     pub global: GlobalSettings,
-    /// 放大镜·画中画（独立原生模块，放屏幕页；原「其它」页，2026-09-25 重排）。
+    /// 放大镜·画中画（独立原生模块，放屏幕页；原「其它」页，重排）。
     #[serde(default)]
     pub magnifier_pip: MagnifierPipSettings,
     /// 放大镜·全屏放大（同一底层的另一种形态，与画中画互斥；放屏幕页）。
@@ -125,13 +157,13 @@ pub struct Config {
     /// 本体更新清单：两条 `update.json` 地址；选中源跟随 [`StoreSettings::source`]。
     #[serde(default)]
     pub update: UpdateSettings,
-    /// 便签（「工具」页顶层卡，2026-09-25 重排）。
+    /// 便签（「工具」页顶层卡，重排）。
     #[serde(default)]
     pub sticky_note: NoteSettings,
     /// 剪贴板历史（「工具」页顶层卡）。独立原生 Win32 面板窗 + 后台监听。
     #[serde(default)]
     pub clipboard: ClipSettings,
-    /// ★ 一次性迁移标记（2026-09-25）：8 位颜色串已统一为 `#RRGGBBAA`。
+    /// ★ 一次性迁移标记：8 位颜色串已统一为 `#RRGGBBAA`。
     ///
     /// 此前写盘的是 `#AARRGGBB`，与取色器 / Lua 脚本 / `[R,G,B,A]` 数组三处对不上
     /// （`#FF000040` 被读成不透明深蓝、`#00FFCCBF` 被读成全透明）。升级时 [`Config::load`]
@@ -151,9 +183,9 @@ pub struct Config {
 impl Config {
     /// 画中画放大是否**在屏运行**：勾选（载入）× 快捷键激活，两者同时为真。
     ///
-    /// ★ 2026-09-26 用户口径：面板勾选只是"载入模块"，真正上屏只能靠启停快捷键。
-    ///   所有帧门/渲染/滚轮武装的判据一律用本函数，**不要**直读 `enabled`——
-    ///   那会把"勾了但还没按键"误当成"在屏"。
+    /// ★ 用户口径：面板勾选只是"载入模块"，真正上屏只能靠启停快捷键。
+    /// 所有帧门/渲染/滚轮武装的判据一律用本函数，**不要**直读 `enabled`——
+    /// 那会把"勾了但还没按键"误当成"在屏"。
     pub fn pip_running(&self) -> bool {
         self.magnifier_pip.enabled && self.magnifier_pip.active
     }
@@ -175,7 +207,7 @@ pub struct LuaExtSettings {
     /// 每脚本参数表：`params[脚本id][参数key] = 值`。
     #[serde(default)]
     pub params: HashMap<String, HashMap<String, Value>>,
-    /// ★ 脚本页**常驻运行列表**（2026-09-27 起：不止 `composite`——`scripts/` 下任何
+    /// ★ 脚本页**常驻运行列表**（不止 `composite`——`scripts/` 下任何
     /// 可运行脚本（含 `role="effect"`、未声明 role 的）开关打开都落这里）。
     ///
     /// 用户在 `scripts/` 放脚本（拖尾 + 点击声音 + …同时实现，或直接复制一份特效脚本），
@@ -183,7 +215,7 @@ pub struct LuaExtSettings {
     /// 空表不落盘（skip_serializing_if），出厂数据零冗余；参数仍存 `params[id]`。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub composite_active: Vec<String>,
-    /// ★ image 脚本**启用列表**（2026-09-27 用户口径：`scripts/` 下每个脚本都要有开关）。
+    /// ★ image 脚本**启用列表**（用户口径：`scripts/` 下每个脚本都要有开关）。
     ///
     /// 这一族是贴图右键「脚本」里的**手动动作**：开关打开 = 菜单里出现这一条，
     /// 关掉 = 收起（不留空条目）。出厂为空（与"所有脚本出厂全关"同口径），所以首次
@@ -206,7 +238,7 @@ impl LuaExtSettings {
     }
 
     /// 这个脚本的开关是否**打开**（不看 role）。★ 脚本热键派发的**唯一**判据入口
-    /// （2026-09-30：卡片开关关着时热键还能跑脚本，是因为派发侧只看 `params[id].hotkey`、
+    /// （卡片开关关着时热键还能跑脚本，是因为派发侧只看 `params[id].hotkey`、
     /// 从不查启用列表）。
     ///
     /// 为什么不走 [`Self::role_is_active`]：那要先知道 role，而 role 得扫 Lua 目录
@@ -229,12 +261,12 @@ impl LuaExtSettings {
         self.role_list(role).iter().any(|x| x == id)
     }
 
-    /// 该 role 的启用列表。★ 落点映射（2026-09-27 起放宽）：
+    /// 该 role 的启用列表。★ 落点映射（放宽）：
     /// - `image` → `image_active`（菜单可见性，语义独立）；
     /// - `keysound` → **无落点**（击键音效由键盘页 `key_sound.script` 专属管理，不走开关列表）；
     /// - **其它一切 role（`composite`/`effect`/未来新 role）→ `composite_active`**
-    ///   （常驻运行列表）。这样"往 `scripts/` 复制任何特效脚本"都有开关可开——
-    ///   `scripts/fireflies`（`role="effect"`）与 `scripts/composite_demo` 同一落点。
+    /// （常驻运行列表）。这样"往 `scripts/` 复制任何特效脚本"都有开关可开——
+    /// `scripts/fireflies`（`role="effect"`）与 `scripts/composite_demo` 同一落点。
     ///
     /// 列表本身就带语义，取长度/查成员都用它，避免调用方 `match role` 再抄一遍判据。
     pub fn role_list(&self, role: &str) -> &[String] {
@@ -271,7 +303,7 @@ impl LuaExtSettings {
 /// `ctx` 按 `role="keysound"` 打包：
 /// - `ctx.key`：与击键回显一致的键名（`KeyCode::display_name`）；
 /// - `ctx.mods`：`{ ctrl=bool, alt=bool, shift=bool, win=bool }`；
-/// - `ctx.repeated`：是否长按自动重复；`ctx.dt`：距上次按键时长；
+/// - `ctx.repeated`：是否长按自动重复；`ctx.dt`：距上次 KeyDown 的毫秒数（首键为 0）；
 /// - `ctx.sounds`：宿主扫「音效文件夹」得到的音频文件名列表（`{"a.wav",…}`）。
 ///
 /// 返回值语义：`ctx.sounds` 里的**文件名**（或它的**索引**）→ 播放它；
@@ -290,17 +322,17 @@ pub struct KeySoundSettings {
     pub volume: u8,
     /// 默认音（兜底）：脚本 `run` 返回 `nil` 时播这个。存**文件名**，解析顺序
     /// 便携相对 → `assets/Sounds/`（出厂 `click3` 就在鼠标点击音效目录里）。
-    /// ★ 2026-09-25 起面板不再有这一行（脚本参数里的 `file` 浏览按钮取代了它），
+    /// ★ 起面板不再有这一行（脚本参数里的 `file` 浏览按钮取代了它），
     /// 字段仅作出厂兜底保留。
     #[serde(default = "default_key_sound_file")]
     pub file: String,
-    // 「音效文件夹」（sound_dir）已删（2026-09-25 用户口径）：脚本参数的 `file`
+    // 「音效文件夹」（sound_dir）已删（用户口径）：脚本参数的 `file`
     // 浏览按钮直接选文件并**记路径**（程序目录内记便携相对路径）。旧配置里的
     // `sound_dir` 键被静默忽略（本结构体未开 `deny_unknown_fields`）。
     /// ★ 每脚本参数表：`params[脚本id][参数key] = 值`（键与类型由脚本 `schema()`
-    ///   声明，机制与拖尾 `hover_params` 完全一致：面板按 schema 动态生成选项，
-    ///   换脚本换一套参数，各自分别记忆）。未出现的键用脚本默认值——所以面板
-    ///   "没动过的参数"不落盘。
+    /// 声明，机制与拖尾 `hover_params` 完全一致：面板按 schema 动态生成选项，
+    /// 换脚本换一套参数，各自分别记忆）。未出现的键用脚本默认值——所以面板
+    /// "没动过的参数"不落盘。
     #[serde(default)]
     pub params: HashMap<String, HashMap<String, Value>>,
 }
@@ -308,7 +340,7 @@ pub struct KeySoundSettings {
 #[cfg(test)]
 mod tests {
 
-    /// 启动迁移不得删掉非当前布局的参数桶（2026-11-28 外审）：
+    /// 启动迁移不得删掉非当前布局的参数桶：
     /// `params` 承诺"每布局一桶、互不干涉"，切走再切回来设置还在。
     #[test]
     fn migrate_vk_layout_keeps_other_layout_params() {
@@ -342,7 +374,7 @@ mod tests {
         assert!(cfg.virtual_keyboard.params.contains_key("ansi_60"));
     }
 
-    /// ★ 改名迁移必须把旧桶的控件值**转移**到新桶，不能一删了之（2026-11-28 外审）：
+    /// ★ 改名迁移必须把旧桶的控件值**转移**到新桶，不能一删了之：
     /// `migrate_vk_layout` 把 layout `default`→`ansi_104_dark`，而下游 `migrate_style`
     /// 读的是 `params[layout]`（改名后的新 ID）。若这里只删旧桶，2.2 老用户改过的
     /// 配色就在迁移链中途丢失。
@@ -372,7 +404,7 @@ mod tests {
     }
     use super::*;
 
-    /// ★ ParamValue 反序列化按内容分派（2026-11-24）：`Str` 必须可达。
+    /// ★ ParamValue 反序列化按内容分派：`Str` 必须可达。
     ///
     /// 原实现是 `#[serde(untagged)]`，`Color(String)` 排在 `Str` 前吃掉一切字符串，
     /// 皮肤图选择重启读回变 `Color` → `accepts()` 丢弃 → 用户选择被静默回退
@@ -409,9 +441,58 @@ mod tests {
         }
     }
 
+    /// ★ 回归（F07）：ParamValue 遇到 null / 数组 / 对象也必须解出一个值，
+    /// 不能让整份 Config 反序列化失败（persist.rs 会备份原文件后写回出厂默认，
+    /// 用户全部设置一起归零）。与上面 de_live_bg 的"认不出回默认"同款纪律。
+    #[test]
+    fn param_value_never_fails_on_null_seq_or_map() {
+        for raw in ["null", "[1,2,3]", r#"{"a":1}"#, "[]", "{}"] {
+            let v: ParamValue = serde_json::from_str(raw)
+                .unwrap_or_else(|e| panic!("{raw} 不该让 ParamValue 反序列化失败: {e}"));
+            assert!(
+                matches!(v, ParamValue::Str(_)),
+                "{raw} 应回落 Str，得到 {v:?}"
+            );
+        }
+        // 真正的整份 Config 里放一个 null 参数值，也必须能读出来。
+        let src = r#"{"virtual_keyboard":{"params":{"default":{"foo":null}}}}"#;
+        let _: crate::core::config::Config = serde_json::from_str(src)
+            .unwrap_or_else(|e| panic!("单个 null 参数值不该让整份 Config 失败: {e}"));
+    }
+
+    /// ★ 回归（F05）：码率字段出现负数/小数/null 等非常规值时，只回落该字段到
+    /// 出厂自动档，不能让整份 Config 解析失败。正常整数下标 / kbps / 字符串行为不变。
+    #[test]
+    fn de_bitrate_tolerates_non_u64_values() {
+        // 正常路径不变：整数下标（0/1/2 → 旧档位 4000/8000/14000）/ 大整数 kbps / 字符串取值。
+        for (raw, want) in [
+            (r#"{"bitrate":0}"#, "4000"),
+            (r#"{"bitrate":2}"#, "14000"),
+            (r#"{"bitrate":8000}"#, "8000"),
+            (r#"{"bitrate":"auto"}"#, "auto"),
+        ] {
+            let r: crate::core::config::RecordSettings =
+                serde_json::from_str(raw).unwrap_or_else(|e| panic!("{raw} 正常值不该失败: {e}"));
+            assert_eq!(r.bitrate, want, "{raw}");
+        }
+        // 异常路径：负数 / 小数 / null / 数组 / 对象一律回落出厂自动档，且不报错。
+        let auto = crate::core::config::defaults::DEFAULT_BITRATE;
+        for raw in [
+            r#"{"bitrate":-1}"#,
+            r#"{"bitrate":8000.5}"#,
+            r#"{"bitrate":null}"#,
+            r#"{"bitrate":[1,2]}"#,
+            r#"{"bitrate":{"a":1}}"#,
+        ] {
+            let r: crate::core::config::RecordSettings =
+                serde_json::from_str(raw).unwrap_or_else(|e| panic!("{raw} 异常值不该失败: {e}"));
+            assert_eq!(r.bitrate, auto, "{raw} 应回落自动档");
+        }
+    }
+
     /// ★ 8 位颜色串的口径迁移：`#AARRGGBB` → `#RRGGBBAA`。
     ///
-    /// 2026-09-25：全项目统一成"alpha 在末尾"（与 windui 取色器、Lua 脚本、
+    /// 全项目统一成"alpha 在末尾"（与 windui 取色器、Lua 脚本、
     /// `[R,G,B,A]` 数组一致）。旧串不迁的话颜色会静默变错，所以迁移本身要有锁。
     #[test]
     fn color_hex_rotation_moves_alpha_to_the_end() {
@@ -475,7 +556,7 @@ mod tests {
         );
     }
 
-    /// 计时器出厂定档（2026-09-27 用户口径）：正/倒计时同默认 ——
+    /// 计时器出厂定档（用户口径）：正/倒计时同默认 ——
     /// **顶部居中 + 双偏移 0 + 时长 300 秒 + 字号 48**，快捷键**留空**。
     ///
     /// 与 `note_factory_defaults_match_the_shipped_look` 同一手法：钉**成品**而不是
@@ -506,8 +587,8 @@ mod tests {
 
     #[test]
     fn clip_capacity_tiers_are_500_1000_2000_unlimited() {
-        // ★ 用户定案（2026-09-24）：四档 = 500 / 1000 / 2000 / 不限（去掉最小的 200，
-        //   末端改「不限」）。标签与真实值**必须同序**，否则下拉选到的是另一档。
+        // ★ 用户定案：四档 = 500 / 1000 / 2000 / 不限（去掉最小的 200，
+        // 末端改「不限」）。标签与真实值**必须同序**，否则下拉选到的是另一档。
         assert_eq!(CLIP_ENTRIES_LABELS, ["500", "1000", "2000", "不限"]);
         assert_eq!(CLIP_ENTRIES_VALUES, [500, 1000, 2000, usize::MAX]);
         assert_eq!(
@@ -515,7 +596,7 @@ mod tests {
             CLIP_ENTRIES_VALUES.len(),
             "标签与数值必须一一对应"
         );
-        // 出厂档 = 「不限」（下标 3，2026-10-08 用户定案）。
+        // 出厂档 = 「不限」（下标 3，用户定案）。
         assert_eq!(default_clip_max_entries(), CLIP_ENTRIES_VALUES[3]);
         assert_eq!(default_clip_max_entries(), usize::MAX);
         // 「不限」= usize::MAX：淘汰判据是 `len() > max`，恒不成立 → 一条都不淘汰。
@@ -526,10 +607,10 @@ mod tests {
 
     #[test]
     fn note_factory_defaults_match_the_shipped_look() {
-        // ★ 用户定档（2026-09-27）：淡青底 `#8AE6FF` + 黑字 `#000000` + 白编辑区
-        //   `#FFFFFF` + 总不透明度 80 + 字号 24。默认值散在五个 `default_note_*()`
-        //   单源函数里，这里钉的是**成品**：以后换配色，一眼知道还得同步
-        //   `build/config.json` 的 `sticky_note` 段（里面留旧值会把新默认整个挡住）。
+        // ★ 用户定档：淡青底 `#8AE6FF` + 黑字 `#000000` + 白编辑区
+        // `#FFFFFF` + 总不透明度 80 + 字号 24。默认值散在五个 `default_note_*()`
+        // 单源函数里，这里钉的是**成品**：以后换配色，一眼知道还得同步
+        // `build/config.json` 的 `sticky_note` 段（里面留旧值会把新默认整个挡住）。
         let d = NoteSettings::default();
         assert_eq!(d.bg_color, [0x8A, 0xE6, 0xFF, 255], "背景颜色 = #8AE6FF");
         assert_eq!(d.text_color, [0x00, 0x00, 0x00, 255], "文字颜色 = #000000");
@@ -569,19 +650,19 @@ mod tests {
         assert!(cfg.trail_module_active());
 
         cfg = Config::default();
-        cfg.trail.ripple_enabled = true; // 2026-09-25 晚出厂改关，测试显式打开总开关
+        cfg.trail.ripple_enabled = true; // 出厂默认关闭，测试显式打开总开关
         cfg.trail.ripple_bindings.get_mut("right").unwrap().enabled = true; // 点击效果卡（仅右键）
         assert!(cfg.trail_module_active());
 
-        // ★ 2026-09-25 总开关（AND 闸）：总开关关着时，即使某键 enabled=true，
-        //   模块门也不能被波纹/声音点亮（否则覆盖层被"永远叫不醒的功能"拖着不休眠）。
+        // ★ 总开关（AND 闸）：总开关关着时，即使某键 enabled=true，
+        // 模块门也不能被波纹/声音点亮（否则覆盖层被"永远叫不醒的功能"拖着不休眠）。
         cfg = Config::default();
         cfg.trail.ripple_enabled = false;
         cfg.trail.ripple_bindings.get_mut("right").unwrap().enabled = true;
         assert!(!cfg.trail_module_active(), "波纹总开关关 = 该键不点亮模块");
 
         cfg = Config::default();
-        cfg.trail.sound_enabled = true; // 2026-09-25 晚出厂改关，测试显式打开总开关
+        cfg.trail.sound_enabled = true; // 出厂默认关闭，测试显式打开总开关
         cfg.trail.sound_bindings.get_mut("x1").unwrap().enabled = true; // 按键声音卡（仅侧键1）
         assert!(cfg.trail_module_active());
 
@@ -590,18 +671,27 @@ mod tests {
         cfg.trail.sound_bindings.get_mut("x1").unwrap().enabled = true;
         assert!(!cfg.trail_module_active(), "声音总开关关 = 该键不点亮模块");
 
-        // 迁移期老字段同样要能点亮模块门（老配置首次落盘前只有 sound_left_enabled）。
+        // 旧左右字段只参与迁移播种，不能绕过声音总开关长期点亮模块门。
         cfg = Config::default();
-        cfg.trail.sound_bindings.clear();
-        cfg.trail.sound_enabled = true;
+        cfg.trail.sound_enabled = false;
         cfg.trail.sound_left_enabled = true;
-        assert!(cfg.trail_module_active());
+        cfg.trail.sound_right_enabled = true;
+        cfg.trail.sound_bindings.clear();
+        assert!(
+            !cfg.trail_module_active(),
+            "旧字段为 true 但总开关已关时，覆盖层不得被无效功能拖住"
+        );
+        cfg.trail.sound_enabled = true;
+        assert!(
+            cfg.trail_module_active(),
+            "迁移尚未生成新表时，总开关开 + 旧字段开仍应工作"
+        );
     }
 
     #[test]
     fn composite_scripts_light_up_module_gate() {
-        // ★ 复合脚本宿主住在 TrailModule 里（2026-09-26）：运行列表非空必须点亮
-        //   模块门，否则覆盖层 park + 桥接线程丢鼠标事件（"勾了没反应"的根因）。
+        // ★ 复合脚本宿主住在 TrailModule 里：运行列表非空必须点亮
+        // 模块门，否则覆盖层 park + 桥接线程丢鼠标事件（"勾了没反应"的根因）。
         let mut cfg = Config::default();
         assert!(!cfg.trail_module_active(), "出厂无复合脚本在跑");
         cfg.lua_ext.composite_active = vec!["scripts/composite_demo".to_string()];
@@ -620,10 +710,7 @@ mod tests {
                 .get(key)
                 .unwrap_or_else(|| panic!("缺 {key}"));
             assert!(!b.enabled, "{key} 应默认关闭");
-            assert_eq!(
-                b.volume, 100,
-                "{key} 的音量默认应与旧全局音量一致（§41 起 100）"
-            );
+            assert_eq!(b.volume, 100, "{key} 的音量默认应与旧全局音量一致（100）");
         }
         // 五键都预置一个能听的声音（见 `seeded_sound_bindings`：留空串会被面板首帧改写）。
         for key in ["left", "right", "middle", "x1", "x2"] {
@@ -648,7 +735,7 @@ mod tests {
                 !b.script.is_empty(),
                 "{k} 的 script 是空串：面板首帧会把它改写成解析值（伪落盘）"
             );
-            // §39 起出厂 script=disc、style 仍是旧内置兜底 id "ring"（仅 Rust Ripple
+            // 出厂 script=disc、style 仍是旧内置兜底 id "ring"（仅 Rust Ripple
             // 兜底外观用），两者有意不再相等——此断言随目录收敛退役。
             assert!(
                 b.script == b.style || b.script == "disc",
@@ -663,7 +750,7 @@ mod tests {
         }
     }
 
-    /// ★ §40 波纹脚本参数一次性重置：毒值（历史播种的 #FFFF00 系）清一次，
+    /// ★ 波纹脚本参数一次性重置：毒值（历史播种的 #FFFF00 系）清一次，
     /// 之后用户调参照常持久化（幂等靠标记）。
     #[test]
     fn ripple_params_reset_is_one_time() {
@@ -676,21 +763,24 @@ mod tests {
         left.script_params
             .insert("color".to_string(), serde_json::json!("#F1F10AFF"));
 
-        cfg.reset_ripple_script_params();
+        let reset_first = cfg.reset_ripple_script_params();
+        assert!(reset_first, "首次执行应置位标记并返回 true（需落盘）");
         assert!(cfg.trail.ripple_params_reset, "首次执行应置位标记");
         assert!(
             cfg.trail.ripple_bindings["left"].script_params.is_empty(),
             "毒值应被清空"
         );
 
-        // 幂等：置位后再调，用户新调参不动。
+        // 幂等：置位后再调，用户新调参不动，且返回 false（无需落盘——这是 F06 的关键：
+        // 首次的 true 必须让 load() 触发 save 把标记写盘，否则每次启动都重跑重置）。
         cfg.trail
             .ripple_bindings
             .get_mut("left")
             .unwrap()
             .script_params
             .insert("color".to_string(), serde_json::json!("#0000FF"));
-        cfg.reset_ripple_script_params();
+        let reset_second = cfg.reset_ripple_script_params();
+        assert!(!reset_second, "标记已置位时再调应返回 false（不必落盘）");
         assert_eq!(
             cfg.trail.ripple_bindings["left"]
                 .script_params
@@ -701,7 +791,7 @@ mod tests {
         );
     }
 
-    /// ★ 直播捕获（B6 / B15）：出厂默认、三选一判定、底色回落、serde 与老键忽略。
+    /// ★ 直播捕获：出厂默认、三选一判定、底色回落、serde 与老键忽略。
     #[test]
     fn live_layer_defaults_and_flags() {
         let c = Config::default();
@@ -725,7 +815,7 @@ mod tests {
         assert!(!web.draws_on_desktop(), "浏览器源开着 = 键盘不在桌面上画");
 
         // ★ 只有表面三选一，不存在"两边都画"：开窗 = 键盘从覆盖层搬进窗里。
-        //   这条互锁是用户口径「画面里只需要出现一次」的落地，写歪一次就看得见两份。
+        // 这条互锁是用户口径「画面里只需要出现一次」的落地，写歪一次就看得见两份。
         let only_live = LiveLayerSettings {
             mode: LiveMode::Window,
             ..Default::default()
@@ -746,7 +836,7 @@ mod tests {
             assert_eq!(LiveMode::from_index(i), *m);
         }
         assert_eq!(LiveMode::from_index(99), LiveMode::Desktop, "越界回桌面");
-        // 底色兼容：老格式（B6~B9 存的 "blue"/"green"/"magenta" 字符串）与新格式
+        // 底色兼容：老格式（更早版本存的 "blue"/"green"/"magenta" 字符串）与新格式
         // （数组）都要能读，且**整份配置不能因为这一个字段解不开而失败**——那会让用户
         // 所有设置一起丢，不是一个字段回默认值的小事。认不出的值回默认黑。
         for (src, want) in [
@@ -763,7 +853,7 @@ mod tests {
             assert_eq!(parsed.bg, want, "{src}");
         }
 
-        // 模式值：三种写法都认，认不出的（含 B1 时代存的 "hidden"）回桌面而**不报错**。
+        // 模式值：三种写法都认，认不出的（含更早版本存的 "hidden"）回桌面而**不报错**。
         for (src, want) in [
             (r#"{"mode":"desktop"}"#, LiveMode::Desktop),
             (r#"{"mode":"window"}"#, LiveMode::Window),
@@ -789,14 +879,14 @@ mod tests {
         let back: LiveLayerSettings = serde_json::from_str(&s).unwrap();
         assert_eq!(back, only_live);
 
-        // 历史键（B6 拆掉的三选路由、B2.7 拆掉的摆放模式与底色下拉）只能被静默忽略，
+        // 已拆掉的历史键（三选路由、摆放模式与底色下拉）只能被静默忽略，
         // 不许在新旧之间偷偷改语义——老配置不该让键盘突然消失或多出一扇窗。
         let legacy = r#"{"route_virtual_keyboard":"live","bg_color":"black","offset_x":200}"#;
         let parsed: LiveLayerSettings = serde_json::from_str(legacy).unwrap();
         assert_eq!(parsed, LiveLayerSettings::default(), "老键一律忽略");
     }
 
-    /// ★ B15 迁移：旧的 `live.enabled` / `live.browser` 两个布尔 → `live.mode`。
+    /// ★ 旧键迁移：旧的 `live.enabled` / `live.browser` 两个布尔 → `live.mode`。
     /// 幂等（有 `mode` 就不再动）、旧键删干净、两个都开时按浏览器源收口。
     #[test]
     fn live_mode_migrates_from_booleans() {
@@ -827,15 +917,63 @@ mod tests {
         assert!(!Config::migrate_live_mode(&mut v));
     }
 
+    /// ★ 命名空间迁移：老配置的 `desk_pet` 与两张展开卡 id 必须一起搬，
+    /// 否则用户升级后折叠现场丢失、皮肤选择也"凭空归零"。幂等 + 不覆盖新键。
+    #[test]
+    fn keyboard_pet_namespace_migrates_from_desk_pet() {
+        let mut v: Value = serde_json::json!({
+            "desk_pet": { "enabled": true, "skin": "default" },
+            "ui": { "expanded": { "desk_pet": true, "desk_pet.parts": false, "trail": true } }
+        });
+        assert!(Config::migrate_keyboard_pet_namespace(&mut v));
+        assert!(v.get("desk_pet").is_none());
+        assert_eq!(v["keyboard_pet"]["skin"], "default");
+
+        // 五类随包资产旧 id（含空串）统一迁到 default；用户自建方案名不动。
+        let mut old: Value = serde_json::json!({
+            "keyboard_pet": {
+                "skin": "tee-default",
+                "behavior": "calm",
+                "weapon_sheet": "ddnet",
+                "emote_sheet": "",
+                "particle_sheet": "my_custom_particles"
+            }
+        });
+        assert!(Config::migrate_keyboard_pet_namespace(&mut old));
+        let pet = &old["keyboard_pet"];
+        assert_eq!(pet["skin"], "default");
+        assert_eq!(pet["behavior"], "default");
+        assert_eq!(pet["weapon_sheet"], "default");
+        assert_eq!(pet["emote_sheet"], "default");
+        assert_eq!(pet["particle_sheet"], "my_custom_particles", "用户自建方案不能被动");
+
+        let expanded = &v["ui"]["expanded"];
+        assert_eq!(expanded["keyboard_pet"], true);
+        assert_eq!(expanded["keyboard_pet.parts"], false);
+        assert_eq!(expanded["trail"], true, "无关的展开态不能被顺手改掉");
+
+        // 幂等：第二遍什么都不动。
+        assert!(!Config::migrate_keyboard_pet_namespace(&mut v));
+
+        // 新旧键并存时以新键为准，旧键删掉。
+        let mut v: Value = serde_json::json!({
+            "desk_pet": { "skin": "old" },
+            "keyboard_pet": { "skin": "new" }
+        });
+        assert!(Config::migrate_keyboard_pet_namespace(&mut v));
+        assert_eq!(v["keyboard_pet"]["skin"], "new");
+        assert!(v.get("desk_pet").is_none());
+    }
+
     /// ★ 卡片 id 的命名规则：子卡必须叫 `<父卡>.<BUTTON_KEYS 里的键>`。
     /// 面板是用 `format!("ripple.{key}")` 拼 id 去取展开信号的，两边一旦写歪，
     /// 展开态就会静默读不到/写不进（不报错，只是永远还原不了现场）。
     #[test]
     fn card_ids_follow_the_naming_rule() {
         let ids: Vec<&str> = CARD_IDS.to_vec();
-        // ★ 2026-09-25 晚：波纹回到父卡+五键子卡——`ripple.<键>` 5 个 id 必须**在**；
-        //   声音卡保持平铺，`sound.<键>` 仍锁"不得回潮"。子卡回来而 id 没跟上
-        //   （或反之）都会在这里红。
+        // ★ 波纹回到父卡+五键子卡——`ripple.<键>` 5 个 id 必须**在**；
+        // 声音卡保持平铺，`sound.<键>` 仍锁"不得回潮"。子卡回来而 id 没跟上
+        // （或反之）都会在这里红。
         for k in BUTTON_KEYS {
             let want = format!("ripple.{k}");
             assert!(
@@ -859,7 +997,7 @@ mod tests {
         assert_eq!(sorted.len(), n, "CARD_IDS 有重复项");
     }
 
-    /// ★ 鼠标特效页的两张父卡（「点击效果」「按键声音」）自 2026-09-22 起**可以折叠**
+    /// ★ 鼠标特效页的两张父卡（「点击效果」「按键声音」）自起**可以折叠**
     /// （用户口径：只这两张要折叠，"其它的不需要，就单纯折叠"）。
     ///
     /// 折叠态要落盘，父卡就必须**自己占一个 id**：子卡叫 `ripple.left`，父卡叫 `ripple`
@@ -874,12 +1012,12 @@ mod tests {
             assert!(CARD_IDS.contains(&id), "CARD_IDS 缺少父卡 {id}");
             assert!(
                 !default_card_expanded(id),
-                "{id} 父卡出厂应折叠（2026-09-25 晚：全部卡片默认收起）"
+                "{id} 父卡出厂应折叠（全部卡片默认收起）"
             );
         }
-        // ★ 2026-09-25 晚：波纹五键子卡回归（子卡标题栏 = 键名 +「关闭/效果」下拉）。
-        //   id 必须在（折叠态要落盘），出厂**收起**——五键全展开是一堵参数墙，
-        //   与声音卡平铺行形成对照：那里没有子卡，因为每键只有一行下拉。
+        // ★ 波纹五键子卡回归（子卡标题栏 = 键名 +「关闭/效果」下拉）。
+        // id 必须在（折叠态要落盘），出厂**收起**——五键全展开是一堵参数墙，
+        // 与声音卡平铺行形成对照：那里没有子卡，因为每键只有一行下拉。
         for k in BUTTON_KEYS {
             let id = format!("ripple.{k}");
             assert!(CARD_IDS.contains(&id.as_str()), "CARD_IDS 缺少子卡 {id}");
@@ -891,7 +1029,7 @@ mod tests {
     ///
     /// 父卡标题行只放开关（本功能没有"方案"那种功能级选择器），**方位下拉搬进了「位置」
     /// 子卡** —— 于是它与「虚拟键盘」的「位置」子卡严格同形（方位下拉 + 四向偏移），
-    /// 学一次用两处。这条钉住的是 2026-09-18 重构前的旧结构：4 张**平卡**
+    /// 学一次用两处。这条钉住的是重构前的旧结构：4 张**平卡**
     /// （位置设置 / 外观设置 / 颜色设置 / 显示内容）与一棵子树并存，缩进无从对齐。别再拆回去。
     ///
     /// 「显示」由旧「外观设置」+「显示内容」合并（后者只有一个下拉，单独成卡不值）；
@@ -953,8 +1091,8 @@ mod tests {
     }
 
     /// 设置页卡片的合并史：**「模块开关 + 脚本开关」合为「功能开关」、「快捷键 + 脚本快捷键」
-    /// 合为「快捷键」**（2026-10-07），各只留一个展开态 id；**「图层覆盖 / 工作文件夹 / 系统」
-    /// 三张薄卡合为「高级」**（2026-10-31），商店与更新共用的下载源下拉也归这张卡。
+    /// 合为「快捷键」**，各只留一个展开态 id；**「图层覆盖 / 工作文件夹 / 系统」
+    /// 三张薄卡合为「高级」**，商店与更新共用的下载源下拉也归这张卡。
     ///
     /// 合并前这几组各占多张卡；现在每段只是卡**正文里的一个分组**（横线 + 段名），不再有
     /// 独立展开态 —— 这是合并的本意（一次展开看全），代价是脚本段不能单独折叠。
@@ -991,6 +1129,16 @@ mod tests {
     /// 这条从**数量与集合**侧收紧：父卡 2 张，固定子卡数与各自的参数面一一对应 ——
     /// 「击键回显」三张（位置 / 显示 / 颜色）、「虚拟键盘」三张（基础 / 工具 / 直播捕获）；
     /// 风格分组卡是动态的，不在这里。
+    /// 键盘桌宠的「直播捕获」子卡展开 id 必须在表内（`m.expand("keyboard_pet.live")`），
+    /// 否则展开信号落到共享的 `no_expand`，子卡永远收起。
+    #[test]
+    fn keyboard_pet_live_subcard_id_is_registered() {
+        assert!(
+            CARD_IDS.contains(&"keyboard_pet.live"),
+            "CARD_IDS 缺少 keyboard_pet.live（桌宠直播捕获子卡的展开 id）"
+        );
+    }
+
     #[test]
     fn keyboard_page_has_two_parents_with_three_and_three_subcards() {
         let mut page: Vec<&str> = CARD_IDS
@@ -1050,7 +1198,7 @@ mod tests {
                 "record.video.hotkey",
                 "record.video.image",
             ],
-            "抓取录制三卡集合变了：应为 3 张顶层卡，「视频录制」下 3 张子卡（仅录音是卡内一行，不是卡——2026-11-16 用户口径）"
+            "抓取录制三卡集合变了：应为 3 张顶层卡，「视频录制」下 3 张子卡（仅录音是卡内一行，不是卡——用户口径）"
         );
         // 三张顶层卡：`record.<name>` 且不再带 `.` 的（子卡是 `record.video.<x>`）。
         let tops = page
@@ -1121,7 +1269,7 @@ mod tests {
         assert!(RECORD_FPS_VALUES.iter().all(|&f| f > 0));
         assert!(GIF_FPS_VALUES.iter().all(|&f| f > 0));
         // ★ GIF 帧率上限 50：帧延时单位 10ms，50fps = 20ms，再高会落进
-        //   "浏览器把 <20ms 当 100ms 播"的坑（见 `core::gif_enc`）。
+        // "浏览器把 <20ms 当 100ms 播"的坑（见 `core::gif_enc`）。
         assert!(
             GIF_FPS_VALUES.iter().all(|&f| f <= 50),
             "GIF 帧率不该超过 50: {GIF_FPS_VALUES:?}"
@@ -1204,7 +1352,7 @@ mod tests {
         );
     }
 
-    /// ★ 2026-09-26 用户口径：截图与贴图的三把快捷键出厂**全留空**（空 = 停用）。
+    /// ★ 用户口径：截图与贴图的三把快捷键出厂**全留空**（空 = 停用）。
     ///
     /// 功能开关（`enabled`）本来就出厂关闭，预置键位只是摆设；与画中画 / 全屏放大快捷键
     /// 的"出厂留空"同一条线。用户配上键位后的语义（Ctrl 变体、撞弦拆解）由
@@ -1225,7 +1373,7 @@ mod tests {
         );
     }
 
-    /// 撞弦配置被拆开：截图键清空停用（2026-09-26 起无出厂键位可还原），「截图并贴图」的两条路都回来。
+    /// 撞弦配置被拆开：截图键清空停用（无出厂键位可还原），「截图并贴图」的两条路都回来。
     #[test]
     fn migrate_snap_hotkey_shadowing_splits_the_clash() {
         let mut cfg = Config::default();
@@ -1270,8 +1418,8 @@ mod tests {
         assert_eq!(off.screenshot.hotkey, "", "停用状态不该被塞回出厂值");
     }
 
-    /// ★ 全局热键裸键清洗（2026-10-01）：全局语义字段里的裸键清空停用，标注工具键
-    ///   （`1`..`9`/`0`）与带修饰键的规格原样保留，且**幂等**。
+    /// ★ 全局热键裸键清洗：全局语义字段里的裸键清空停用，标注工具键
+    /// （`1`..`9`/`0`）与带修饰键的规格原样保留，且**幂等**。
     ///
     /// 分辨力集中在三处：①出厂默认（画笔裸数字）必须一个都不动——清洗若误伤工具键，
     /// 用户重启后键位全丢；②脚本热键参数走同一道清洗（`params[scripts/x]["hotkey"]`）；
@@ -1321,7 +1469,7 @@ mod tests {
         assert_eq!(cfg.screenshot.hotkey_pin, shot);
     }
 
-    /// Lua 脚本 id 迁移（2026-09-26）：配置里按 id 记的三处（击键音效当前脚本、
+    /// Lua 脚本 id 迁移：配置里按 id 记的三处（击键音效当前脚本、
     /// 两张每脚本参数表）的旧 id 全部改写成 `scripts/<英文文件名>`，且幂等。
     /// 当天先后迭代过四版形态，存量为裸中文名 / 中文功能文件夹 / script 双层 /
     /// 根目录平铺裸名时都要能迁到终态。
@@ -1429,13 +1577,13 @@ mod tests {
         assert_eq!(back.store.source_index(), 0, "更新源跟随商店来源");
     }
 
-    /// 每脚本开关（2026-09-27 起按 role 分列表）：**列表里没有 = 关**；空对象反序列化
+    /// 每脚本开关（按 role 分列表）：**列表里没有 = 关**；空对象反序列化
     /// 补齐默认；两个 role 的列表互不串台；旧配置里的 `composite_active` 仍能读回
     /// （字段没改名，只是判据改成 [`LuaExtSettings::role_is_active`]）。
     #[test]
     fn lua_ext_role_switches_default_to_off_and_roundtrip() {
         // ① 空对象反序列化 = 两个列表都空，且序列化回来两个字段都不出现（出厂零冗余，
-        //    这也是 `model_no_spurious_change` 门禁的配置侧前提）。
+        // 这也是 `model_no_spurious_change` 门禁的配置侧前提）。
         let partial: LuaExtSettings = serde_json::from_str("{}").expect("空对象应能反序列化");
         assert!(partial.composite_active.is_empty());
         assert!(partial.image_active.is_empty());
@@ -1469,8 +1617,8 @@ mod tests {
             "两个 role 的列表互不串台"
         );
 
-        // ②' ★ `effect` 与 `composite` 落**同一列**（2026-09-27 放宽）：往 `scripts/`
-        //    复制任何特效脚本都有开关可开，companions 运行列表只消费 composite_active。
+        // ②' ★ `effect` 与 `composite` 落**同一列**（放宽）：往 `scripts/`
+        // 复制任何特效脚本都有开关可开，companions 运行列表只消费 composite_active。
         let mut eff = LuaExtSettings::default();
         eff.set_role_active("effect", "scripts/fireflies", true);
         assert!(
@@ -1482,7 +1630,7 @@ mod tests {
         );
 
         // ③ `keysound` 没有落点（键盘页 `key_sound.script` 专属管理）：宁可什么都不写，
-        //    也不要悄悄落进没人读的列表。
+        // 也不要悄悄落进没人读的列表。
         let mut unknown = LuaExtSettings::default();
         unknown.set_role_active("keysound", "scripts/a", true);
         assert!(unknown.role_list("keysound").is_empty());
@@ -1499,7 +1647,7 @@ mod tests {
         assert_eq!(back.image_active, vec!["scripts/image_report"]);
     }
 
-    /// ★ 回归（2026-09-30 用户报告）：卡片开关**关着**时 `params[id].hotkey` 依然在，
+    /// ★ 回归（用户报告）：卡片开关**关着**时 `params[id].hotkey` 依然在，
     /// 于是热键照样能跑脚本。`script_active` 是派发侧唯一的判据入口，它与
     /// `role_is_active` 必须**逐 role 等价**——两套口径一旦分叉，就会出现"UI 显示关着、
     /// 热键却生效"。
@@ -1552,9 +1700,9 @@ mod tests {
     /// 撞了的话 `handle_action_key` 里先匹配到的那把永远赢，另一把**完全按不动**，
     /// 而且没有任何报错 —— 用户只会觉得"GIF 快捷键坏了"。
     ///
-    /// ★ 2026-09-19：录制快捷键已改一键开关，原「停止快捷键」字段删除，故这里不再参与比对。
-    /// ★ 2026-09-20：新增**裁剪快捷键**，它也必须与前面每一把都不同 —— 撞了同样表现为
-    ///   "后匹配到的那把完全按不动"。
+    /// ★ 录制快捷键已改一键开关，原「停止快捷键」字段删除，故这里不再参与比对。
+    /// ★ 新增**裁剪快捷键**，它也必须与前面每一把都不同 —— 撞了同样表现为
+    /// "后匹配到的那把完全按不动"。
     #[test]
     fn record_and_gif_start_hotkeys_do_not_collide() {
         let cfg = Config::default();
@@ -1580,7 +1728,7 @@ mod tests {
         }
     }
 
-    /// ★ 2026-09-26 晚用户口径：**GIF 两把快捷键出厂全留空**（录制 `Alt+Shift+G` → 空、
+    /// ★ 用户口径：**GIF 两把快捷键出厂全留空**（录制 `Alt+Shift+G` → 空、
     /// 裁剪 `Alt+Shift+T` → 空）。空串在语义上等于"停用"，而"出厂不占用全局快捷键位"
     /// 是本版对截图 / 录屏 / 全屏放大等所有快捷键的统一规则：留一把预置键等于替用户
     /// 占住一个可能与其它软件相撞的组合，而空框在面板里是可见的，不会变成"按了没反应"。
@@ -1589,7 +1737,7 @@ mod tests {
         let cfg = Config::default();
         assert!(cfg.gif.hotkey.is_empty(), "GIF 录制快捷键出厂留空");
         assert!(cfg.gif.trim_hotkey.is_empty(), "裁剪快捷键出厂留空");
-        // ★ 2026-09-30 新增两把视频快捷键同一条规则：选区录屏 / MP4 时间裁剪。
+        // ★ 新增两把视频快捷键同一条规则：选区录屏 / MP4 时间裁剪。
         assert!(
             cfg.record.region_hotkey.is_empty(),
             "选区录屏快捷键出厂留空"
@@ -1615,7 +1763,7 @@ mod tests {
 
     /// 旧 `config.json`（没有 `trim_hotkey` 这一项）必须能读进来并拿到默认值，
     /// 而不是报错或变成空串 —— 否则老用户升上来会发现"裁剪快捷键没了"。
-    /// 旧配置兼容（2026-09-21 夜）：`zoom_in_hotkey` / `zoom_out_hotkey` /
+    /// 旧配置兼容（夜）：`zoom_in_hotkey` / `zoom_out_hotkey` /
     /// `pip_wheel_zoom` 三个字段已删除（缩放改为内置 Ctrl+Win+滚轮，不设配置、
     /// 不暴露界面）。老配置里残留这些键必须被**静默忽略**（结构体未开
     /// `deny_unknown_fields`），其余值原样读入。
@@ -1634,7 +1782,7 @@ mod tests {
         assert_eq!(m.offset_x, 5);
     }
 
-    /// ★ 2026-09-26 出厂默认改版（用户口径）：位置=左上、两偏移=0、面板 20%×20%、
+    /// ★ 出厂默认改版（用户口径）：位置=左上、两偏移=0、面板 20%×20%、
     /// 倍率 2×（用户报的 0.2 是滑条量纲：滑条 0..=1 映射 1..=5，0.2 ≈ 1.8 → 吸附到 2）。
     /// 两把启停快捷键出厂都留空；`Default` 必须与 serde 默认同源（anchor 双源不一致曾在此翻车）。
     #[test]
@@ -1672,7 +1820,7 @@ mod tests {
     #[test]
     fn audio_source_three_states_round_trip() {
         let mut r = RecordSettings::default();
-        // ★ 2026-09-26 晚：出厂**跟随系统默认**（不再是「关闭」）——见 `record_mic` 字段注释。
+        // ★ 出厂**跟随系统默认**（不再是「关闭」）——见 `record_mic` 字段注释。
         assert_eq!(r.mic_source(), Some(""), "出厂应为「跟随系统默认」");
         assert_eq!(r.speaker_source(), Some(""));
         r.set_mic_source(Some(""));
@@ -1690,7 +1838,7 @@ mod tests {
         assert_eq!(r.speaker_source(), None);
     }
 
-    /// ★ 2026-09-26 晚出厂口径（用户定稿），四件事一次性钉住，**任何一件松动都会红**：
+    /// ★ 出厂口径（用户定稿），四件事一次性钉住，**任何一件松动都会红**：
     /// 录屏快捷键留空 / 两路音频「跟随系统默认」/ 降噪「中」/ `Default` 与 serde 默认同源。
     ///
     /// 前三条是"出厂值"，第四条才是真正会咬人的那处：`#[serde(default = …)]` 与
@@ -1836,7 +1984,7 @@ mod tests {
         let r: RecordSettings = serde_json::from_str(r#"{ "bitrate": "高清" }"#).unwrap();
         assert_eq!(r.bitrate_kbps(), None, "解析不了应回落自动");
         // ★ 手改 config.json 的人会直接写码率数字（`40000` 而不是 `"40000"`）：
-        //   那既不是旧下标、也不是字符串，必须按 kbps 读入 —— 否则他会以为设置没生效。
+        // 那既不是旧下标、也不是字符串，必须按 kbps 读入 —— 否则他会以为设置没生效。
         for n in [40000u32, 60000, 500, 8000] {
             let r: RecordSettings =
                 serde_json::from_str(&format!(r#"{{ "bitrate": {n} }}"#)).unwrap();
@@ -1854,7 +2002,7 @@ mod tests {
         let json = r##"{ "trail": { "trail_enabled": true } }"##;
         let cfg: Config = serde_json::from_str(json).unwrap();
         assert!(cfg.ui.expanded.is_empty());
-        // 2026-09-25 晚：出厂展开态整体改"全部折叠"，所有 id 一律 false。
+        // 出厂展开态整体改"全部折叠"，所有 id 一律 false。
         assert!(!default_card_expanded("trail"));
         assert!(!default_card_expanded("hover"));
         assert!(!default_card_expanded("key_display.pos"));
@@ -1929,7 +2077,7 @@ mod tests {
         assert!(left.enabled);
         assert_eq!(left.size, 120);
         assert_eq!(left.duration, 400);
-        // §40 起 legacy ripple_*_color 不再继承（出厂统一 #FF0000，脚本 schema 接管）。
+        //  legacy ripple_*_color 不再继承（出厂统一 #FF0000，脚本 schema 接管）。
         assert_eq!(left.color, "#FF0000");
         // 右键未配置 → 默认关闭
         assert!(!cfg.trail.ripple_bindings["right"].enabled);
@@ -1955,7 +2103,7 @@ mod tests {
         let ring = &cfg.trail.hover_params["ring"];
         assert_eq!(ring["outer"], serde_json::json!(400));
         assert_eq!(ring["arc"], serde_json::json!(98));
-        // 2026-10-09 修正：透明度折在 8 位颜色里（alpha=0x80），独立的 opacity 键已废。
+        // 修正：透明度折在 8 位颜色里（alpha=0x80），独立的 opacity 键已废。
         assert_eq!(ring["color"], serde_json::json!("#FF000080"));
         assert!(ring.get("opacity").is_none());
         // cursor_mode=0（遗留"关"快照）不得覆盖新字段的开启态。
@@ -2050,7 +2198,7 @@ mod tests {
 
     #[test]
     fn drawing_hotkey_defaults() {
-        // 2026-09-27 用户口径：进标注 / 进白板两把键出厂留空（功能走卡片总开关）。
+        // 用户口径：进标注 / 进白板两把键出厂留空（功能走卡片总开关）。
         // 画笔等 9 把功能内部切换键仍是出厂单键。
         let h = DrawingHotkeys::default();
         assert_eq!(h.draw_hk_screen, "");
@@ -2089,6 +2237,18 @@ mod tests {
     /// 读一份缺该键的旧配置必须是同一个值。曾经 `derive(Default)` 给出 false，
     /// 只有 serde 的 `default_true` 给 true——两条路两个答案。
     #[test]
+    fn legacy_missing_fields_use_the_same_defaults_as_default() {
+        let cfg: Config = serde_json::from_str(r#"{"trail":{},"keyboard_pet":{}}"#).unwrap();
+        assert_eq!(cfg.trail.cursor_arc, TrailSettings::default().cursor_arc);
+        assert_eq!(cfg.trail.cursor_arc, 5);
+        assert_eq!(
+            cfg.keyboard_pet.key_radius,
+            crate::core::config::KeyboardPetSettings::default().key_radius
+        );
+        assert_eq!(cfg.keyboard_pet.key_radius, -1.0);
+    }
+
+    #[test]
     fn general_defaults_show_countdown() {
         assert!(GeneralSettings::default().show_countdown);
         let cfg: Config = serde_json::from_str(r#"{ "general": {} }"#).unwrap();
@@ -2103,7 +2263,7 @@ mod tests {
         assert_eq!(cfg.general.temp_cleanup_days, 0);
     }
 
-    /// 2.3.1 删掉了 `live.window_scale`（放大交给「键帽大小 / 缩放」）。旧配置里还留着它，
+    /// 已删掉 `live.window_scale`（放大交给「键帽大小 / 缩放」）。旧配置里还留着它，
     /// 读入必须**静默忽略**——否则老用户升级后整份配置读不出来、全部回落到出厂值，
     /// 而且不会有任何提示（`Config` 没开 `deny_unknown_fields`，这条测试钉住这个前提）。
     #[test]
@@ -2134,7 +2294,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    // ── 耐久原子写（`write_durable`，总纲 §7.2）─────────────────────────────
+    // ── 耐久原子写（`write_durable`，设计总纲）─────────────────────────────
     //
     // 钩子是进程级的一次性注册，所以用静态计数器 + 静态返回值来"遥控"假实现；
     // 测试按 `--test-threads=1` 跑（开发指南第四节），不存在交错。
@@ -2209,7 +2369,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// 错误要带路径与操作名：日志里只有 `io error: ...` 是没法排查的（总纲 §9.2）。
+    /// 错误要带路径与操作名：日志里只有 `io error: ...` 是没法排查的（设计总纲）。
     #[test]
     fn io_error_carries_path_and_op() {
         let e = CurSeenError::io_at("/tmp/config.json", "rename", std::io::Error::other("x"));
@@ -2263,14 +2423,14 @@ mod tests {
     /// 新增的截图键必须**有默认值**：老配置文件里没有这些键，反序列化要能补齐，
     /// 且补齐后的值与"出厂默认"逐字段相等（否则面板首帧会误报"配置有改动"）。
     ///
-    /// ★ 2026-09-17：这里还钉住"被删掉的键不会被当成必填"——老配置里带着
+    /// ★ 这里还钉住"被删掉的键不会被当成必填"——老配置里带着
     /// `hotkey_shot_last` / `save_dir` / `notify` 等已删除字段时，serde 默认忽略未知键，
     /// 反序列化必须照常成功（用户升级后不能因为配置里有旧键就起不来）。
     #[test]
     fn screenshot_settings_backfill_matches_factory_default() {
         let partial: ScreenshotSettings = serde_json::from_str("{}").expect("空对象应能反序列化");
         assert_eq!(partial, ScreenshotSettings::default());
-        // ★ 2026-09-26 起三把快捷键出厂留空（用户口径），补默认也一样是空串。
+        // ★ 起三把快捷键出厂留空（用户口径），补默认也一样是空串。
         assert!(partial.hotkey.is_empty());
         assert!(partial.hotkey_pin.is_empty());
         assert!(partial.hotkey_pin_clipboard.is_empty());
@@ -2305,14 +2465,17 @@ mod tests {
                 hotkey_scroll: default_hk_scroll(),
                 hotkey_scroll_wide: default_hk_scroll_wide(),
                 pin_ring_cap: 5,
+                border_mode: "none".into(),
+                border_color: "#000000".into(),
+                border_color_outer: "#FFFFFF".into(),
             }
         );
     }
 
     /// ★ 鼠标穿透默认开是有意的取舍：104 键铺开要占近千像素宽，默认把这么大一块的鼠标
-    ///   事件吃掉太具侵入性；要"点键盘输入"就取消勾选（能力一直在，只是默认不接管鼠标）。
+    /// 事件吃掉太具侵入性；要"点键盘输入"就取消勾选（能力一直在，只是默认不接管鼠标）。
     ///
-    /// 「窗口行为」里的 总在最上 / 全屏避让 已上移为**全局** `Config::overlay`（勾一次对
+    /// 「窗口行为」里的总在最上 / 全屏避让已上移为**全局** `Config::overlay`（勾一次对
     /// 所有功能生效），不再属于虚拟键盘 —— 见 [`OverlaySettings::default`]。
     #[test]
     fn vk_window_behaviour_defaults() {
@@ -2327,8 +2490,8 @@ mod tests {
     }
 
     /// ★ 出厂的键帽大小要落在面板量程内 —— 否则滑块初值被 clamp 到边界，
-    ///   面板显示的数与真正生效的数不一致（出厂 34 卡在量程之外就是这么来的）。
-    ///   量程 2026-09-18 由用户定为 10~80（见 `vk_config::Bind::preset_range`）。
+    /// 面板显示的数与真正生效的数不一致（出厂 34 卡在量程之外就是这么来的）。
+    /// 量程由用户定为 10~80（见 `vk_config::Bind::preset_range`）。
     #[test]
     fn vk_factory_key_size_is_a_usable_size() {
         let vk = VirtualKeyboardSettings::default();
@@ -2339,14 +2502,14 @@ mod tests {
         );
     }
 
-    /// ★ 回归锁（2026-09-26 用户定档）：虚拟键盘出厂那一整组值。
+    /// ★ 回归锁（用户定档）：虚拟键盘出厂那一整组值。
     ///
     /// 这一组是"打开就用、不用调"的观感，散在十来个 `default_vk_*` 函数里，
     /// 改一处就会悄悄偏离定档 —— 逐项钉住，谁改谁知道。
     ///
     /// ★ 圆角必须**同时**钉 `assets/VirtualKeyboards/styles/curseen_default.style.json`
-    ///   的 `tokens.radius`（2.3.0 起圆角归风格，见 `default_vk_corner_radius`），
-    ///   只改一处等于没改。
+    /// 的 `tokens.radius`（圆角归风格，见 `default_vk_corner_radius`），
+    /// 只改一处等于没改。
     #[test]
     fn vk_factory_preset_is_the_user_approved_one() {
         let vk = VirtualKeyboardSettings::default();

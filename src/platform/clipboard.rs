@@ -5,16 +5,16 @@
 //! `PNG`（注册名）→ `CF_DIBV5`（17）→ `CF_DIB`（8，BITMAPINFOHEADER + 像素）。
 //!
 //! ★ 为什么不是"只认 CF_DIB"：Chromium 系（Chrome / Edge / Electron，**含 RStudio
-//!   Desktop**）复制图片时只写 `PNG` + `CF_DIBV5` 两种，一个 `CF_DIB` 都不写
-//!   （Chromium `ClipboardWin::WriteBitmap`：先 `PngType()` 再 `BitmapType()`，后者在
-//!   Windows 上就是 DIBV5）。旧实现只问 `CF_DIB` ⇒ 这类来源的图片一条都收不进来，
-//!   而别的剪贴板工具都认 DIBV5/PNG，所以从外部看不出问题（2026-11-09 用户报
-//!   "RStudio 复制图片不进历史"）。详见《踩坑记录》§27。
+//! Desktop**）复制图片时只写 `PNG` + `CF_DIBV5` 两种，一个 `CF_DIB` 都不写
+//! （Chromium `ClipboardWin::WriteBitmap`：先 `PngType()` 再 `BitmapType()`，后者在
+//! Windows 上就是 DIBV5）。旧实现只问 `CF_DIB` ⇒ 这类来源的图片一条都收不进来，
+//! 而别的剪贴板工具都认 DIBV5/PNG，所以从外部看不出问题（用户报
+//! "RStudio 复制图片不进历史"）。详见《踩坑记录》。
 //!
-//!   ⚠ 顺带一个必须知道的坑：板上有 `CF_DIBV5` 时，`IsClipboardFormatAvailable(CF_DIB)`
-//!   会**合成**出一个"可用"的答复，但 `GetClipboardData(CF_DIB)` 能不能真拿到数据并不
-//!   保证（探针实测两种结果都出现过）。所以判"有没有图"不能靠单一格式的可用性，
-//!   取数据也不能指望"可用"就等于"取得出来"。
+//! ⚠ 顺带一个必须知道的坑：板上有 `CF_DIBV5` 时，`IsClipboardFormatAvailable(CF_DIB)`
+//! 会**合成**出一个"可用"的答复，但 `GetClipboardData(CF_DIB)` 能不能真拿到数据并不
+//! 保证（探针实测两种结果都出现过）。所以判"有没有图"不能靠单一格式的可用性，
+//! 取数据也不能指望"可用"就等于"取得出来"。
 //!
 //! 所有函数失败一律返回 `None`（剪贴板被别的进程占用、格式不符、空剪贴板都是常态），
 //! 调用方（贴图快捷键 / 剪贴板历史）据此回落到各自的兜底。
@@ -53,7 +53,7 @@ pub fn sequence_number() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
-/// ★★★ 剪贴板**进程级互斥锁**——2026-10-13 根因修复的核心。
+/// ★★★ 剪贴板**进程级互斥锁**—— 根因修复的核心。
 ///
 /// Windows 对**跨进程**的 `OpenClipboard` 提供互斥，但对**同一进程内**的并发打开
 /// **不提供**。实测（`tests/probes/clip_race.rs` 第 1 问）：线程 A 举着不关，线程 B
@@ -62,10 +62,10 @@ pub fn sequence_number() -> u32 {
 /// 持有 CF_DIB 指针做逐行 `memcpy` 的中途 `EmptyClipboard()`，把那块内存整块抽走：
 ///
 /// ```text
-/// [第2问] GlobalSize 声称 5,238,364；页表可读 清空前 5,238,720 → 清空后 0
+/// [第2问] GlobalSize 声称 5,238,364；页表可读清空前 5,238,720 → 清空后 0
 /// ```
 ///
-/// 这就是 2026-10-12 23:10 那次 0xC0000005 的成因。同一现场还有一条反证
+/// 这就是 23:10 那次 0xC0000005 的成因。同一现场还有一条反证
 /// （探针第 3 问）：**没有写者干扰时 `GlobalSize` 与页表完全一致**——所以
 /// "外部畸形数据"的说法不成立，别再往那个方向修。
 ///
@@ -92,8 +92,8 @@ pub(crate) fn lock_clip() -> MutexGuard<'static, ()> {
 /// 保证"持有剪贴板"这件事始终被锁覆盖。
 ///
 /// ★ 全项目**只有** [`get_text`] / [`get_image`] / [`crate::platform::screenshot::to_clipboard`]
-///   等少数几处该碰剪贴板，且一律经这里或 [`lock_clip`]；`build/hygiene_scan.py`
-///   会拦住任何绕过门禁的裸 `OpenClipboard`。
+/// 等少数几处该碰剪贴板，且一律经这里或 [`lock_clip`]；`build/hygiene_scan.py`
+/// 会拦住任何绕过门禁的裸 `OpenClipboard`。
 pub(crate) fn with_clipboard<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
     let _guard = lock_clip();
     unsafe {
@@ -116,13 +116,13 @@ impl Drop for Closer {
     }
 }
 
-/// RAII：离开作用域时 GlobalUnlock。
-struct Unlocker(*mut u8);
+/// RAII：离开作用域时对原始 HGLOBAL 调 GlobalUnlock（不是 GlobalLock 返回的指针）。
+struct Unlocker(HGLOBAL);
 
 impl Drop for Unlocker {
     fn drop(&mut self) {
         unsafe {
-            let _ = GlobalUnlock(HGLOBAL(self.0 as *mut _));
+            let _ = GlobalUnlock(self.0);
         }
     }
 }
@@ -142,9 +142,9 @@ pub fn get_text_raw() -> Option<String> {
         if ptr.is_null() {
             return None;
         }
-        let _guard_mem = Unlocker(ptr.cast());
+        let _guard_mem = Unlocker(HGLOBAL(h.0));
         // 与 get_text 同一道闸：GlobalSize 不可信，用页表夹住再扫，扫出分配区之外
-        // 就是 0xC0000005（2026-10-11 崩溃排查防御项）。
+        // 就是 0xC0000005（崩溃排查防御项）。
         let total = readable_bytes(ptr.cast(), GlobalSize(HGLOBAL(h.0)) as usize)?;
         let max_chars = total / 2;
         let mut len = 0_usize;
@@ -168,13 +168,12 @@ pub fn get_text() -> Option<String> {
         if ptr.is_null() {
             return None;
         }
-        let _guard_mem = Unlocker(ptr.cast());
+        let _guard_mem = Unlocker(HGLOBAL(h.0));
         // 到双零结尾的 UTF-16 长度。★ 以 GlobalSize 为上界：剪贴板数据的结尾**由
         // 来源进程负责放 NUL**，畸形来源（或不规范的自定义写入方）不给终止符时，
-        // 无界扫描会一路读出分配区之外——正好就是 0xC0000005 读越界（2026-10-11
-        // 崩溃排查时定的防御项）。越界就按"到此为止"截断，交给 lossy 转换兜底。
+        // 无界扫描会一路读出分配区之外——正好就是 0xC0000005 读越界（崩溃排查时定的防御项）。越界就按"到此为止"截断，交给 lossy 转换兜底。
         // ★ 与图像同一道闸：`GlobalSize` 报的长度不可信（见 [`readable_bytes`]），
-        //   用它当上界扫描字符串同样会扫出分配区外 → 0xC0000005。
+        // 用它当上界扫描字符串同样会扫出分配区外 → 0xC0000005。
         let total = readable_bytes(ptr.cast(), GlobalSize(HGLOBAL(h.0)) as usize)?;
         let max_chars = total / 2;
         let mut len = 0_usize;
@@ -209,7 +208,7 @@ pub(crate) fn image_available() -> bool {
 /// 注册名 → 剪贴板格式 id（名字大小写不敏感）。
 ///
 /// ★ `Vec<u16>` 必须先绑到 `let`：直接把临时量取址传进去，分号处即 drop，
-///   `RegisterClipboardFormatW` 拿到的是已经回收的内存（同 §24 那条坑）。
+/// `RegisterClipboardFormatW` 拿到的是已经回收的内存。
 fn register_format(name: &str) -> u32 {
     let w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe { RegisterClipboardFormatW(PCWSTR(w.as_ptr())) }
@@ -234,23 +233,23 @@ pub(crate) fn png_mime_format() -> u32 {
 ///
 /// 三档的取舍：
 /// - **`PNG`**：无损、α 就是内容本身（没有"DIB 那一套 α 到底算不算数"的歧义），
-///   Chromium 系把图片放上剪贴板时**总是**写它，所以这是最该优先的一档。
+/// Chromium 系把图片放上剪贴板时**总是**写它，所以这是最该优先的一档。
 /// - **`CF_DIBV5`**：BITMAPV5HEADER（124 字节）+ 32bpp + α 掩码。α 保留与否见
-///   [`read_dib`] 的判定——**声明了掩码且真有非零 α 才算数**。
+/// [`read_dib`] 的判定——**声明了掩码且真有非零 α 才算数**。
 /// - **`CF_DIB`**：截图工具 / 画图等老路数，α 一律按 255 处理（见下）。
 ///
-/// ★★★ 2026-10-12 23:10 那次 0xC0000005 的真正成因**不是**"外部畸形数据"，而是
-///   **我们自己的写者与读者撞车**：Windows 对同进程内的并发 `OpenClipboard`
-///   不提供互斥，于是 `EmptyClipboard()` 能在逐行 `memcpy` 的中途把那块内存抽走
-///   （探针 `tests/probes/clip_race.rs` 实测：页表可读 5,238,720 → 0）。根治是
-///   [`clip_lock`] 这把进程级锁 —— 本函数已走 [`with_clipboard`]，写者进不来。
+/// ★★★ 23:10 那次 0xC0000005 的真正成因**不是**"外部畸形数据"，而是
+/// **我们自己的写者与读者撞车**：Windows 对同进程内的并发 `OpenClipboard`
+/// 不提供互斥，于是 `EmptyClipboard()` 能在逐行 `memcpy` 的中途把那块内存抽走
+/// （探针 `tests/probes/clip_race.rs` 实测：页表可读 5,238,720 → 0）。根治是
+/// [`clip_lock`] 这把进程级锁 —— 本函数已走 [`with_clipboard`]，写者进不来。
 ///
-///   下面两道闸是**纵深防御**（防御别的进程/延迟渲染等尚未穷尽的路径），不是主防线：
-///   ① [`readable_bytes`] 用页表把"声称的长度"夹成真值；② 逐行走 [`read_into`]
-///   （`ReadProcessMemory` 读自己），读不动就返回 `None`，**永远不会崩**。
-///   ⚠ 别再把它当成"剪贴板数据不可信"的证据去夹别的地方——无写者时 `GlobalSize`
-///   不会超额声称（同一探针第 3 问：声称 5,238,364 ⊂ 页表可读 5,238,720），
-///   夹了只会平白丢内容。
+/// 下面两道闸是**纵深防御**（防御别的进程/延迟渲染等尚未穷尽的路径），不是主防线：
+/// ① [`readable_bytes`] 用页表把"声称的长度"夹成真值；② 逐行走 [`read_into`]
+/// （`ReadProcessMemory` 读自己），读不动就返回 `None`，**永远不会崩**。
+/// ⚠ 别再把它当成"剪贴板数据不可信"的证据去夹别的地方——无写者时 `GlobalSize`
+/// 不会超额声称（同一探针第 3 问：声称 5,238,364 ⊂ 页表可读 5,238,720），
+/// 夹了只会平白丢内容。
 pub fn get_image() -> Option<Shot> {
     with_clipboard(|| unsafe {
         if let Some(s) = read_png() {
@@ -276,9 +275,9 @@ unsafe fn read_png() -> Option<Shot> {
         if ptr.is_null() {
             continue;
         }
-        let _guard_mem = Unlocker(ptr.cast());
+        let _guard_mem = Unlocker(HGLOBAL(hmem.0));
         // 先拷成自己的 `Vec` 再解：解码器要 `&[u8]`，而这块内存归别的进程所有，
-        // 解码不能吊着一把随时可能被 `EmptyClipboard()` 抽走的句柄（§23）。
+        // 解码不能吊着一把随时可能被 `EmptyClipboard()` 抽走的句柄。
         let Some(total) = readable_bytes(ptr.cast(), GlobalSize(HGLOBAL(hmem.0)) as usize) else {
             continue;
         };
@@ -302,11 +301,11 @@ unsafe fn read_png() -> Option<Shot> {
 /// 都处理。
 ///
 /// ★ α 的处理分三种情况（照抄 WIC 那条经验：DIB 的 α **默认不可信**）：
-///   ① `CF_DIB`：一律刷成 255。截图工具写 32bpp 时 α 位全 0（"未定义"），
-///      当真就会整张透明 —— 与 GDI 抓屏同款陷阱。
-///   ② `CF_DIBV5` 且 V4/V5 头的 `bV5AlphaMask` 非 0 **且**像素里真有非零 α：保留。
-///      Chromium 复制带透明背景的图就走这一档。
-///   ③ `CF_DIBV5` 但像素 α 全 0 / 掩码为 0：同样按 255 处理（等价于①）。
+/// ① `CF_DIB`：一律刷成 255。截图工具写 32bpp 时 α 位全 0（"未定义"），
+/// 当真就会整张透明 —— 与 GDI 抓屏同款陷阱。
+/// ② `CF_DIBV5` 且 V4/V5 头的 `bV5AlphaMask` 非 0 **且**像素里真有非零 α：保留。
+/// Chromium 复制带透明背景的图就走这一档。
+/// ③ `CF_DIBV5` 但像素 α 全 0 / 掩码为 0：同样按 255 处理（等价于①）。
 unsafe fn read_dib(fmt: u32) -> Option<Shot> {
     if IsClipboardFormatAvailable(fmt).is_err() {
         return None;
@@ -316,10 +315,10 @@ unsafe fn read_dib(fmt: u32) -> Option<Shot> {
     if ptr.is_null() {
         return None;
     }
-    let _guard_mem = Unlocker(ptr.cast());
+    let _guard_mem = Unlocker(HGLOBAL(hmem.0));
     // BITMAPINFOHEADER：biSize(4) biWidth(4) biHeight(4, 有符号) planes+bpp(4) compression(4)
     // ★ 先取"真正能读多少"并保证装得下 20 字节的头字段，再解头——畸形 DIB（数据区比头还小）
-    //   直接拒绝，否则下面 5 个 u32 的读取本身就是越界（2026-10-11 崩溃排查防御项）。
+    // 直接拒绝，否则下面 5 个 u32 的读取本身就是越界（崩溃排查防御项）。
     let total = readable_bytes(ptr.cast(), GlobalSize(HGLOBAL(hmem.0)) as usize)?;
     if total < 20 {
         return None;
@@ -331,7 +330,7 @@ unsafe fn read_dib(fmt: u32) -> Option<Shot> {
     let bpp = (*base.add(3) >> 16) as u32;
     let compression = *base.add(4);
     // ★ `unsigned_abs`：i32::MIN 的 `abs()` 在发布版自己就是负数，`as usize` 会变成
-    //   一个天文数字，上面那道"≤16384"的门会被它绕过去。
+    // 一个天文数字，上面那道"≤16384"的门会被它绕过去。
     if w <= 0 || w > 16384 || h_raw == 0 || h_raw.unsigned_abs() > 16384 {
         return None;
     }
@@ -345,9 +344,9 @@ unsafe fn read_dib(fmt: u32) -> Option<Shot> {
         return None;
     }
     // ★ DIBV5 的 α 掩码 = `bV5AlphaMask`，BITMAPV4/V5 头里第 52 字节（u32 索引 13）。
-    //   两道前置：`bi_size >= 108`（短头没有这个字段，第 52 字节是像素本身）与
-    //   `total >= 56`（掩码占第 52..56 字节；头声称 124 字节、实际只给了 20 字节的
-    //   畸形数据不能读出去）。
+    // 两道前置：`bi_size >= 108`（短头没有这个字段，第 52 字节是像素本身）与
+    // `total >= 56`（掩码占第 52..56 字节；头声称 124 字节、实际只给了 20 字节的
+    // 畸形数据不能读出去）。
     let alpha_mask = if bi_size >= 108 && total >= 56 {
         *base.add(13)
     } else {
@@ -403,7 +402,7 @@ unsafe fn read_dib(fmt: u32) -> Option<Shot> {
             let stride = ((w as usize) * 3).div_ceil(4) * 4;
             let px = (ptr.cast::<u8>()).add(pixel_offset);
             // ★ 只读每行的 `w*3` 个真实像素字节：行末的对齐填充**最后一行的**有些
-            //   来源根本没写（DIB 允许），读它会白失败一次。
+            // 来源根本没写（DIB 允许），读它会白失败一次。
             let need = (w as usize) * 3;
             let mut bgra = vec![0_u8; (w as usize) * h * 4];
             let mut row = vec![0_u8; need];
@@ -438,9 +437,9 @@ const SELF_PROCESS: HANDLE = HANDLE(usize::MAX as *mut c_void);
 /// 从**可能根本不可读**的地址拷 `dst.len()` 字节；读不到就 `false`，绝不崩。
 ///
 /// ★★ 走 `ReadProcessMemory`（读自己）而不是 `copy_from_slice`：后者就是 memcpy，
-///   撞上未提交页/已回收的页 = 0xC0000005，进程当场死（2026-10-12 就是这么死的）；
-///   前者只是返回 FALSE。剪贴板 DIB 是别的进程塞进来的数据，"头里声明的尺寸"和
-///   "实际能读的内存"不一致时，这是唯一的软着陆方式。
+/// 撞上未提交页/已回收的页 = 0xC0000005，进程当场死（就是这么死的）；
+/// 前者只是返回 FALSE。剪贴板 DIB 是别的进程塞进来的数据，"头里声明的尺寸"和
+/// "实际能读的内存"不一致时，这是唯一的软着陆方式。
 unsafe fn read_into(src: *const u8, dst: &mut [u8]) -> bool {
     let mut read = 0_usize;
     ReadProcessMemory(
@@ -457,10 +456,10 @@ unsafe fn read_into(src: *const u8, dst: &mut [u8]) -> bool {
 /// `ptr` 之后**真正能读**的字节数（不超过 `claimed`）。
 ///
 /// ★★★ `GlobalSize` 报的只是句柄里记的那个数，**不是**"这块内存有多大"的保证：
-///   2026-10-12 那次崩溃里它报 5,238,364，而 `ptr` 之后连续提交的只有 3,262,000 ——
-///   拷贝进行到一半就撞上未提交页（当年的行号是拆分前旧单文件的坐标）。`VirtualQuery` 给的是页表的实话（从 `ptr` 起
-///   同状态同保护属性的那一段还剩多少），拿它把声称值夹住：越界就变成一次 `None`，
-///   而不是把隔壁堆内存当成像素拷进缩略图。
+/// 那次崩溃里它报 5,238,364，而 `ptr` 之后连续提交的只有 3,262,000 ——
+/// 拷贝进行到一半就撞上未提交页（当年的行号是拆分前旧单文件的坐标）。`VirtualQuery` 给的是页表的实话（从 `ptr` 起
+/// 同状态同保护属性的那一段还剩多少），拿它把声称值夹住：越界就变成一次 `None`，
+/// 而不是把隔壁堆内存当成像素拷进缩略图。
 unsafe fn readable_bytes(ptr: *const u8, claimed: usize) -> Option<usize> {
     let mut info = MEMORY_BASIC_INFORMATION::default();
     let n = VirtualQuery(
@@ -482,8 +481,8 @@ unsafe fn readable_bytes(ptr: *const u8, claimed: usize) -> Option<usize> {
 ///
 /// 三条缺一不可：
 /// - `fmt_is_v5`：只有 `CF_DIBV5` 这一档才有"α 是内容"的约定。`CF_DIB` 里 32bpp 的
-///   第 4 字节多数来源根本不填（截图工具填 0）——当真整张图就变全透明，这是本项目
-///   反复踩过的坑。
+/// 第 4 字节多数来源根本不填（截图工具填 0）——当真整张图就变全透明，这是本项目
+/// 反复踩过的坑。
 /// - `alpha_mask != 0`：头里必须真的声明了 α 通道（`bV5AlphaMask`）。
 /// - `any_nonzero`：像素里真有非零 α。全 0 只可能是"来源没填"，按不透明处理。
 fn honor_alpha(fmt_is_v5: bool, alpha_mask: u32, any_nonzero: bool) -> bool {
@@ -493,8 +492,8 @@ fn honor_alpha(fmt_is_v5: bool, alpha_mask: u32, any_nonzero: bool) -> bool {
 /// 像素区相对 DIB 起点的字节偏移。
 ///
 /// ★★ 边界检查与取址**必须共用这一个返回值**：老代码检查用 `pixel_offset`、取址却写
-///   `bi_size + mask_bytes(compression)`，两者在「BITMAPV4/V5 头(≥108) + BI_BITFIELDS」
-///   上差 12 字节 —— 既让整张图错 12 字节的零头，又让末尾 12 字节的读脱离检查保护。
+/// `bi_size + mask_bytes(compression)`，两者在「BITMAPV4/V5 头(≥108) + BI_BITFIELDS」
+/// 上差 12 字节 —— 既让整张图错 12 字节的零头，又让末尾 12 字节的读脱离检查保护。
 /// ★ BITMAPV4/V5 已把掩码收进头内，不能再 +12（否则整张图错 12 字节）。
 fn pixel_offset(bi_size: usize, compression: u32) -> usize {
     // BI_BITFIELDS：3 个 DWORD 颜色掩码紧跟 BITMAPINFOHEADER（部分来源写 4 个，
@@ -508,7 +507,7 @@ fn pixel_offset(bi_size: usize, compression: u32) -> usize {
 
 /// 测试专用串行锁：真剪贴板是**进程级**共享资源（同进程一次只有一个线程能开板，
 /// 且板上内容全局只有一份），`cargo test` 默认并行时多个测试互写板上内容会造成
-/// 随机假阴性（2026-11-28 实测：e2e 读板读到 None、roundtrip 断言随机红）。
+/// 随机假阴性（实测：e2e 读板读到 None、roundtrip 断言随机红）。
 /// 所有碰**真板**的测试先拿这把锁；只测纯函数（如 DROPFILES 解析）的不用。
 #[cfg(test)]
 pub(crate) static CLIPBOARD_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -519,7 +518,7 @@ mod tests {
     use super::pixel_offset;
 
     /// `read_into` 的两条命脉：① 正常内存要真拷对；② **不可读的地址要返回 false 而不是崩**
-    /// （后者就是 2026-10-12 那次 0xC0000005 的软着陆点）。
+    /// （后者就是那次 0xC0000005 的软着陆点）。
     #[test]
     fn 软读取拷得对且读不动时不崩() {
         use super::read_into;
@@ -559,12 +558,12 @@ mod tests {
         assert!(!honor_alpha(true, 0, true));
     }
 
-    /// ★★★ 剪贴板门禁**真的**串行化（2026-10-13 根因修复的回归判据）。
+    /// ★★★ 剪贴板门禁**真的**串行化（根因修复的回归判据）。
     ///
     /// 形态：A 举着锁不放 ⇒ B 的 `with_clipboard` 必须**进不来**；A 放了 ⇒ B 立刻进得去。
     /// 这是确定性的（不依赖时序运气），去掉 [`clip_lock`] 就会红。
     ///
-    /// 为什么它必须是判据而不是"看起来对"：2026-10-12 那次崩溃的根因就是
+    /// 为什么它必须是判据而不是"看起来对"：那次崩溃的根因就是
     /// **没人串行化** —— Windows 对同进程内的并发 `OpenClipboard` 不提供互斥
     /// （探针 `tests/probes/clip_race.rs` 第 1 问实测两个线程能同时打开成功），
     /// 于是写者的 `EmptyClipboard()` 能在读者 memcpy 的中途抽走那块内存。
@@ -605,7 +604,7 @@ mod tests {
     }
 
     /// 门禁中毒后**仍可用**：一个持锁线程 panic 不该让剪贴板功能永久失效
-    /// （"崩溃之后整个模块废掉"是 2026-10-12 僵尸进程的同类症状）。
+    /// （"崩溃之后整个模块废掉"是僵尸进程的同类症状）。
     #[test]
     fn 门禁中毒后仍可用() {
         use super::lock_clip;

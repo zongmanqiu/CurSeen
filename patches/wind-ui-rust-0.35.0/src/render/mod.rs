@@ -915,6 +915,35 @@ pub trait Canvas {
     /// 后端会按 rect 剔除不在可绘区域内的文字（局部重绘省排版），剔除时已把 rect 向下
     /// 放宽到约两行字高以容纳单行溢出。**多行文本要给足 rect 高度**：超出这一放宽的
     /// 溢出部分在局部重绘帧里可能整段被剔掉，而整窗帧上看不出来。
+    /// ★ CurSeen 补丁 100：最近邻采样的 `draw_image`。像素图放大时保持硬边；
+    /// 默认实现退化为平滑采样，后端按需覆盖（Skia 后端已覆盖）。
+    fn draw_image_nearest(
+        &mut self,
+        img: &image::Image,
+        dst: Rect,
+        fit: image::Fit,
+        radius: f32,
+        opacity: f32,
+    ) {
+        self.draw_image(img, dst, fit, radius, opacity);
+    }
+    /// ★ CurSeen 补丁 101：把图片绕中心旋转 `angle_turns` 圈（1.0 = 360°）后绘制到 `dst`。
+    /// 参照 DDNet `Graphics()->QuadsSetRotation()`：一张原始纹理 + 逐帧旋转的 quad，
+    /// 不再为每个角度预烘一张位图（桌宠脚部 49 角度 × 2 脚曾占 17.28 MiB）。
+    /// 后端在 tiny-skia 层把 `Transform::from_scale(sx,sy).post_rotate(...)` 交给
+    /// `draw_pixmap`；默认实现退化为忽略角度的 `draw_image`，非 Skia 后端无需改动。
+    fn draw_image_rotated(
+        &mut self,
+        img: &image::Image,
+        dst: Rect,
+        fit: image::Fit,
+        radius: f32,
+        opacity: f32,
+        angle_turns: f32,
+    ) {
+        let _ = angle_turns;
+        self.draw_image(img, dst, fit, radius, opacity);
+    }
     fn draw_text(
         &mut self,
         text: &str,

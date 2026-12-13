@@ -4,8 +4,8 @@ use super::*;
 /// ★★ 每一根数值滑块都必须"存进去什么、原样读回来什么"。
 ///
 /// 滑块内部恒存 `0..=1`，配置里是真实量纲（秒 / 比例 / 倍数），两端靠 `v2s`/`s2v`
-/// 抵消。**漏做一端**是这个项目反复犯的同一类错（2026-09-18 虚拟键盘键帽缩成一小块；
-/// 2026-09-21 画中画倍率拖了恒为 1）：初值看着正常、一拖滑块就把 `0.xx` 当成真实值
+/// 抵消。**漏做一端**是这个项目反复犯的同一类错（虚拟键盘键帽缩成一小块；
+/// 画中画倍率拖了恒为 1）：初值看着正常、一拖滑块就把 `0.xx` 当成真实值
 /// 写进配置。
 ///
 /// 只测 `Config::default()` 的固定点抓不到它 —— 默认值换算后仍是默认值，**看起来是
@@ -82,12 +82,72 @@ fn every_real_valued_slider_roundtrips_through_the_panel() {
             |c| c.magnifier_pip.offset_y as f32,
         ),
         (
-            // ★ 量程 2026-09-21 起统一收敛到 1–5，取 5（到顶、非默认 2）：
-            //   若哪天有人把上限改回去或把全屏倍率接回 `PIP_ZOOM_*`，这条会立刻红。
+            // ★ 量程起统一收敛到 1–5，取 5（到顶、非默认 2）：
+            // 若哪天有人把上限改回去或把全屏倍率接回 `PIP_ZOOM_*`，这条会立刻红。
             "全屏放大倍率",
             |c| c.magnifier_fullscreen.zoom = 5,
             |m| m.fs_zoom.get(),
             |c| c.magnifier_fullscreen.zoom as f32,
+        ),
+        (
+            "桌宠人物比例",
+            |c| c.keyboard_pet.pet_scale = 1.6,
+            |m| m.keyboard_pet_pet_scale.get(),
+            |c| c.keyboard_pet.pet_scale,
+        ),
+        (
+            "桌宠键帽大小",
+            |c| c.keyboard_pet.key_size = 40.0,
+            |m| m.keyboard_pet_key_size.get(),
+            |c| c.keyboard_pet.key_size,
+        ),
+        (
+            "桌宠水平偏移",
+            |c| c.keyboard_pet.offset_x_pct = -12.5,
+            |m| m.keyboard_pet_offset_x.get(),
+            |c| c.keyboard_pet.offset_x_pct,
+        ),
+        (
+            "桌宠垂直偏移",
+            |c| c.keyboard_pet.offset_y_pct = 17.0,
+            |m| m.keyboard_pet_offset_y.get(),
+            |c| c.keyboard_pet.offset_y_pct,
+        ),
+        (
+            "桌宠色相",
+            |c| c.keyboard_pet.hue_rotate = 90.0,
+            |m| m.keyboard_pet_hue.get(),
+            |c| c.keyboard_pet.hue_rotate,
+        ),
+        (
+            "桌宠 X 视角",
+            |c| c.keyboard_pet.view_rot_x = -45.0,
+            |m| m.keyboard_pet_rot_x.get(),
+            |c| c.keyboard_pet.view_rot_x,
+        ),
+        (
+            "桌宠 Y 视角",
+            |c| c.keyboard_pet.view_rot_y = 60.0,
+            |m| m.keyboard_pet_rot_y.get(),
+            |c| c.keyboard_pet.view_rot_y,
+        ),
+        (
+            "桌宠 Z 视角",
+            |c| c.keyboard_pet.view_rot_z = -120.0,
+            |m| m.keyboard_pet_rot_z.get(),
+            |c| c.keyboard_pet.view_rot_z,
+        ),
+        (
+            "桌宠键帽圆角",
+            |c| c.keyboard_pet.key_radius = 0.25,
+            |m| m.keyboard_pet_key_radius.get(),
+            |c| c.keyboard_pet.key_radius,
+        ),
+        (
+            "桌宠字号比例",
+            |c| c.keyboard_pet.key_font_ratio = 0.42,
+            |m| m.keyboard_pet_key_font.get(),
+            |c| c.keyboard_pet.key_font_ratio,
         ),
     ];
     for (name, set, read_slider, read_cfg) in cases {
@@ -104,14 +164,25 @@ fn every_real_valued_slider_roundtrips_through_the_panel() {
         let mut back = cfg.clone();
         m.apply_to(&mut back);
         let got = read_cfg(&back);
+        // 整数/量化字段允许各自的取整误差；不能用统一的 1.0 宽限把 0.1..0.5
+        // 量程的整体错位也吞掉。
+        let tol = if name.contains("桌宠")
+            && (name.contains("圆角") || name.contains("字号") || name.contains("缩放"))
+        {
+            0.011
+        } else if name.contains("桌宠") {
+            0.11
+        } else {
+            1.0
+        };
         assert!(
-            (got - want).abs() <= 1.0,
-            "{name}：拖都没拖就被改写成 {got}（原值 {want}）—— 两端换算没有抵消"
+            (got - want).abs() <= tol,
+            "{name}：拖都没拖就被改写成 {got}（原值 {want}，容差 {tol}）—— 两端换算没有抵消"
         );
     }
 }
 
-/// §35 全滑条三件套的门禁（2026-09-25）：**固定参数**滑条（`slider_pair_sync`
+/// 全滑条三件套的门禁：**固定参数**滑条（`slider_pair_sync`
 /// 消费者）的输入框同样是第二入口——以击键音效音量为样本钉四条：
 /// ① 文本赢 → 配置跟文本、滑条跳过去；② 拖滑条 → 文本回写；③ 空串中间态不动
 /// 配置也不回写打架；④ 对账收敛，不得反复改写。
@@ -151,7 +222,41 @@ fn fixed_slider_text_entry_wins_and_converges() {
     let _ = initial;
 }
 
-/// 时长输入框（2026-09-25）：文本是滑条之外的第二入口，四条路都要对——
+/// 桌宠人物/键盘比例输入框：数值必须能"清空后手动填入"，且滑条跟上。
+/// 回归：旧总缩放把倍率换算成整百分比 f32，输入 1.10 会被下一帧回写成 1.11，
+/// 用户删一位立刻复原（slider_pair_sync 的"谁动谁赢"对账失效）。
+#[test]
+fn keyboard_pet_pet_scale_text_entry_is_not_rewritten() {
+    let cfg = Config::default();
+    let m = PanelModel::from_config(&cfg);
+    let mut back = cfg.clone();
+
+    // 文本赢：输入两位小数，配置按 f32 精确保存。
+    m.keyboard_pet_pet_scale_text.set("1.10".to_string());
+    assert!(m.apply_to(&mut back), "比例输入框编辑必须产生配置改动");
+    assert!(
+        (back.keyboard_pet.pet_scale - 1.10).abs() <= 1e-4,
+        "人物比例应精确保存 1.10：{}",
+        back.keyboard_pet.pet_scale
+    );
+    assert_eq!(m.keyboard_pet_pet_scale_text.get(), "1.10", "文本赢时不得回写");
+    assert!(
+        (m.keyboard_pet_pet_scale.get() - v2s(1.10, 0.1, 5.0)).abs() < 1e-6,
+        "滑条必须跟上输入框"
+    );
+
+    // 空串是打字中间态：配置不动、文本也不被回写成旧值。
+    m.keyboard_pet_pet_scale_text.set(String::new());
+    let mut back2 = back.clone();
+    assert!(!m.apply_to(&mut back2), "空串不该改配置");
+    assert_eq!(m.keyboard_pet_pet_scale_text.get(), "", "空串不该被回写");
+
+    // 收敛：对账完再同步一次不得产生第二笔改动。
+    m.keyboard_pet_pet_scale_text.set("1.10".to_string());
+    assert!(!m.apply_to(&mut back2), "比例对账必须收敛");
+}
+
+/// 时长输入框：文本是滑条之外的第二入口，四条路都要对——
 /// ① 文本编辑写进配置并带动滑条；② 拖滑条回写文本；③ 空串/非数字等打字中间态
 /// 不动配置、也不回写打架；④ 越界钳制且前导零原样保留。最后钉一条收敛：
 /// 对账完不得反复改写（`model_no_spurious_change` 的时长专项版）。
@@ -212,8 +317,8 @@ fn dragging_the_zoom_slider_actually_changes_the_zoom() {
     let cfg = Config::default();
     let m = PanelModel::from_config(&cfg);
     // ★ 先钉**读端**：滑块初值必须是"默认倍率"在量程里的刻度，而不是真实值本身。
-    //   这条单独就能抓住"真实值直塞滑块"——只测拨动是不够的（拨动会覆盖掉错误的
-    //   初值，于是写端对了就绿，读端的错被漏掉）。
+    // 这条单独就能抓住"真实值直塞滑块"——只测拨动是不够的（拨动会覆盖掉错误的
+    // 初值，于是写端对了就绿，读端的错被漏掉）。
     let at = v2s(
         cfg.magnifier_pip.zoom as f32,
         PIP_ZOOM_MIN as f32,
@@ -226,11 +331,11 @@ fn dragging_the_zoom_slider_actually_changes_the_zoom() {
         m.pip_zoom.get()
     );
     let mut seen = Vec::new();
-    // ★ 配置必须**跨轮累积**（2026-09-25 §35 起倍率滑条带镜像文本）：对账判据
-    //   "谁与基准偏离谁赢"的前提是基准（配置现值）与信号状态同一条时间线——
-    //   上一轮拖动后文本被回写成 "1"，若每轮仍拿原始默认配置当基准，
-    //   "sv==基准 && 文本≠sv" 会让**上一轮的旧文本**反过来吃掉这一轮的拖动。
-    //   真实应用里配置是连续演进的（面板开着持续 apply），这里与之同构。
+    // ★ 配置必须**跨轮累积**：对账判据
+    // "谁与基准偏离谁赢"的前提是基准（配置现值）与信号状态同一条时间线——
+    // 上一轮拖动后文本被回写成 "1"，若每轮仍拿原始默认配置当基准，
+    // "sv==基准 && 文本≠sv" 会让**上一轮的旧文本**反过来吃掉这一轮的拖动。
+    // 真实应用里配置是连续演进的（面板开着持续 apply），这里与之同构。
     let mut back = cfg.clone();
     for pos in [0.0f32, 0.34, 0.67, 1.0] {
         m.pip_zoom.set(pos);
@@ -252,7 +357,7 @@ fn dragging_the_zoom_slider_actually_changes_the_zoom() {
 /// 与它对应的控件（下拉档位 / 快捷键框）解析不回同一处，用户只是打开面板就会让
 /// 配置被无端重写一遍——而且每开一次都可能再写一次。
 ///
-/// ★ 2026-09-17：老配置里还带着 `hotkey_shot_last` / `save_dir` / `copy_to_clipboard`
+/// ★ 老配置里还带着 `hotkey_shot_last` / `save_dir` / `copy_to_clipboard`
 /// / `notify` / `clipboard_poll` / `pin_hover_outline` 六个已删除的键，它们必须被
 /// **静默忽略**（不能因为"读到一个不认识的键"就回退默认或报错）。
 #[test]
@@ -285,7 +390,7 @@ fn trail_switch_writes_its_own_card() {
     assert_eq!(back.trail.trail_effect, "ribbon");
 }
 
-/// §38「只存当前方案」：切到新方案时，落盘里**所有**命名空间参数键（含新旧两个
+/// 「只存当前方案」：切到新方案时，落盘里**所有**命名空间参数键（含新旧两个
 /// 方案自己的）一并丢弃，新方案从脚本 schema 默认起步；同一方案内不切换时调参照常保留。
 #[test]
 fn switching_effect_drops_all_stored_params() {
@@ -318,7 +423,7 @@ fn switching_effect_drops_all_stored_params() {
     assert!(!m.apply_to(&mut back2), "切完方案后零操作不该产生伪落盘");
 }
 
-/// §38 颜色影子修复：legacy 共享字段 `trail_settings.fixed_color`（Python 时代
+/// 颜色影子修复：legacy 共享字段 `trail_settings.fixed_color`（Python 时代
 /// 默认 `#FFFF00`）不得再盖住脚本 schema 默认 `#FF0000`——用户实测 UI 与脚本
 /// 颜色不一致的根因。
 #[test]
@@ -360,7 +465,7 @@ fn feature_card_switches_write_their_own_sections() {
     assert!(back.trail_module_active() || back.key_display.enabled || back.drawing.enabled);
 }
 
-/// ★★ 两段语义（2026-09-26 用户口径）：勾选 = 载入，两个模块**可同时载入**
+/// ★★ 两段语义（用户口径）：勾选 = 载入，两个模块**可同时载入**
 /// （互斥移到运行态：`runtime::zoom` 激活一边退另一边）。面板这里只保证
 /// **取消勾选 = 顺带退出运行态**——载出模块时不许残留快捷键激活的窗。
 /// 另外勾选位本身不得产生伪 diff（打开面板不碰开关 = 零改动）。
@@ -396,7 +501,7 @@ fn fullscreen_zoom_defaults_are_a_fixed_point() {
 #[test]
 fn panel_page_roundtrips_through_config() {
     // ★ 主窗口状态记忆：切页 → 配置（下标 + 页 id 双写）；重开面板（from_config）
-    //   按 id 还原。页 id 是稳定键，页序重排后老配置照样落回正确的页。
+    // 按 id 还原。页 id 是稳定键，页序重排后老配置照样落回正确的页。
     let cfg = Config::default();
     let m = PanelModel::from_config(&cfg);
     assert_eq!(cfg.ui.panel_page, 0);
@@ -521,8 +626,8 @@ fn card_expand_signals_are_independent() {
     let cfg = Config::default();
     let m = PanelModel::from_config(&cfg);
 
-    // ★ 2026-09-25 单卡化后波纹/声音各只剩一张卡；独立性改用「击键回显」的
-    //   三张子卡验证（这是同一套 `m.expand` 机制）。
+    // ★ 单卡化后波纹/声音各只剩一张卡；独立性改用「击键回显」的
+    // 三张子卡验证（这是同一套 `m.expand` 机制）。
     m.expand("key_display.pos").set(true);
     assert!(m.expand("key_display.pos").get());
     for k in ["display", "color"] {
@@ -531,7 +636,7 @@ fn card_expand_signals_are_independent() {
             "key_display.{k} 跟着 key_display.pos 一起展开了：信号被共用"
         );
     }
-    // 声音父卡：改它，波纹父卡（以及别的卡）都不能动（2026-09-25 晚出厂全折叠，
+    // 声音父卡：改它，波纹父卡（以及别的卡）都不能动（出厂全折叠，
     // 改"展开声音"来验证波纹不受牵连）。
     m.expand("sound").set(true);
     assert!(m.expand("sound").get());
@@ -546,7 +651,7 @@ fn card_expand_signals_are_independent() {
 }
 
 /// ★ 两张鼠标父卡（「点击效果」「点击声音」）的展开信号必须是**具名**的
-/// （2026-09-22 起它们可折叠；2026-09-25 单卡化后子卡消失，只剩父卡）。
+/// （它们可折叠；单卡化后子卡消失，只剩父卡）。
 ///
 /// 判据取"初值 = 出厂展开态 + 两张父卡互不牵连 + 确实落盘"：卡若漏了
 /// `CARD_IDS` 里的裸名 id，`m.expand("ripple")` 会落到兜底信号（`signal(false)`
@@ -573,7 +678,7 @@ fn mouse_parent_cards_have_their_own_expand_signals() {
     assert!(!m2.expand("sound").get(), "没动过的声音卡仍是默认折叠");
 }
 
-/// ★ 2026-09-25 单卡化：声音的「关闭/文件」组合下拉、共享音量与总开关的写回。
+/// ★ 单卡化：声音的「关闭/文件」组合下拉、共享音量与总开关的写回。
 ///
 /// 锁三件事：① 下拉选文件 = 启用该键（首项「关闭」= 停用）；② 共享音量写五键
 /// + legacy `sound_volume` 同步；③ 重开面板读回后是稳定态（无伪落盘）。
@@ -582,7 +687,7 @@ fn click_sound_single_card_writeback() {
     let cfg = Config::default();
     let m = PanelModel::from_config(&cfg);
 
-    // 出厂：总开关关（2026-09-25 晚所有功能默认全关）、五键全关（combo=0）。
+    // 出厂：总开关关（所有功能默认全关）、五键全关（combo=0）。
     assert!(!m.sound_master.get());
     assert!(m.sound.iter().all(|s| s.combo.get() == 0));
 
@@ -627,13 +732,13 @@ fn click_sound_single_card_writeback() {
     assert!(back2.trail.sound_enabled);
 }
 
-/// ★ 2026-09-25 单卡化：波纹组合下拉（0 = 关闭）与总开关的写回；
+/// ★ 单卡化：波纹组合下拉（0 = 关闭）与总开关的写回；
 /// 关闭**不丢**"上次的效果"（script 保留、参数单元不清空）。
 #[test]
 fn click_ripple_single_card_writeback() {
     let cfg = Config::default();
     let m = PanelModel::from_config(&cfg);
-    assert!(!m.ripple_master.get(), "总开关出厂关（2026-09-25 晚）");
+    assert!(!m.ripple_master.get(), "总开关出厂关");
     assert!(m.ripple.iter().all(|k| k.combo.get() == 0), "五键出厂全关");
 
     // 右键选 choices[2]（= 目录效果下标 1）→ 启用 + script 解析 + 参数单元重建。
@@ -649,7 +754,7 @@ fn click_ripple_single_card_writeback() {
         m.clickfx_catalog.schema_for(&want).len(),
         "换效果后参数单元应整批重建"
     );
-    // 左键没动：仍关闭，script 保持出厂解析值（§39 起出厂 = disc）。
+    // 左键没动：仍关闭，script 保持出厂解析值。
     assert!(!back.trail.ripple_bindings["left"].enabled);
     assert_eq!(back.trail.ripple_bindings["left"].script, "disc");
 
@@ -668,7 +773,7 @@ fn click_ripple_single_card_writeback() {
     assert!(back3.trail.ripple_enabled);
 }
 
-/// ★ 2026-09-25「只记录当前方案」：换效果即**丢弃**旧效果的参数。
+/// ★ 「只记录当前方案」：换效果即**丢弃**旧效果的参数。
 ///
 /// 旧行为是泄漏：script_params 用裸参数名共键，ring 调过的 color 会被当成
 /// thin 的初值，切回 ring 又复活旧调参——等于给每个效果偷偷记一套状态。
@@ -733,10 +838,47 @@ fn ripple_script_switch_discards_stale_params() {
     assert_eq!(again, back3);
 }
 
-/// ★ §40 颜色影子根治：legacy `e.color`（1.0 默认 #FFFF00）与历史播种的
-/// `script_params` 都不得再进入 UI —— 波纹颜色单元一律从脚本 schema 默认
-/// （#FF0000）起步。此前 §38 修了拖尾那条路，波纹这条（`migrate_clickfx`
-/// 播种 `e.color`）漏网，导致同一 bug 复发。
+/// 一次性清毒之后，用户合法调出的非默认参数必须跨“关闭并重开面板”保留，
+/// 且 from_config/apply_to 不得产生伪改动。
+#[test]
+fn ripple_saved_params_survive_panel_reopen() {
+    let mut cfg = Config::default();
+    cfg.trail.ripple_params_reset = true;
+    let left = cfg
+        .trail
+        .ripple_bindings
+        .entry("left".to_string())
+        .or_default();
+    left.enabled = true;
+    left.script = "disc".to_string();
+    left.script_params
+        .insert("color".to_string(), json!("#123456"));
+    left.script_params
+        .insert("duration".to_string(), json!(777));
+
+    let m = PanelModel::from_config(&cfg);
+    let cells = m.ripple[0].clickfx_params.get();
+    let color = cells
+        .iter()
+        .find(|c| c.key() == "color")
+        .expect("disc.lua schema 应声明 color");
+    match color {
+        EffectParamCell::Color { sig, .. } => {
+            // disc 的 schema 未开 alpha；UI 会把 8 位旧值归一为 6 位，
+            // apply_to 也应保持同一写法，不产生“仅位数不同”的伪改动。
+            assert_eq!(fmt_color(sig.get(), false), "#123456");
+        }
+        _ => panic!("color 应是 Color 单元"),
+    }
+
+    let mut back = cfg.clone();
+    assert!(!m.apply_to(&mut back), "仅重开面板不应把用户参数判成改动");
+    assert_eq!(back, cfg, "配置 JSON 对应的数据必须原样保留");
+}
+
+/// ★ 颜色影子根治：legacy `e.color` 不得进入 UI。历史播种的 `script_params`
+/// 只有在一次性清毒尚未执行时才由配置加载层清空；本测试直接构造未清毒配置，
+/// 因此先模拟那次重置，再验证 schema 默认色。
 #[test]
 fn ripple_legacy_color_never_shadows_schema_default() {
     let mut cfg = Config::default();
@@ -749,6 +891,7 @@ fn ripple_legacy_color_never_shadows_schema_default() {
     left.color = "#FFFF00".to_string();
     left.script_params
         .insert("color".to_string(), json!("#F1F10AFF"));
+    cfg.reset_ripple_script_params();
 
     let m = PanelModel::from_config(&cfg);
     let cells = m.ripple[0].clickfx_params.get();
@@ -758,7 +901,7 @@ fn ripple_legacy_color_never_shadows_schema_default() {
         .expect("disc.lua schema 应声明 color");
     match color {
         EffectParamCell::Color { sig, alpha, .. } => {
-            assert!(*alpha, "§39 起波纹颜色带透明度条");
+            assert!(*alpha, "波纹颜色带透明度条");
             assert_eq!(
                 fmt_color(sig.get(), false),
                 "#FF0000",
@@ -769,7 +912,7 @@ fn ripple_legacy_color_never_shadows_schema_default() {
     }
 }
 
-/// ★ 「击键回显」的**模式**下拉 2026-09-22 从「显示」子卡搬到了**父卡标题栏**
+/// ★ 「击键回显」的**模式**下拉从「显示」子卡搬到了**父卡标题栏**
 /// （与「虚拟键盘」标题栏的"方案"下拉同层级）。
 ///
 /// UI 树本身没有可断言的纯数据，这条锁住搬家后最容易坏的那一半：下拉的两张表 ——
@@ -814,7 +957,7 @@ fn dropdown_value_and_label_tables_line_up() {
 fn card_expand_state_is_persisted_and_restored() {
     let cfg = Config::default();
     let m = PanelModel::from_config(&cfg);
-    // 出厂（2026-09-25 晚）：全部卡片折叠
+    // 出厂：全部卡片折叠
     assert!(!m.expand("trail").get());
     assert!(!m.expand("hover").get());
     assert!(!m.expand("drawing.pen").get());
@@ -874,23 +1017,23 @@ fn returning_to_default_drops_the_stored_key() {
 
 /// ★ 虚拟键盘控件的面板 ↔ 配置往返：滑块装的是 0..=1，两端换算必须**抵消**。
 ///
-/// 2026-09-18 的事故：只做了"读"端没做"写"端（或反之），于是面板初值看着正常，
+/// 的事故：只做了"读"端没做"写"端（或反之），于是面板初值看着正常，
 /// 拖一下滑块就把 0.xx 当成像素写进配置 —— 键帽大小一改，键盘缩成一小块。
 /// 这条把"存进去的是真实量纲、读回来的是滑块比例"同时钉住。
-/// ★ 回归锁（2026-09-25 夜）：击键回显背景色出厂 `#00000040`，取色器必须**显示同一个串**。
+/// ★ 回归锁（夜）：击键回显背景色出厂 `#00000040`，取色器必须**显示同一个串**。
 ///
 /// 三套口径**必须完全一致**，混了就是"颜色悄悄错却不报错"：
 ///
 /// - 配置数组是 **`[R, G, B, A]`**（`array_to_color` / `color_to_array` 与模块层
-///   `rgba_to_argb` 三处一致）；
+/// `rgba_to_argb` 三处一致）；
 /// - **取色器显示**走 windui `Color::to_hex_string` = **`#RRGGBBAA`**（不透明时 6 位）——
-///   用户眼睛看到的就是这个，所以"出厂色"要按它校验；
+/// 用户眼睛看到的就是这个，所以"出厂色"要按它校验；
 /// - 写入**脚本参数 / 配置**的颜色串走 [`color_hex`]，同样是 **`#RRGGBBAA`**
-///   （与 `Argb::parse_hex`、Lua `hex_to_rgb` 同一口径）。
+/// （与 `Argb::parse_hex`、Lua `hex_to_rgb` 同一口径）。
 ///
-/// ★ 2026-09-25 之前第三条是 `#AARRGGBB`，于是 Lua 里"红 + 25% 透明"
-///   （`default = "#FF000040"`）被读成不透明深蓝、标尺的 `#00FFCCBF` 被读成
-///   全透明——同一个颜色在面板上和屏幕上不是一个颜色。现在三处逐字节一致。
+/// ★ 之前第三条是 `#AARRGGBB`，于是 Lua 里"红 + 25% 透明"
+/// （`default = "#FF000040"`）被读成不透明深蓝、标尺的 `#00FFCCBF` 被读成
+/// 全透明——同一个颜色在面板上和屏幕上不是一个颜色。现在三处逐字节一致。
 ///
 /// 写默认值时把 alpha 放首位（`[0x40, 0, 0, 0]`）会被读成"透明红"，面板显示
 /// `#40000000` —— 正是那次实测被抓住的错误。
@@ -923,7 +1066,7 @@ fn key_display_bg_color_default_reads_as_the_picker_shows_it() {
 /// 旧实现里"开关"和"来源"是两个信号、偏移各写一遍（`i - 1`），改一处漏一处
 /// 不会报错，只会把声音录成别的设备。这条用例把偏移钉在 `AUDIO_SRC_*` 上。
 ///
-/// ★ 2026-09-25：这条此前**根本没被执行** —— `#[test]` 被误放在了前面那条用例的
+/// ★ 这条此前**根本没被执行** —— `#[test]` 被误放在了前面那条用例的
 /// 文档块里（两个 `#[test]` 叠在同一个 fn 上），本体退化成死代码（编译器只报
 /// "never used"，测试数里它一直是缺席的）。
 #[test]
@@ -958,7 +1101,7 @@ fn audio_source_index_roundtrips() {
 
 /// 「默认」这一项要标出当前跟的是哪台，并且**默认设备必须从可钉死的列表里消失**。
 ///
-/// 背景（2026-09-19 用户报）：配置里钉的设备恰好就是系统默认，于是下拉显示成
+/// 背景（用户报）：配置里钉的设备恰好就是系统默认，于是下拉显示成
 /// 「扬声器 (Realtek…)」，用户看不出这和「默认」是同一台，也看不出「默认」会跟随谁。
 #[test]
 fn default_device_is_named_and_excluded_from_the_list() {
@@ -1024,7 +1167,7 @@ fn asset_scanned_dropdowns_are_signal_driven() {
 }
 
 /// 重扫不能悄悄换掉用户选中的资产：按 id 重新定位，不按下标。
-/// 分类排序：有 category 的按 mouse→picture→text→ai→未知分类 先排；
+/// 分类排序：有 category 的按 mouse→picture→text→ai→未知分类先排；
 /// **没有 category 的老脚本最后**，组内仍按原来的 id 顺序。
 #[test]
 fn cards_with_category_group_first_and_uncategorized_keep_id_order() {
@@ -1217,8 +1360,8 @@ fn vk_skin_choice_first_option_writes_empty_string_not_label() {
     );
 }
 
-/// ★ 用户口径（2026-11-25）：全局卡要有「整体色相」滑条，写进 params 的
-///   defaults.hueShift，出厂 0；改它对风格覆盖与其它布局不产生副作用。
+/// ★ 用户口径：全局卡要有「整体色相」滑条，写进 params 的
+/// defaults.hueShift，出厂 0；改它对风格覆盖与其它布局不产生副作用。
 #[test]
 fn vk_global_hue_slider_writes_params_and_keeps_overrides() {
     use crate::modules::virtual_keyboard::vk_config::Bind;
@@ -1254,8 +1397,8 @@ fn vk_global_hue_slider_writes_params_and_keeps_overrides() {
     );
 }
 
-/// ★ 用户口径（2026-11-25）：描边色必须能在面板里选，而不是只能改风格 JSON；
-///   仅在有皮肤图的键上出现，全透明即关闭。
+/// ★ 用户口径：描边色必须能在面板里选，而不是只能改风格 JSON；
+/// 仅在有皮肤图的键上出现，全透明即关闭。
 #[test]
 fn vk_skin_outline_color_is_editable_and_only_on_skin_styles() {
     use crate::modules::virtual_keyboard::vk_config::Bind;
@@ -1285,7 +1428,7 @@ fn vk_skin_outline_color_is_editable_and_only_on_skin_styles() {
             .iter()
             .chain(sc.groups.iter().flat_map(|g| g.items.iter()))
             .any(|it| matches!(&it.def.bind, Bind::StylePress(r) if r == "key"),),
-        "皮肤风格的按键卡不该有「按下色」（实色叠层遮蔽图案，2026-11-25 用户拍板废弃）"
+        "皮肤风格的按键卡不该有「按下色」（实色叠层遮蔽图案，用户拍板废弃）"
     );
     assert!(
         sc.basic
@@ -1315,8 +1458,8 @@ fn vk_skin_outline_color_is_editable_and_only_on_skin_styles() {
     assert!(!has_outline_control, "矢量风格不该出现描边色控件");
 }
 
-/// ★ 用户实测（2026-11-25 截图）：已把 ddnet 皮肤图换成 generic.svg、文字色改黄、
-///   四边切边 50 的这套配置里，「文字描边色」仍必须在按键卡上。
+/// ★ 用户实测（截图）：已把 ddnet 皮肤图换成 generic.svg、文字色改黄、
+/// 四边切边 50 的这套配置里，「文字描边色」仍必须在按键卡上。
 #[test]
 fn vk_skin_outline_survives_user_ddnet_overrides() {
     use crate::modules::virtual_keyboard::vk_config::Bind;
@@ -1353,8 +1496,8 @@ fn vk_skin_outline_survives_user_ddnet_overrides() {
     assert!(has, "用户当前 ddnet 覆盖配置下也应看到「文字描边色」");
 }
 
-/// ★ 用户实测（2026-11-25）：手放的皮肤图不在下拉扫描结果里时，首帧不得把它改成「无」。
-///   2026-11-25 起 froghat.svg 已随包收录进下拉，改用从未存在的手放名继续钉这条路径。
+/// ★ 用户实测：手放的皮肤图不在下拉扫描结果里时，首帧不得把它改成「无」。
+/// 起 froghat.svg 已随包收录进下拉，改用从未存在的手放名继续钉这条路径。
 #[test]
 fn vk_unlisted_skin_choice_survives_first_apply() {
     let mut cfg = Config::default();
@@ -1383,7 +1526,7 @@ fn vk_unlisted_skin_choice_survives_first_apply() {
     );
 }
 
-/// ★ 用户口径（2026-11-25）：切布局不重置风格设置；只有切风格才刷回默认。
+/// ★ 用户口径：切布局不重置风格设置；只有切风格才刷回默认。
 #[test]
 fn vk_switching_layout_keeps_style_overrides() {
     use crate::modules::virtual_keyboard::vk_config::Bind;
@@ -1754,13 +1897,13 @@ fn vk_slider_roundtrip_preserves_the_value() {
     );
 }
 
-/// ★ 虚拟键盘全局卡（风格/位置/窗口）的滑条与输入框**必须同进同退**（2026-09-26 用户实测报的：
-///   拖滑条有效果，右边输入框的数字纹丝不动）。
+/// ★ 虚拟键盘全局卡（风格/位置/窗口）的滑条与输入框**必须同进同退**（用户实测报的：
+/// 拖滑条有效果，右边输入框的数字纹丝不动）。
 ///
 /// 根因：那一支 Range 手写了一份"谁赢"的判据，抄漏了两点 ——
-///   ① 滑条动了**不回写**镜像文本（就是用户看到的症状）；
-///   ② 基准取的是**方案默认**而不是配置现值，于是"拖过一次之后再往输入框打字"
-///     永远被判成滑条赢（第二个 bug，用户还没撞上）。
+/// ① 滑条动了**不回写**镜像文本（就是用户看到的症状）；
+/// ② 基准取的是**方案默认**而不是配置现值，于是"拖过一次之后再往输入框打字"
+/// 永远被判成滑条赢（第二个 bug，用户还没撞上）。
 /// 现在走 `slider_pair_sync` 正本，这两条由它统一保证。
 #[test]
 fn vk_slider_drags_write_back_the_input_box_and_typing_still_wins() {
@@ -1852,8 +1995,8 @@ fn the_ui_initial_value_is_the_default_the_script_gets() {
     let empty: HashMap<String, serde_json::Value> = HashMap::new();
     // 每档各配一个**类型对得上**的 `default`（脚本写了 `default` 的那一档走声明值）。
     // ★ 刻意不测"default 与声明类型不符"：那种时候 UI 交 `as_xxx().unwrap_or(…)`、
-    //   宿主交那个不符的值——两边都没承诺过，测它等于**当场发明第三条规则**，
-    //   而不是核对现有的一条。
+    // 宿主交那个不符的值——两边都没承诺过，测它等于**当场发明第三条规则**，
+    // 而不是核对现有的一条。
     let typed: Vec<(ParamType, serde_json::Value)> = vec![
         (ParamType::Bool, serde_json::json!(true)),
         (ParamType::Int, serde_json::json!(4)),
@@ -1893,4 +2036,188 @@ fn the_ui_initial_value_is_the_default_the_script_gets() {
             );
         }
     }
+}
+
+/// ★ 整张配置的黄金快照：
+/// 现有测试都是逐字段抽查，这条把 `from_config → apply_to` 的"零操作不改配置"
+/// 钉在**全 Config 的 JSON** 上——任何字段漏读、写反、被默认值覆盖都会红。
+#[test]
+fn panel_zero_operation_apply_keeps_the_whole_config() {
+    let cfg = Config::default();
+    let before = serde_json::to_value(&cfg).unwrap();
+    let m = PanelModel::from_config(&cfg);
+    let mut back = cfg;
+    assert!(
+        !m.apply_to(&mut back),
+        "出厂配置经面板一轮 diff 不该报告任何改动"
+    );
+    assert_eq!(
+        serde_json::to_value(&back).unwrap(),
+        before,
+        "整张配置逐字段不变（黄金快照）"
+    );
+}
+
+/// ★ 桌宠「组合方案」下拉契约（2026-12-09 用户口径）：选项 = 对应目录里的文件名，
+/// 随包默认就叫 `default`，不再插「默认（随包 xxx）」长标签；配置 id 就是选项名，
+/// 下标按 id 定位（无 +1 偏移）。目录监听重扫后按 id 保住选中项。
+#[test]
+fn keyboard_pet_choices_are_plain_file_stems_with_default_first() {
+    use crate::ui::model::helpers::KeyboardPetAssetKind;
+    let kinds = [
+        KeyboardPetAssetKind::Skin,
+        KeyboardPetAssetKind::Behavior,
+        KeyboardPetAssetKind::Weapon,
+        KeyboardPetAssetKind::Emote,
+        KeyboardPetAssetKind::Particle,
+    ];
+    for (ki, kind) in kinds.into_iter().enumerate() {
+        let names = keyboard_pet_choices(kind);
+        assert!(
+            names.iter().any(|n| n == "default"),
+            "第{ki}类 随包默认应叫 default，实际 {names:?}"
+        );
+        assert!(
+            names.iter().all(|n| !n.contains("随包") && !n.contains("默认")),
+            "第{ki}类 下拉不该再出现长标签：{names:?}"
+        );
+        // 首项即 default：**显式钉死**（不再是"排序恰好在前"）——2026-12-09 加进
+        // 官方皮肤 `P_Panda_OneTwo` 后，大写 P 按字节序排在小写 d 之前，靠排序会翻车。
+        assert_eq!(names[0], "default", "第{ki}类 随包 default 应排在首位");
+        // ★ 资产目录本身（weapons/emotes/particles…）不能被旧版"一目录一套皮肤"
+        // 的兼容逻辑误列成皮肤选项——那是 2026-12-09 真实踩过的假选项 bug。
+        assert!(
+            !names.iter().any(|n| matches!(n.as_str(), "weapons" | "emotes" | "particles" | "behaviors")),
+            "第{ki}类 不该把资产目录名当选项：{names:?}"
+        );
+        assert_eq!(
+            keyboard_pet_asset_index(kind, "default"),
+            0,
+            "第{ki}类 default id 应定位到第一项"
+        );
+    }
+    // 老配置空串（未迁移）也落到 default，不会指到别的方案。
+    assert_eq!(
+        keyboard_pet_asset_index(KeyboardPetAssetKind::Weapon, ""),
+        0
+    );
+}
+
+/// ★ 桌宠布局必须与虚拟键盘**文件级解耦**（2026-12-09）：下拉只读
+/// `assets/KeyboardPet/layouts/` 里的磁盘文件，不列内置布局、不读 VirtualKeyboards。
+#[test]
+fn pet_layout_list_comes_from_its_own_folder_without_builtins() {
+    use crate::modules::virtual_keyboard::vk_config::pet_scheme_list;
+    let schemes = pet_scheme_list();
+    assert!(!schemes.is_empty(), "桌宠 layouts/ 应有随包布局");
+    // 2026-12-09 定稿：桌宠布局四套，出厂默认 game（用户拍板）；四套都必须在下拉里。
+    for id in ["game", "ansi_104", "ansi_60", "ansi_60_mouse"] {
+        assert!(
+            schemes.iter().any(|e| e.id == id),
+            "随包布局 {id} 必须在桌宠 layouts/ 里"
+        );
+    }
+    // 磁盘目录只有四份布局；内建补齐项若混进来会超过磁盘文件数。
+    let root = crate::core::paths::keyboard_pet_dir().join("layouts");
+    let disk = std::fs::read_dir(&root)
+        .map(|rd| rd.filter_map(|e| e.ok()).count())
+        .unwrap_or(0);
+    assert_eq!(
+        schemes.len(),
+        disk,
+        "桌宠下拉应恰好等于 layouts/ 里的文件数，不混入内置布局"
+    );
+}
+
+/// 工坊 HTML 已删除（2026-12-09），面板不应再有入口，源码也不该引用其路径函数。
+#[test]
+fn keyboard_pet_workshop_is_removed() {
+    let html = crate::core::paths::keyboard_pet_dir().join("键盘桌宠工坊.html");
+    assert!(!html.exists(), "工坊 HTML 应从随包目录移除");
+    let page = include_str!("../pages/key_display.rs");
+    assert!(
+        !page.contains("键盘桌宠工坊"),
+        "面板不应再保留已删工具的入口"
+    );
+}
+
+/// 目录监听重扫：往列表里插入新 id 后，按 cfg 里的 id 重新定位，选中项不能被换掉。
+#[test]
+fn reload_asset_lists_keeps_keyboard_pet_selection_by_id() {
+    let mut cfg = Config::default();
+    cfg.keyboard_pet.skin = "twintri".into();
+    cfg.keyboard_pet.behavior = "default".into();
+    cfg.keyboard_pet.weapon_sheet = "default".into();
+    cfg.keyboard_pet.emote_sheet = "default".into();
+    cfg.keyboard_pet.particle_sheet = "default".into();
+    let mut m = PanelModel::from_config(&cfg);
+    // 记下当前选中的皮肤 id（twintri 在 default 之后）。
+    let skin_idx = m.keyboard_pet_skin.get();
+    let skin_id = m.keyboard_pet_skin_names.get()[skin_idx].clone();
+    assert_eq!(skin_id, "twintri");
+
+    m.reload_asset_lists(&cfg);
+
+    let after_idx = m.keyboard_pet_skin.get();
+    assert_eq!(m.keyboard_pet_skin_names.get()[after_idx], skin_id);
+    assert_eq!(m.keyboard_pet_behavior_names.get()[m.keyboard_pet_behavior.get()], "default");
+    assert_eq!(
+        m.keyboard_pet_weapon_sheet_names.get()[m.keyboard_pet_weapon_sheet.get()],
+        "default"
+    );
+    assert_eq!(
+        m.keyboard_pet_emote_sheet_names.get()[m.keyboard_pet_emote_sheet.get()],
+        "default"
+    );
+    assert_eq!(
+        m.keyboard_pet_particle_sheet_names.get()[m.keyboard_pet_particle_sheet.get()],
+        "default"
+    );
+}
+
+
+/// ★ Q弹 0 = 关闭（2026-12-09）：面板必须原样呈现 0，不回落成出厂 5.0；
+/// apply 后配置仍是 0，运行层据此跳过弹簧积分。
+#[test]
+fn jelly_speed_zero_means_off_not_default() {
+    let mut cfg = Config::default();
+    cfg.keyboard_pet.jelly_speed = 0.0;
+    let m = PanelModel::from_config(&cfg);
+    assert!(
+        (m.keyboard_pet_jelly_speed.get() - v2s(0.0, 0.0, 10.0)).abs() < 1e-6,
+        "0 档必须原样呈现，不能被回落成 5.0"
+    );
+    assert_eq!(m.keyboard_pet_jelly_speed_text.get(), "0.00");
+    let mut back = cfg.clone();
+    assert!(!m.apply_to(&mut back), "0 是用户明确选择，不应被写回默认");
+    assert_eq!(back.keyboard_pet.jelly_speed, 0.0);
+}
+
+/// 两个独立比例（人物 / 键盘）默认 1.0，互不串扰：改其一不动其二。
+#[test]
+fn pet_and_keyboard_scales_are_independent() {
+    let mut cfg = Config::default();
+    assert_eq!(cfg.keyboard_pet.pet_scale, 1.0);
+    assert_eq!(cfg.keyboard_pet.key_size, 24.0, "出厂 24（2026-12-11 config.json 固化）");
+    let m = PanelModel::from_config(&cfg);
+    assert!((m.keyboard_pet_pet_scale.get() - v2s(1.0, 0.1, 5.0)).abs() < 1e-6);
+    assert!((m.keyboard_pet_key_size.get() - v2s(24.0, 6.0, 72.0)).abs() < 1e-6);
+
+    m.keyboard_pet_key_size_text.set("40".to_string());
+    assert!(m.apply_to(&mut cfg));
+    assert!((cfg.keyboard_pet.key_size - 40.0).abs() < 1e-4);
+    assert_eq!(cfg.keyboard_pet.pet_scale, 1.0, "键帽大小不该改人物比例");
+}
+
+/// 「人物键盘距离」滑条（kb_gap_pct，-50~100）：负值（键盘叠到脚上）也要能原样回写。
+#[test]
+fn keyboard_pet_kb_gap_roundtrip() {
+    let mut cfg = Config::default();
+    assert_eq!(cfg.keyboard_pet.kb_gap_pct, -20.0, "出厂 = 键盘叠到脚上（2026-12-11 拍板）");
+    let m = PanelModel::from_config(&cfg);
+    m.keyboard_pet_kb_gap_text.set("-30".to_string());
+    assert!(m.apply_to(&mut cfg));
+    assert!((cfg.keyboard_pet.kb_gap_pct - (-30.0)).abs() < 1e-4, "负距离要能落盘");
+    // 收敛：同值再对账不得产生第二笔改动。
+    assert!(!m.apply_to(&mut cfg), "距离对账必须收敛");
 }

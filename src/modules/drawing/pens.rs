@@ -58,8 +58,13 @@ pub fn default_pens() -> Vec<Pen> {
 impl Pen {
     /// 从 config::Pen 转换。
     pub fn from_config(p: &crate::core::config::Pen) -> Self {
-        let color = Argb::parse_hex(&p.color).unwrap_or_default();
-        let width = (p.width as u16).clamp(1, 100);
+        // 非法颜色不能回落成 alpha=0 的“隐形笔”；用不透明黑并记录一次配置错误。
+        let color = Argb::parse_hex(&p.color).unwrap_or_else(|| {
+            log::warn!("画笔颜色 {:?} 无法解析，已回退为不透明黑", p.color);
+            Argb(0xFF000000)
+        });
+        // 先在 u32 上钳制，避免 >65535 先 as u16 回绕成很小的宽度。
+        let width = p.width.clamp(1, 100) as u16;
         let style = match p.style.as_str() {
             "dashed" => PenStyle::Dashed,
             "dotted" => PenStyle::Dotted,

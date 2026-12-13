@@ -1,17 +1,17 @@
 //! 截图**编辑态** —— 框选之后"停一下"的那一档（`Ctrl` + 截图快捷键）。
 //!
-//! 用户口径（2026-09-23）：*"截图时，如果按住 Ctrl，选区选择后应该停顿，就像 gif 选区一样，
+//! 用户口径：*"截图时，如果按住 Ctrl，选区选择后应该停顿，就像 gif 选区一样，
 //! 允许选区缩放，也允许选区整体移动…并且，按住 ctrl 键停顿时，我希望可以对截图做简单处理，
 //! 就像屏幕标注一样。换言之，截图和屏幕标注在本质上是相同的函数。"*
 //!
 //! 那句话的代码形态落在两处，本模块是第二处：
 //!
 //! 1. **画布复用**（不在本模块）：底图就是刚才框选用的那张冻结帧，交给
-//!    `DrawingController::start_with_backdrop` —— 与屏幕标注**同一个函数**
-//!    （`core::backdrop::Backdrop::paint_into`），只是多带一个选区（选区外压暗 +
-//!    工具栏贴着选区放）。
+//! `DrawingController::start_with_backdrop` —— 与屏幕标注**同一个函数**
+//! （`core::backdrop::Backdrop::paint_into`），只是多带一个选区（选区外压暗 +
+//! 工具栏贴着选区放）。
 //! 2. **本模块**：会话状态（选区 + 冻结帧 + 之后要不要钉图）与"确认那一刻把冻结帧与
-//!    笔迹合成一张图"的**纯逻辑**。
+//! 笔迹合成一张图"的**纯逻辑**。
 //!
 //! # 为什么放在 `runtime` 而不是 `modules`
 //!
@@ -40,7 +40,7 @@ use crate::runtime::render::translate_offset;
 
 /// 一次截图编辑会话。
 ///
-/// # 它解决的是什么（用户口径 2026-09-23）
+/// # 它解决的是什么（用户口径）
 ///
 /// *"截图时，如果按住Ctrl，选区选择后应该停顿，就像gif选区一样，允许选区缩放，也允许
 /// 选区整体移动…并且…我希望可以对截图做简单处理，就像屏幕标注一样。换言之，截图和
@@ -128,30 +128,59 @@ impl ShotEdit {
 /// `annotations` 只该含**墨迹**（`DrawingController::draw_annotations_into`）。底图与压暗
 /// 都不在里面：底图由本函数铺（手上就有那张冻结帧），压暗是**界面**效果，绝不进产物。
 pub fn compose(e: &ShotEdit, annotations: &DrawList, screen: ScreenRect) -> Option<RgbaBitmap> {
+    compose_inner(e, annotations, screen, None)
+}
+
+/// 与 [`compose`] 逐字同一条合成路径，唯一差别是**底图来源**：
+/// `base` 给了就用它（WGC 抓的窗口本体，边框干净 + 带圆角 alpha），否则照旧从 GDI 冻结帧裁。
+///
+/// ★ Ctrl 编辑态此前一律走 GDI，用户报"直接捕获窗口边框平滑、Ctrl+选框
+/// 容易不干净"——两条路像素来源不同。这里让编辑态也能用 WGC 底图，笔迹仍照原样叠上去
+/// （底图与墨迹本就是两层，`base` 只替换前者）。
+pub fn compose_with_base(
+    e: &ShotEdit,
+    annotations: &DrawList,
+    screen: ScreenRect,
+    base: RgbaBitmap,
+) -> Option<RgbaBitmap> {
+    compose_inner(e, annotations, screen, Some(base))
+}
+
+fn compose_inner(
+    e: &ShotEdit,
+    annotations: &DrawList,
+    screen: ScreenRect,
+    base: Option<RgbaBitmap>,
+) -> Option<RgbaBitmap> {
     let (fx, fy, fw, fh) = e.frame_rect(screen)?;
-    // ★ 这一刀正好贴在某个窗口的外框上时，产物最外圈 1px 是 DWM 那圈**半透明**边框线，
-    //   直接留着会混进 60% 桌面色（用户报了三次的"多了 1px"）。这里把它反解成不透明的
-    //   本色 —— 区域不变（边框线仍在），只是颜色不再透出窗口外面。
-    //   判据与常量的实测出处见 `platform::window_probe`（`rect_is_window_frame` /
-    //   `FRAME_BORDER_ALPHA`）。
-    let on_frame = crate::platform::window_probe::rect_is_window_frame(ScreenRect::new(
-        fx + screen.x,
-        fy + screen.y,
-        fw,
-        fh,
-    ));
-    let mut out = if on_frame {
-        e.frame.crop_frame_opaque(
-            fx,
-            fy,
+    let mut out = if let Some(base) = base {
+        // WGC 底图已经是选区尺寸的窗口本体（含真实 alpha 与圆角 mask）。
+        if base.w as i32 != fw || base.h as i32 != fh {
+            return None;
+        }
+        base.rgba
+    } else {
+        // ★ 这一刀正好贴在某个窗口的外框上时，产物最外圈 1px 是 DWM 那圈**半透明**边框线，
+        // 直接留着会混进 60% 桌面色。此处走 GDI 回退（反解已删，见 crop_frame_opaque 文档）。
+        let on_frame = crate::platform::window_probe::rect_is_window_frame(ScreenRect::new(
+            fx + screen.x,
+            fy + screen.y,
             fw,
             fh,
-            crate::platform::window_probe::FRAME_BORDER_ALPHA,
-        )
-    } else {
-        e.frame.crop(fx, fy, fw, fh)
-    }?
-    .rgba;
+        ));
+        if on_frame {
+            e.frame.crop_frame_opaque(
+                fx,
+                fy,
+                fw,
+                fh,
+                crate::platform::window_probe::FRAME_BORDER_ALPHA,
+            )
+        } else {
+            e.frame.crop(fx, fy, fw, fh)
+        }?
+        .rgba
+    };
     let (w, h) = (fw as u32, fh as u32);
 
     // 笔迹是空的（"我什么都没画，就想把这块裁下来"）时连引擎都不建——这是确认键最常见的
@@ -174,18 +203,32 @@ pub fn compose(e: &ShotEdit, annotations: &DrawList, screen: ScreenRect) -> Opti
                 -((fy + screen.y) as f32),
             );
         }
-        // 预乘 source-over 到底图（底图 α=255 → 结果 α 也恒为 255）。
-        for (d, s) in out.chunks_exact_mut(4).zip(ann.chunks_exact(4)) {
-            let a = s[3] as f32 / 255.0;
-            let inv = 1.0 - a;
-            for (i, c) in d[..3].iter_mut().enumerate() {
-                *c = (s[i] as f32 + *c as f32 * inv).round().clamp(0.0, 255.0) as u8;
-            }
-            d[3] = 255;
-        }
+        // `DibTarget` 里是**预乘** RGBA，底图却是非预乘 RGBA。先把底图按自身 α
+        // 预乘，做标准 source-over，再 unpremultiply 回直色。不能把结果 α 写死 255：
+        // WGC 底图的圆角外本来透明，画一笔后整幅变不透明会得到黑角/方角。
+        blend_annotation(&mut out, &ann);
     }
 
     RgbaBitmap::new(w, h, out)
+}
+
+/// 把预乘 RGBA 的墨迹层按 source-over 合成到非预乘 RGBA 底图上。
+fn blend_annotation(out: &mut [u8], ann: &[u8]) {
+    for (d, s) in out.chunks_exact_mut(4).zip(ann.chunks_exact(4)) {
+        let sa = s[3] as f32 / 255.0;
+        let da = d[3] as f32 / 255.0;
+        let inv_sa = 1.0 - sa;
+        let out_a = sa + da * inv_sa;
+        if out_a <= 0.0 {
+            continue;
+        }
+        for i in 0..3 {
+            // s[i] 已预乘；d[i] 是直色，先乘 da。
+            let out_premul = s[i] as f32 + d[i] as f32 * da * inv_sa;
+            d[i] = (out_premul / out_a).round().clamp(0.0, 255.0) as u8;
+        }
+        d[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
 }
 
 #[cfg(test)]
@@ -250,7 +293,7 @@ mod tests {
     /// ★ 产物的**尺寸 = 选区**、**像素 = 冻结帧那一块**（没画东西时）。
     ///
     /// 这条同时钉住两件容易各错一半的事：裁的是"选区那块"而不是整帧；以及裁的**起点**
-    /// 等于 `frame_rect` 算出来的偏移（尺寸对 ≠ 位置对 —— 只比尺寸的话，起点整体偏一格
+    /// 等于 `frame_rect` 算出来的偏移（尺寸对 ≠ 位置对 —— 只比尺寸的话，点整体偏一格
     /// 也照样全绿）。
     #[test]
     fn compose_without_ink_is_exactly_the_cropped_frame() {
@@ -278,6 +321,31 @@ mod tests {
             (5 * 8, 3 * 8, 40, 255),
             "右下角同理"
         );
+    }
+
+    /// ★ WGC 底图优先（`compose_with_base`）：给了 base 就**逐像素用 base**，
+    /// 完全不碰 GDI 冻结帧；尺寸不符则拒绝合成（调用方回退 `compose`）。
+    /// 这条钉住"Ctrl 编辑态能用 WGC 干净底图"的接线基础。
+    #[test]
+    fn compose_with_base_uses_the_wgc_pixels_verbatim() {
+        let (w, h) = (8_u32, 6_u32);
+        let frame = white_frame(w, h); // GDI 帧全白
+        let screen = scr(0, 0, 8, 6);
+        let e = ShotEdit::new(scr(2, 1, 4, 3), frame, false);
+
+        // WGC 底图：4×3 全绿，与选区同尺寸。
+        let base = RgbaBitmap::new(4, 3, [0_u8, 200, 0, 255].repeat(4 * 3)).expect("WGC 底图");
+        let out = compose_with_base(&e, &DrawList::new(), screen, base).expect("应能合成");
+        assert_eq!((out.w, out.h), (4, 3));
+        assert_eq!(
+            px(&out.rgba, 4, 1, 1),
+            (0, 200, 0, 255),
+            "无笔迹时产物应逐像素等于 WGC 底图，不是 GDI 白帧"
+        );
+
+        // 尺寸不符 → 拒绝（调用方据此回退 GDI，不让产物尺寸错乱）。
+        let wrong = RgbaBitmap::new(5, 3, vec![0_u8; 5 * 3 * 4]).expect("错尺寸底图");
+        assert!(compose_with_base(&e, &DrawList::new(), screen, wrong).is_none());
     }
 
     /// ★★ 笔迹要落在**正确的位置**上，且是**正确的颜色**。
@@ -362,6 +430,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// WGC 圆角外的透明底图不能因为画了笔迹而被填成不透明；透明区域没有墨迹时
+    /// 必须保持 α=0，墨迹本身则正常覆盖。
+    #[test]
+    fn annotation_blend_preserves_transparent_base_alpha() {
+        let mut dst = vec![0_u8, 0, 0, 0, 200, 200, 200, 128];
+        let mut src = vec![0_u8; 8];
+        // 第二个像素：不透明纯红（预乘后仍是 255,0,0,255）。
+        src[4..8].copy_from_slice(&[255, 0, 0, 255]);
+        blend_annotation(&mut dst, &src);
+        assert_eq!(dst[3], 0, "透明且无墨迹的像素必须保持透明");
+        assert_eq!(&dst[4..8], &[255, 0, 0, 255], "墨迹应正常覆盖半透明底图");
+
+        // 无墨迹时任何底图 α 都应原样保留（含半透明边缘）。
+        let mut unchanged = vec![10, 20, 30, 64, 40, 50, 60, 0];
+        let before = unchanged.clone();
+        blend_annotation(&mut unchanged, &[0_u8; 8]);
+        assert_eq!(unchanged, before);
     }
 
     /// `region()` / `zone_at()` 的语义：前者给绘制，后者给拖拽，两者必须看**同一份**选区。

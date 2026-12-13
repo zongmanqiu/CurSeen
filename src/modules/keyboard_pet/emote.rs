@@ -1,0 +1,185 @@
+//! 游戏官方表情精灵（emoticons）。
+//!
+//! 素材：`assets/KeyboardPet/emotes/default.png`（DDNet 客户端数据，512×512，4×4 格）。
+//! 格位与名字逐条对照 `ddnet-master/datasrc/content.py:410-425`，行优先：
+//! row0: oop / exclamation / hearts / drop；row1: dotdot / music / sorry / ghost；
+//! row2: sushi / splattee / deviltee / zomg；row3: zzz / wtf / eyes / question。
+//!
+//! 渲染参数照抄 `players.cpp:908-936`（官方口径，不自创缓动）：
+//! - 周期 2 秒（`2 × GameTickSpeed`，tick=50/s）；
+//! - 前 **0.1 秒**（`GameTickSpeed / 10` = 5 tick）高度从 0 线性长到 1（底部锚定向上长出）；
+//! - 末 **0.2 秒**（`GameTickSpeed / 5` = 10 tick）alpha 线性淡出；
+//! - 前 **0.2 秒**摆动 `π/6 × sin(2π × since/0.2s)`；
+//! - 满尺寸 64 游戏单位（= BaseSize，桌宠里按 `anim_scale` 换算成 base 大小）。
+//!
+//! ⚠️ 曾把 `GameTickSpeed / 10` 当成 0.5 秒、`/5` 当成 0.4/0.8 秒（实际 50/10=5 tick=0.1s、
+//! 50/5=10 tick=0.2s），气泡长出和淡出都比官方慢 2~5 倍。
+//!
+//! 垂直位置：中心 = `Position.y - 23 - 32·h`，配合高度 `64·h` 可得**底部固定在 -23**，
+//! 即"从头顶往上长"而不是整体上移。
+//!
+//! 引擎 `DrawCmd::Image` 无旋转字段，摆动用 `rotate_scaled_bitmap` 按帧"先缩放再旋转"
+//! 预烘（0.2 秒窗口内每帧一张，宽度恒 64 单位、高 64h；一次性临时位图，可接受）。
+//! **不能**先把整张 128² 精灵转进正方画布再按 h 压扁——那是"先旋转再缩放"，
+//! 与官方的 `QuadContainerAddSprite(64, 64h)` → `QuadsSetRotation` 顺序相反。
+
+use std::path::Path;
+use std::rc::Rc;
+
+use super::RgbaBitmap;
+
+/// 表情种类（顺序 = 图集格位行优先）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Emote {
+    Oop,
+    Exclamation,
+    Hearts,
+    Drop,
+    DotDot,
+    Music,
+    Sorry,
+    Ghost,
+    Sushi,
+    Splattee,
+    Deviltee,
+    Zomg,
+    Zzz,
+    Wtf,
+    Eyes,
+    Question,
+}
+
+impl Emote {
+    /// 全部 16 枚（含名字，供切图测试对照 content.py）。
+    pub(super) const ALL: [(Emote, &str, u32, u32); 16] = [
+        (Emote::Oop, "oop", 0, 0),
+        (Emote::Exclamation, "exclamation", 1, 0),
+        (Emote::Hearts, "hearts", 2, 0),
+        (Emote::Drop, "drop", 3, 0),
+        (Emote::DotDot, "dotdot", 0, 1),
+        (Emote::Music, "music", 1, 1),
+        (Emote::Sorry, "sorry", 2, 1),
+        (Emote::Ghost, "ghost", 3, 1),
+        (Emote::Sushi, "sushi", 0, 2),
+        (Emote::Splattee, "splattee", 1, 2),
+        (Emote::Deviltee, "deviltee", 2, 2),
+        (Emote::Zomg, "zomg", 3, 2),
+        (Emote::Zzz, "zzz", 0, 3),
+        (Emote::Wtf, "wtf", 1, 3),
+        (Emote::Eyes, "eyes", 2, 3),
+        (Emote::Question, "question", 3, 3),
+    ];
+
+    /// 符号对应的眼睛表情——DDNet 官方关联，逐条照抄
+    /// `gamecontext.cpp:2955-2989`（`SvEmotionalTees && EyeEmoteEnabled` 时，
+    /// 收到头顶 emoticons 会 `pChr->SetEmote(EmoteType, ...)`）。这是"心情符号→
+    /// 表情"的唯一真源，调用方不再各自硬编码眼睛状态。
+    ///
+    /// - `Some(state)` = 切到该眼图（皮肤缺图时渲染端回退 normal）。
+    /// - `None` = 官方映射到 `EMOTE_BLINK`，即**压扁普通眼**而非换眼图；
+    ///   我们的眼睛压扁由 `eyes_closed` 管，这里返回 None 让调用方设 blink_until。
+    pub(super) fn eye_state(self) -> Option<&'static str> {
+        match self {
+            // EXCLAMATION / GHOST / QUESTION / WTF → EMOTE_SURPRISE（:2960-2964）
+            Emote::Exclamation | Emote::Ghost | Emote::Question | Emote::Wtf => Some("surprise"),
+            // EYES / HEARTS / MUSIC → EMOTE_HAPPY（:2971-2974）
+            Emote::Eyes | Emote::Hearts | Emote::Music => Some("happy"),
+            // OOP / SORRY / SUSHI → EMOTE_PAIN（:2976-2979）
+            Emote::Oop | Emote::Sorry | Emote::Sushi => Some("pain"),
+            // DEVILTEE / SPLATTEE / ZOMG → EMOTE_ANGRY（:2981-2984）
+            Emote::Deviltee | Emote::Splattee | Emote::Zomg => Some("angry"),
+            // DOTDOT / DROP / ZZZ → EMOTE_BLINK（:2966-2969），压扁眼
+            Emote::DotDot | Emote::Drop | Emote::Zzz => None,
+        }
+    }
+
+    /// 按 JSON 里的名字取表情（`actions[].emote`）。未知名字静默忽略——
+    /// 表情是锦上添花，写错一个词不该让整条动作失效。
+    pub(super) fn from_name(name: &str) -> Option<Emote> {
+        Self::ALL
+            .iter()
+            .find(|(_, n, _, _)| *n == name)
+            .map(|(e, _, _, _)| *e)
+    }
+}
+
+/// 表情周期（毫秒）。官方 = 2 × GameTickSpeed。
+pub(super) const EMOTE_DURATION_MS: f64 = 2000.0;
+/// 高度长出的窗口：官方 `GameTickSpeed / 10` = 5 tick = 100 ms。
+pub(super) const EMOTE_POP_MS: f64 = 100.0;
+/// 淡出窗口（末段）：官方 `GameTickSpeed / 5` = 10 tick = 200 ms。
+pub(super) const EMOTE_FADE_MS: f64 = 200.0;
+/// 摆动窗口：官方 `GameTickSpeed / 5` = 10 tick = 200 ms。
+pub(super) const EMOTE_WIGGLE_MS: f64 = 200.0;
+/// 头顶锚点（游戏单位，相对脚底 Pos）。
+pub(super) const EMOTE_LIFT_U: f32 = 23.0;
+
+/// 整张表情图集切好的 16 枚精灵。
+pub(super) struct EmoteSheet {
+    bits: Vec<Rc<RgbaBitmap>>,
+}
+
+impl EmoteSheet {
+    /// 从图集 PNG 切出全部表情。图集缺失/损坏返回 None（调用方静默跳过表情）。
+    pub(super) fn load(path: &Path) -> Option<EmoteSheet> {
+        let raw = super::load_file(path).ok()?;
+        let cw = raw.w / 4;
+        let ch = raw.h / 4;
+        if cw == 0 || ch == 0 {
+            return None;
+        }
+        let mut bits = Vec::with_capacity(16);
+        for &(_, _, gx, gy) in &Emote::ALL {
+            // 单格裁切失败时兜底 1×1 透明图：一枚坏格不拖垮整张图集（渲染处按透明图处理）。
+            let fallback = RgbaBitmap::new(1, 1, vec![0; 4])?;
+            let cropped = raw
+                .crop((gx * cw) as i32, (gy * ch) as i32, cw as i32, ch as i32)
+                .unwrap_or(fallback);
+            bits.push(Rc::new(cropped));
+        }
+        Some(EmoteSheet { bits })
+    }
+
+    pub(super) fn sprite(&self, e: Emote) -> Rc<RgbaBitmap> {
+        let idx = Emote::ALL.iter().position(|(k, ..)| *k == e).unwrap_or(0);
+        Rc::clone(&self.bits[idx])
+    }
+
+    /// 本图集持有的位图像素字节（内存归因用，见 `runtime::mem_stats`）。
+    pub(super) fn bytes(&self) -> usize {
+        self.bits.iter().map(|b| b.rgba.len()).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 心情符号 → 眼睛表情的映射逐条对齐 DDNet 官方
+    /// `gamecontext.cpp:2955-2989`（SvEmotionalTees），不自创。
+    #[test]
+    fn eye_state_matches_official_emotional_tees() {
+        // EXCLAMATION/GHOST/QUESTION/WTF → surprise
+        for e in [Emote::Exclamation, Emote::Ghost, Emote::Question, Emote::Wtf] {
+            assert_eq!(e.eye_state(), Some("surprise"), "{e:?}");
+        }
+        // EYES/HEARTS/MUSIC → happy
+        for e in [Emote::Eyes, Emote::Hearts, Emote::Music] {
+            assert_eq!(e.eye_state(), Some("happy"), "{e:?}");
+        }
+        // OOP/SORRY/SUSHI → pain
+        for e in [Emote::Oop, Emote::Sorry, Emote::Sushi] {
+            assert_eq!(e.eye_state(), Some("pain"), "{e:?}");
+        }
+        // DEVILTEE/SPLATTEE/ZOMG → angry
+        for e in [Emote::Deviltee, Emote::Splattee, Emote::Zomg] {
+            assert_eq!(e.eye_state(), Some("angry"), "{e:?}");
+        }
+        // DOTDOT/DROP/ZZZ → EMOTE_BLINK（压扁眼，非换图）→ None
+        for e in [Emote::DotDot, Emote::Drop, Emote::Zzz] {
+            assert_eq!(e.eye_state(), None, "{e:?}");
+        }
+        // 16 枚全覆盖，无遗漏。
+        assert_eq!(Emote::ALL.len(), 16);
+    }
+}

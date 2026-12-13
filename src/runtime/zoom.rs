@@ -2,9 +2,9 @@
 //!
 //! 画中画与全屏放大共用 `platform::pip_window` 那块独立分层窗，两者互斥、全屏优先。
 //!
-//! ★ 两段语义（2026-09-26 用户口径）：面板勾选（`enabled`）= **载入模块**（武装），
-//!   真正上屏/退出只能走**启停快捷键**切换 `active`（运行态）。帧门、渲染、滚轮武装
-//!   一律看 `Config::pip_running()/fullscreen_running()`，不直读 `enabled`。
+//! ★ 两段语义（用户口径）：面板勾选（`enabled`）= **载入模块**（武装），
+//! 真正上屏/退出只能走**启停快捷键**切换 `active`（运行态）。帧门、渲染、滚轮武装
+//! 一律看 `Config::pip_running()/fullscreen_running()`，不直读 `enabled`。
 
 use super::*;
 
@@ -15,10 +15,10 @@ impl Runtime {
     /// `platform::input::mouse` 的 WM_MOUSEWHEEL 注释）。画中画与全屏放大互斥，
     /// 自动选取当前运行的那个；都不在屏上时不消费（事件照常入队交给后面模块）。
     ///
-    /// ★ 2026-09-21 夜修：旧版签名 `(pip_dir, fs_dir)` 的两个调用点都把 fs 方向
-    ///   写死为 0，而本函数要求"方向非 0 且对应放大镜启用"才步进——于是
-    ///   **全屏放大下快捷键/滚轮一律无效**（用户实测报障的直接根因，被本轮
-    ///   门禁 `zoom_wheel_steps_the_enabled_magnifier` 钉住）。
+    /// ★ 夜修：旧版签名 `(pip_dir, fs_dir)` 的两个调用点都把 fs 方向
+    /// 写死为 0，而本函数要求"方向非 0 且对应放大镜启用"才步进——于是
+    /// **全屏放大下快捷键/滚轮一律无效**（用户实测报障的直接根因，被本轮
+    /// 门禁 `zoom_wheel_steps_the_enabled_magnifier` 钉住）。
     pub(crate) fn zoom_step(&mut self, dir: i32) -> bool {
         if dir == 0 {
             return false;
@@ -48,8 +48,8 @@ impl Runtime {
             return true;
         }
         // ★ 改完 config 必须**同步刷新面板信号**（面板在启动时就会自动打开，
-        //   `sync_panel` 每帧跑 `apply_to` 把信号值写回 config——不同步的话，
-        //   滚轮/快捷键的步进会在下一帧被面板的启动值覆盖，实测"每格都从 2 起步"）。
+        // `sync_panel` 每帧跑 `apply_to` 把信号值写回 config——不同步的话，
+        // 滚轮/快捷键的步进会在下一帧被面板的启动值覆盖，实测"每格都从 2 起步"）。
         let (minf, maxf) = (min as f32, max as f32);
         if is_pip {
             self.config.magnifier_pip.zoom = next;
@@ -57,9 +57,9 @@ impl Runtime {
                 m.pip_zoom
                     .set(crate::ui::model::v2s(next as f32, minf, maxf));
                 // ★ 三件套缺一不可：镜像文本不同步的话，下一帧 `slider_pair_sync`
-                //   三方对账会把过期的文本值（偏离基准的一方）当赢家，把刚步进的
-                //   zoom 拽回去——实测症状是"每滚一格都从原值重起步"（连续多条
-                //   「→1×」就是 1→被拽回 2→再滚到 1 的循环）。
+                // 三方对账会把过期的文本值（偏离基准的一方）当赢家，把刚步进的
+                // zoom 拽回去——实测症状是"每滚一格都从原值重起步"（连续多条
+                // 「→1×」就是 1→被拽回 2→再滚到 1 的循环）。
                 m.pip_zoom_text.set(format!("{next}"));
             }
         } else {
@@ -79,9 +79,9 @@ impl Runtime {
 
     /// 全屏放大：快捷键一键开关（切**运行态**）。
     ///
-    /// ★ 2026-09-26 两段语义：勾选（`enabled`）只是载入模块，快捷键只在**已载入**时
-    ///   生效，切的是 `active`（在不在屏上）。没载入就按快捷键 = 无动作（不是"替用户
-    ///   勾上"——那等于绕过面板）。
+    /// ★ 两段语义：勾选（`enabled`）只是载入模块，快捷键只在**已载入**时
+    /// 生效，切的是 `active`（在不在屏上）。没载入就按快捷键 = 无动作（不是"替用户
+    /// 勾上"——那等于绕过面板）。
     pub(crate) fn toggle_fullscreen_zoom(&mut self) {
         if !self.config.magnifier_fullscreen.enabled {
             return;
@@ -94,7 +94,7 @@ impl Runtime {
     ///
     /// ★ 只动 `active`，不动 `enabled`：面板勾选是"载入"，用户没勾就不许被快捷键偷偷激活。
     /// ★ 面板开着时必须保证信号与配置一致（面板每帧 `apply_to` 写回配置）——这里
-    ///   只动 `active`（不落盘、无信号），`enabled` 信号本来就同步，无需回写。
+    /// 只动 `active`（不落盘、无信号），`enabled` 信号本来就同步，无需回写。
     pub(crate) fn set_fullscreen_active(&mut self, on: bool) {
         self.config.magnifier_fullscreen.active = on;
         if on {
@@ -104,7 +104,7 @@ impl Runtime {
         // 关窗兜底与重抓；保持与其它开关改动同一条路径）。
         self.panel_dirty = true;
         // ★ 立刻对账跨线程门：激活/退出的下一秒滚轮就要能用（ZOOM_WHEEL_ARMED），
-        //   不能等下一帧的逐帧对账（帧门此时可能还在 Idle）。
+        // 不能等下一帧的逐帧对账（帧门此时可能还在 Idle）。
         self.sync_input_gate();
     }
 
@@ -135,7 +135,7 @@ mod tests {
     use super::*;
     use crate::runtime::tests_kit::*;
 
-    /// 勾选(载入) + 激活 一起置上的小工具：帧门/渲染判据都是 `*_running()`。
+    /// 勾选(载入) + 激活一起置上的小工具：帧门/渲染判据都是 `*_running()`。
     fn arm(rt: &mut Runtime, pip: bool, fs: bool) {
         rt.config.magnifier_pip.enabled = pip;
         rt.config.magnifier_pip.active = pip;
@@ -143,7 +143,7 @@ mod tests {
         rt.config.magnifier_fullscreen.active = fs;
     }
 
-    /// ★★ 回归（2026-09-26 用户实测"开启后 Ctrl+Win+滚轮完全不工作"）：钩子只认
+    /// ★★ 回归（用户实测"开启后 Ctrl+Win+滚轮完全不工作"）：钩子只认
     /// `ZOOM_WHEEL_ARMED` 原子，而它此前**只在启动时同步一次**——放大镜后来才被
     /// 快捷键激活，武装位永远停在 false，滚轮组合永远不被转发。钉死：快捷键切换必须
     /// **当次调用内**把武装位翻转过来（`set_*_active` 里显式 `sync_input_gate`）。
@@ -172,7 +172,7 @@ mod tests {
         assert!(!crate::platform::input::mouse::zoom_wheel_armed());
     }
 
-    /// ★★ 回归（2026-09-26 用户实测"每滚一格都从原值重起步"）：滚轮步进只同步了
+    /// ★★ 回归（用户实测"每滚一格都从原值重起步"）：滚轮步进只同步了
     /// 滑条信号、漏了**镜像文本**信号——面板每帧 `apply_to` 三方对账时，过期的
     /// 文本值是"偏离基准的一方"，按对账规则它赢，把刚步进的 zoom 拽回去。
     /// 日志证据：连续多条「缩放：倍率 →1×」（1 → 被拽回 2 → 再滚到 1 的循环）。
@@ -225,9 +225,9 @@ mod tests {
 
     /// ★ 回归：画中画放大没被帧门算进去时，只开它覆盖层会报告 `Idle` 而休眠，`render()`
     /// 永不跑 → 面板永不出现（用户报"画中画没有任何反应"）。
-    /// ★ 缩放滚轮步进门禁（内置快捷键 Ctrl+Win+滚轮 的核心逻辑，钩子侧见
+    /// ★ 缩放滚轮步进门禁（内置快捷键 Ctrl+Win+滚轮的核心逻辑，钩子侧见
     /// `platform::input::mouse`）：谁在屏上调谁；到顶/到底钳住；都不在屏上无动作——
-    /// **只载入未激活也不步进**（2026-09-26 两段语义）。
+    /// **只载入未激活也不步进**（两段语义）。
     #[test]
     fn zoom_wheel_steps_the_enabled_magnifier() {
         // 本用例末尾断言 `ZOOM_WHEEL_ARMED`（全局静态量），与另一条门禁用例串行。
@@ -379,7 +379,7 @@ mod tests {
         );
     }
 
-    /// ★★ 两段语义（2026-09-26 用户口径）：快捷键只在**已载入**时生效、切的是运行态；
+    /// ★★ 两段语义（用户口径）：快捷键只在**已载入**时生效、切的是运行态；
     /// 未载入按快捷键 = 无动作；激活一边要退另一边（两个窗叠屏是非法状态）；
     /// 载入态本身不互斥（两把键可以各自武装，按哪把开哪个）。
     #[test]
@@ -425,7 +425,7 @@ mod tests {
         );
     }
 
-    /// ★★ 按需驻留（2026-09-26 用户口径："卡片没勾选就不为它付出内存"）：
+    /// ★★ 按需驻留（用户口径："卡片没勾选就不为它付出内存"）：
     /// 未勾选时模块**整个不存在**（None）；勾选后下一次渲染构造出来；
     /// 取消勾选再一次渲染后模块连同原生窗一起释放（`PipWindow` Drop → DestroyWindow）。
     #[test]

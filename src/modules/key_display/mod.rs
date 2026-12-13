@@ -86,9 +86,9 @@ impl Module for KeyDisplayModule {
         self.sync_settings(config);
 
         // ★ 关着就既不记录也不推进，并把状态清空。此前控制器永远 `enabled == true`，
-        //   只靠 `draw()` 早退兜底 —— "关掉击键回显、开着拖尾"期间按键照记，重新打开时
-        //   会看到一堆几分钟前按过的键。与虚拟键盘 `tick` 的"关掉即清"同款。
-        //   只在确实有残留时才清，避免每帧空转。
+        // 只靠 `draw()` 早退兜底 —— "关掉击键回显、开着拖尾"期间按键照记，重新打开时
+        // 会看到一堆几分钟前按过的键。与虚拟键盘 `tick` 的"关掉即清"同款。
+        // 只在确实有残留时才清，避免每帧空转。
         if !config.key_display.enabled {
             if self.controller.active.is_some()
                 || !self.controller.items.is_empty()
@@ -104,9 +104,9 @@ impl Module for KeyDisplayModule {
         // 处理输入事件。
         //
         // ★ 两条事件**都必须先 `sync_mods`**：本地修饰键状态只由"修饰键自己的
-        //   KeyDown / KeyUp"维护，键程是两条事件 —— 丢一条就留下一个幽灵修饰键，
-        //   表现为"单字母被显示成 Shift + 字母、且每个字母单独一个弹窗"。
-        //   事件自带的 `Modifiers` 由钩子的原子缓存算出、每条都带，是权威且自校正的。
+        // KeyDown / KeyUp"维护，键程是两条事件 —— 丢一条就留下一个幽灵修饰键，
+        // 表现为"单字母被显示成 Shift + 字母、且每个字母单独一个弹窗"。
+        // 事件自带的 `Modifiers` 由钩子的原子缓存算出、每条都带，是权威且自校正的。
         match input {
             Some(InputEvent::KeyDown { key, mods, .. }) => {
                 self.controller.sync_mods(mods, now);
@@ -115,19 +115,19 @@ impl Module for KeyDisplayModule {
                 }
             }
             // ★ `KeyUp` 以前**完全没被处理**（`on_key_released` 只有测试在调）→ 修饰键
-            //   永远处于"按着"状态，只能等 5 秒的 `MOD_STUCK_TIMEOUT` 兜底清掉。
-            //   这是幽灵修饰键的主因，也是"Shift + 字母"最直接的来源。
+            // 永远处于"按着"状态，只能等 5 秒的 `MOD_STUCK_TIMEOUT` 兜底清掉。
+            // 这是幽灵修饰键的主因，也是"Shift + 字母"最直接的来源。
             Some(InputEvent::KeyUp { key, mods, .. }) => {
                 self.controller.sync_mods(mods, now);
                 if let Some(vk) = key_to_vk(key) {
                     self.controller.on_key_released(vk);
                 }
             }
-            // ★ 鼠标按键回显（2026-09-22 用户拍板恢复）：既然叫"回显"，鼠标也是输入——
-            //   左键 / 右键 / 中键 / 侧键1·2 走 MouseDown，滚轮上·下·左·右走 MouseWheel。
-            //   ⚠️ 普通滚轮默认**不转发**（钩子只转发 Ctrl+Win+滚轮 给放大镜缩放），
-            //   要回显就得由 `mouse_echo_armed` 那道门放行，见
-            //   `platform::input::mouse::set_mouse_echo_armed` 与 `Runtime::sync_input_gate`。
+            // ★ 鼠标按键回显（用户拍板恢复）：既然叫"回显"，鼠标也是输入——
+            // 左键 / 右键 / 中键 / 侧键1·2 走 MouseDown，滚轮上·下·左·右走 MouseWheel。
+            // ⚠️ 普通滚轮默认**不转发**（钩子只转发 Ctrl+Win+滚轮给放大镜缩放），
+            // 要回显就得由 `mouse_echo_armed` 那道门放行，见
+            // `platform::input::mouse::set_mouse_echo_armed` 与 `Runtime::sync_input_gate`。
             // 两条鼠标事件都带 `if self.settings.show_mouse` 守卫：**守卫不过 = 落到
             // `_ => {}` 丢掉这条事件**（正是想要的语义，不是"留给后面的分支"）。
             Some(InputEvent::MouseDown { button, .. }) if self.settings.show_mouse => {
@@ -172,8 +172,8 @@ impl Module for KeyDisplayModule {
         let mut metrics = FakeMetrics;
         let mut boxes = layout::layout(&all_items, &settings, screen, &mut metrics);
         // ★ 布局只按虚拟桌面的宽高算（原点 0,0），而 `DrawList` 用的是虚拟桌面**世界坐标**。
-        //   副屏在左侧/上方时原点为负，不补这一下弹窗会整体画到屏幕外（右下角落点尤其
-        //   明显：算到 x≈3840，真实右边界只有 1920）。与 `drawing/notify.rs` 同口径。
+        // 副屏在左侧/上方时原点为负，不补这一下弹窗会整体画到屏幕外（右下角落点尤其
+        // 明显：算到 x≈3840，真实右边界只有 1920）。与 `drawing/notify.rs` 同口径。
         let (ox, oy) = (self.screen.x as f32, self.screen.y as f32);
         if ox != 0.0 || oy != 0.0 {
             for b in &mut boxes {
@@ -185,81 +185,17 @@ impl Module for KeyDisplayModule {
     }
 }
 
-/// KeyCode 转 VK 码（简单映射）。
+/// KeyCode 转 VK 码（回显弹窗的键位查找入口）。
+///
+/// ★ 收敛：旧实现自己抄了**第三份** KeyCode→VK 映射，且不做上档归一——
+/// `!` `?` `:` `_` 等 21 个上档符号落 `None`，`Shift+符号` 的 KeyDown 在调用点
+/// 被整条丢弃，击键回显对程序员日常的 `{}()<>_":?` 完全无反应（底层逻辑审查
+/// 报告 ）。现在整体委托 `platform::input::vk::to_vk_ext`：上档字符归一到
+/// 同一物理键（`'!'`→`'1'`），映射表只有 platform 一份。
+/// 连带修正：NumEnter 旧写的 0x6C 其实是 VK_SEPARATOR，不是小键盘 Enter 的
+/// VK——`to_vk` 归位为 VK_RETURN(0x0D)，keymap 显示 "Enter"。
 fn key_to_vk(key: &crate::core::events::KeyCode) -> Option<u16> {
-    use crate::core::events::KeyCode;
-    match key {
-        KeyCode::Char(c) => {
-            let ch = *c;
-            if ch.is_ascii() && ch.is_alphanumeric() {
-                Some(ch.to_ascii_uppercase() as u16)
-            } else if ch == ';' {
-                Some(0xBA)
-            } else if ch == '=' {
-                Some(0xBB)
-            } else if ch == ',' {
-                Some(0xBC)
-            } else if ch == '-' {
-                Some(0xBD)
-            } else if ch == '.' {
-                Some(0xBE)
-            } else if ch == '/' {
-                Some(0xBF)
-            } else if ch == '`' {
-                Some(0xC0)
-            } else if ch == '[' {
-                Some(0xDB)
-            } else if ch == '\\' {
-                Some(0xDC)
-            } else if ch == ']' {
-                Some(0xDD)
-            } else if ch == '\'' {
-                Some(0xDE)
-            } else if ch == ' ' {
-                Some(0x20)
-            } else {
-                None
-            }
-        }
-        KeyCode::F(n) => Some(0x6F + *n as u16),
-        KeyCode::Esc => Some(0x1B),
-        KeyCode::Tab => Some(0x09),
-        KeyCode::CapsLock => Some(0x14),
-        KeyCode::Backspace => Some(0x08),
-        KeyCode::Enter => Some(0x0D),
-        KeyCode::Space => Some(0x20),
-        KeyCode::LShift | KeyCode::RShift => Some(0x10),
-        KeyCode::LCtrl | KeyCode::RCtrl => Some(0x11),
-        KeyCode::LAlt | KeyCode::RAlt => Some(0x12),
-        KeyCode::LWin | KeyCode::RWin => Some(0x5B),
-        KeyCode::Menu => Some(0x5D),
-        KeyCode::PrtSc => Some(0x2C),
-        KeyCode::ScrollLock => Some(0x91),
-        KeyCode::Pause => Some(0x13),
-        KeyCode::Insert => Some(0x2D),
-        KeyCode::Delete => Some(0x2E),
-        KeyCode::Home => Some(0x24),
-        KeyCode::End => Some(0x23),
-        KeyCode::PageUp => Some(0x21),
-        KeyCode::PageDown => Some(0x22),
-        KeyCode::Up => Some(0x26),
-        KeyCode::Down => Some(0x28),
-        KeyCode::Left => Some(0x25),
-        KeyCode::Right => Some(0x27),
-        KeyCode::NumAdd => Some(0x6B),
-        KeyCode::NumSub => Some(0x6D),
-        KeyCode::NumMul => Some(0x6A),
-        KeyCode::NumDiv => Some(0x6F),
-        KeyCode::NumDot => Some(0x6E),
-        // ★ 小键盘数字 0-9 与 NumLock（2026-09-22 用户实测缺失修复）：
-        // 钩子把 VK 0x60-0x69 转成 KeyCode::Num(0-9)、0x90 转成 NumLock，
-        // 但这里漏了两个分支 → 落入 _ => None → 整键不显示
-        // （小键盘运算符有专门分支所以正常，与用户观察完全一致）。
-        KeyCode::Num(n) if *n <= 9 => Some(0x60 + *n as u16),
-        KeyCode::NumEnter => Some(0x6C),
-        KeyCode::NumLock => Some(0x90),
-        _ => None,
-    }
+    crate::platform::input::vk::to_vk_ext(*key).map(|(vk, _extended)| vk)
 }
 
 /// 测试用假度量器。
@@ -267,7 +203,7 @@ struct FakeMetrics;
 
 impl layout::TextMeasure for FakeMetrics {
     fn measure(&mut self, s: &str, size_pt: f32) -> layout::TextMetrics {
-        // 与 render::advance / layout tests 同一张字宽表（2026-09-22 统一）。
+        // 与 render::advance / layout tests 同一张字宽表（统一）。
         layout::TextMetrics {
             width: layout::text_advance(s, size_pt),
             ascent: size_pt * 0.8,
@@ -286,9 +222,9 @@ mod tests {
         let config = Config::default();
         let mut m = KeyDisplayModule::new(&config);
         // ★ 测试与盘上 ini 解耦：指向一个不存在的路径 → refresh 后覆盖表为空，
-        //   全部走内置默认名。真实 ini 是**用户可自定义**的（如 MouseLeft = LMB），
-        //   模块级测试断言的是内置名，绝不能随用户当前的自定义漂移。
-        //   需要 ini 覆盖的用例（count_badge / mouse_left_uses 等）再显式替换字段。
+        // 全部走内置默认名。真实 ini 是**用户可自定义**的（如 MouseLeft = LMB），
+        // 模块级测试断言的是内置名，绝不能随用户当前的自定义漂移。
+        // 需要 ini 覆盖的用例（count_badge / mouse_left_uses 等）再显式替换字段。
         m.controller.keynames =
             keynames::Keynames::new(std::env::temp_dir().join("curseen_absent_keynames.ini"));
         m
@@ -301,7 +237,7 @@ mod tests {
         c
     }
 
-    /// ★ 小键盘映射全覆盖（2026-09-22 修复回归锁）：数字 0-9、NumLock、NumEnter
+    /// ★ 小键盘映射全覆盖（修复回归锁）：数字 0-9、NumLock、NumEnter
     /// 此前在 key_to_vk 里落入 _ => None，整键不显示（用户实测）。
     #[test]
     fn numpad_and_numlock_map_to_vk() {
@@ -318,8 +254,9 @@ mod tests {
         }
         // NumLock
         assert_eq!(key_to_vk(&KeyCode::NumLock), Some(0x90));
-        // 小键盘 Enter（修正既有错映射 Num(0) 后归位）
-        assert_eq!(key_to_vk(&KeyCode::NumEnter), Some(0x6C));
+        // 小键盘 Enter：to_vk 归位为 VK_RETURN（0x0D）——旧自抄映射写的 0x6C
+        // 其实是 VK_SEPARATOR，不是小键盘 Enter 的 VK（收敛时修正）。
+        assert_eq!(key_to_vk(&KeyCode::NumEnter), Some(0x0D));
         // 运算符与小数点不受影响
         assert_eq!(key_to_vk(&KeyCode::NumAdd), Some(0x6B));
         assert_eq!(key_to_vk(&KeyCode::NumDot), Some(0x6E));
@@ -530,7 +467,7 @@ mod tests {
         );
     }
 
-    /// ★ 鼠标按键回显（2026-09-22 恢复）：MouseDown 应当像按键一样进弹窗（同一条
+    /// ★ 鼠标按键回显（恢复）：MouseDown 应当像按键一样进弹窗（同一条
     /// `push_display` 合流），左/右/中/侧键逐一可区分。
     #[test]
     fn mouse_down_shows_a_popup() {
@@ -603,8 +540,8 @@ mod tests {
         }
     }
 
-    /// ★ 计数徽标格式统一（2026-09-22 用户口径）：所有击键（键盘/鼠标）的重复计数
-    /// 都是「名 空格 x 次数」（"C x5" / "LMB x5"）——x 与数字之间无空格、与名字之间
+    /// ★ 计数徽标格式统一（用户口径）：所有击键（键盘/鼠标）的重复计数
+    /// 都是「名空格 x 次数」（"C x5" / "LMB x5"）——x 与数字之间无空格、与名字之间
     /// 有空格。键盘与鼠标走同一条 merge/display_text，本用例把两条路径钉在一起
     /// （含合流进同一弹窗的真实场景：先按 C×5 再点 LMB×5，鼠标组合入键盘条目）。
     #[test]
@@ -775,8 +712,8 @@ mod tests {
 
     /// ★ 「排除鼠标」模式（show_mouse 派生为 false）下：鼠标四类事件都不产生弹窗、
     /// 不记历史、不排帧；键盘不受牵连。守卫不过 = 落到 `_ => {}` 丢事件（想要的语义）。
-    /// （2026-09-25 起独立开关已删，show_mouse 由 display_mode 派生——本测试改用
-    ///   display_mode = "no_mouse" 驱动同一条守卫；tick 每次都会从配置重建 settings。）
+    /// （独立开关已删，show_mouse 由 display_mode 派生——本测试改用
+    /// display_mode = "no_mouse" 驱动同一条守卫；tick 每次都会从配置重建 settings。）
     #[test]
     fn show_mouse_off_suppresses_mouse_popups() {
         use crate::core::events::MouseButton;
@@ -840,5 +777,26 @@ mod tests {
             m.controller.active.is_some(),
             "鼠标事件之后键盘仍应照常产生弹窗"
         );
+    }
+
+    /// 回显的事件入口不许把上档字符整条丢掉（key_to_vk 旧实现
+    /// 对 `!` `?` `:` 等 21 个上档符号返回 None，`Shift+1` 按下屏幕什么都不出现）。
+    /// 现实现委托 `vk::to_vk_ext`：上档字符归一到同一物理键——守的是**事件不丢**，
+    /// 比名字不空更要紧。
+    #[test]
+    fn shifted_symbols_reach_the_key_display() {
+        let bang = key_to_vk(&KeyCode::Char('!')).expect("Shift+1 的 KeyDown 不许被丢弃");
+        let one = key_to_vk(&KeyCode::Char('1')).expect("基字符应能映射");
+        assert_eq!(bang, one, "'!' 应归一到 '1' 同一颗物理键");
+        // 程序员日常的整批上档符号都必须活着。
+        for c in [
+            '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', '{', '}', '<', '>', ':',
+            '"', '?', '|', '~',
+        ] {
+            assert!(
+                key_to_vk(&KeyCode::Char(c)).is_some(),
+                "上档符号 {c:?} 被整条丢弃"
+            );
+        }
     }
 }

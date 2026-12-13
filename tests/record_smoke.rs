@@ -27,6 +27,46 @@ use std::time::Duration;
 /// DXGI 桌面复制 + MF SinkWriter 全进程只容一份，两个用例强制串行。
 static REC_GATE: Mutex<()> = Mutex::new(());
 
+struct FaultEnvGuard;
+
+impl Drop for FaultEnvGuard {
+    fn drop(&mut self) {
+        std::env::remove_var("CURSEEN_REC_FAULT_AFTER");
+    }
+}
+
+/// 清掉 NVIDIA 驱动按进程 cwd 落下的空壳目录（2026-12-13）。
+///
+/// 真 DXGI / D3D11 录制初始化时，NVIDIA 驱动会在**当前工作目录**建
+/// `NVIDIA Corporation/umdlogs/`（本测试进程 cwd = crate 根 `main/`，cargo 固定，改不了）。
+/// 它纯空壳、无一字节日志、git 已忽略，但能让 hygiene 第 9 查误报、也会弄脏要上传的源码树。
+/// 驱动侧无从配置落点，于是在每个用例作用域退出时（正常或 panic 都 drop）删掉它——
+/// 本测试二进制是独立进程（cargo 每个 `--test` 单独 exe），guard 只作用于自己，不碰别的测试。
+struct UmdLogGuard;
+
+impl Drop for UmdLogGuard {
+    fn drop(&mut self) {
+        let dir = std::path::Path::new("NVIDIA Corporation");
+        // 只删空壳：确认整棵目录树下没有任何文件才动手，绝不误删有内容的用户数据。
+        fn has_file(dir: &std::path::Path) -> bool {
+            std::fs::read_dir(dir)
+                .map(|rd| {
+                    rd.flatten().any(|e| {
+                        if e.path().is_dir() {
+                            has_file(&e.path())
+                        } else {
+                            true
+                        }
+                    })
+                })
+                .unwrap_or(false)
+        }
+        if dir.is_dir() && !has_file(dir) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 fn mp4_opts(path: std::path::PathBuf) -> RecOptions {
     RecOptions {
         kind: RecKind::Mp4,
@@ -46,6 +86,10 @@ fn mp4_opts(path: std::path::PathBuf) -> RecOptions {
         mic_device: String::new(),
         speaker_device: String::new(),
         gif_loop: true,
+        // MP4 忽略 GIF 边框字段；给出厂无档（0 层）占位。
+        gif_border_ring: 0,
+        gif_border_inner: [0, 0, 0],
+        gif_border_outer: [255, 255, 255],
     }
 }
 
@@ -66,11 +110,12 @@ fn assert_finalized(path: &std::path::Path) {
 #[test]
 fn record_normal_finishes_playable() {
     let _g = REC_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let _umd = UmdLogGuard;
     // 防御性清注入：前一个用例若 panic 漏清 env，这里不能继承它的故障。
     std::env::remove_var("CURSEEN_REC_FAULT_AFTER");
     let dir = std::env::temp_dir().join("curseen_record_smoke");
     let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("smoke_normal.mp4");
+    let path = dir.join(format!("smoke_normal_{}.mp4", std::process::id()));
     let _ = std::fs::remove_file(&path);
 
     let rec = Recorder::start(mp4_opts(path.clone())).expect("起录制失败");
@@ -88,19 +133,21 @@ fn record_normal_finishes_playable() {
 #[test]
 fn record_fault_midway_still_finalizes() {
     let _g = REC_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let _umd = UmdLogGuard;
     let dir = std::env::temp_dir().join("curseen_record_smoke");
     let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("smoke_fault.mp4");
+    let path = dir.join(format!("smoke_fault_{}.mp4", std::process::id()));
     let _ = std::fs::remove_file(&path);
 
     // 约 3 秒（第 90 帧）时在录制线程内注入 Err —— 模拟"录到一半硬件抽风"。
     // 修复 C 之后 `finish()` 的限时 join 也在本用例的覆盖面里（正常路径秒退）。
     // ★ 环境变量在录制线程启动**前**设置才生效，这里是先设后 start，顺序对。
     std::env::set_var("CURSEEN_REC_FAULT_AFTER", "90");
+    let fault_env = FaultEnvGuard;
     let rec = Recorder::start(mp4_opts(path.clone())).expect("起录制失败");
     std::thread::sleep(Duration::from_secs(8));
     let outcome = rec.finish();
-    std::env::remove_var("CURSEEN_REC_FAULT_AFTER");
+    drop(fault_env);
 
     assert!(outcome.error.is_some(), "注入了故障，finish 必须如实报错");
     assert_finalized(&path);

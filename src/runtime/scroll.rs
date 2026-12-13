@@ -1,42 +1,50 @@
 //! 长截图会话层：把采集管线（`platform::scroll_capture`）接进 Runtime 的状态机。
 //!
-//! # 交互流（**两段式**，与 GIF / 选区录屏同一条流——用户口径 2026-10-01：
+//! # 交互流（**两段式**，与 GIF / 选区录屏同一条流——用户口径：
 //! "选框结束后都不知道怎么开始和结束"，所以起点必须可见、可选）
 //!
 //! ```text
-//! 快捷键（空闲）   → Runtime::toggle_scroll → begin_snap(SnapMode::Scroll)
-//!                    整张虚拟桌面冻结帧 → 区域选择窗框一块
+//! 快捷键（空闲） → Runtime::toggle_scroll → begin_snap(SnapMode::Scroll)
+//! 整张虚拟桌面冻结帧 → 区域选择窗框一块
 //! 确认（松手/回车）→ Runtime::confirm_snap 提前返回 → arm_scroll(rect)
-//!                    ★ 就绪态（不采集）：蓝色边框 + 控件条（绿三角，挂在选框外）
-//! 开始             → 点控件条「开始」或再按快捷键 → start_scroll
-//!                    起采集线程；边框变紫；控件条键变红圆
-//! 采集期间         → 用户滚动目标页面；工作线程 31fps 抓屏喂 ScrollStitcher
-//! 结束             → 点「停止」或再按快捷键（UserStop）/ 停止滚动 5s（Stalled，自动）
-//!                    / 画布满（CanvasFull）/ Esc（取消，丢弃）
-//! 交付             → 剪贴板 + temp/screenshot 留档 + 入贴图环（带原位）+ 白闪
+//! ★ 就绪态（不采集）：蓝色边框 + 控件条（绿三角，挂在选框外）
+//! 开始 → 点控件条「开始」或再按快捷键 → start_scroll
+//! 起采集线程；边框变紫；控件条键变红圆
+//! 采集期间 → 用户滚动目标页面；工作线程 31fps 抓屏喂 ScrollStitcher
+//! 结束 → 点「停止」或再按快捷键（UserStop）/ 停止滚动 5s（Stalled，自动）
+//! / 画布满（CanvasFull）/ Esc（取消，丢弃）
+//! 交付 → 剪贴板 + temp/screenshot 留档 + 入贴图环（带原位）+ 白闪
 //! ```
 //!
 //! # 与既有机制的接缝
 //!
 //! - **控件条**与 GIF 共用同一条窗（`layer::gif_bar`，按模式分岔），三态一眼可读：
-//!   绿三角 = 就绪未采、红圆 = 采集中、✕ = 取消。
+//! 绿三角 = 就绪未采、红圆 = 采集中、✕ = 取消。
 //! - **不污染剪贴板**：选区确认那一刻只取矩形（`confirm_snap` 提前返回，同 `Mp4Region`
-//!   ——那些"截图语义"的副作用套在"要录哪一块"上是错的）；真正的剪贴板写入发生在
-//!   **交付**那一刻，写的是拼接产物。
+//! ——那些"截图语义"的副作用套在"要录哪一块"上是错的）；真正的剪贴板写入发生在
+//! **交付**那一刻，写的是拼接产物。
 //! - **park 语义**：就绪态与采集态都让 `input_needs_frame` 为真（边框必须留在屏上——
-//!   park 会把缓冲刷成全透明，见 overlay 的休眠注释）⇒ 覆盖层不 park；快捷键与 Esc 都
-//!   已登记 `action_hotkey_wakes`，休眠态也能送达。
+//! park 会把缓冲刷成全透明，见 overlay 的休眠注释）⇒ 覆盖层不 park；快捷键与 Esc 都
+//! 已登记 `action_hotkey_wakes`，休眠态也能送达。
 //! - **穿透**：就绪/采集期间覆盖层保持全屏穿透（不做任何交互），用户的滚轮 / 点击照常
-//!   到达目标页面 —— 长截图本来就是"抓别人在滚的页面"；唯一的可点物是框外的控件条。
+//! 到达目标页面 —— 长截图本来就是"抓别人在滚的页面"；唯一的可点物是框外的控件条。
 
 use super::*;
 use crate::platform::scroll_capture::{EndReason, ScrollCapture, ScrollOutcome};
+use crate::runtime::snap_flow::with_output_border;
 
 /// 一次进行中的长截图。
 pub struct ScrollSession {
     pub(crate) cap: ScrollCapture,
     /// 采集区域（虚拟桌面物理像素）。覆盖层画边框用；交付时换算成贴图环的原位。
     pub rect: ScreenRect,
+}
+
+/// 后台收尾中的长截图：`finish()` 的 join/转置可能很慢，不能卡住 UI 线程。
+pub(crate) struct ScrollFinishPending {
+    pub(crate) rx: std::sync::mpsc::Receiver<(ScrollOutcome, ScreenRect)>,
+    /// true = 用户取消，结果只记日志、不交付。
+    pub(crate) cancelled: bool,
 }
 
 /// 就绪态（框好了、等「开始」）。方向在**框选那一刻**由按下的键决定，
@@ -85,7 +93,7 @@ impl Runtime {
     ///
     /// 与 GIF 的 `gif_interaction_enabled` 同款判据：有就绪框 + 没有其它叠层抢鼠标。
     /// **采集态永远不可交互**：那时覆盖层必须全穿透（用户要在框边附近操作目标页面），
-    /// 手柄也不画——它们伸进框内的半截会被 BitBlt 拍进帧里（2026-10-01 实测教训）。
+    /// 手柄也不画——它们伸进框内的半截会被 BitBlt 拍进帧里（实测教训）。
     pub fn scroll_interaction_enabled(&self) -> bool {
         self.scroll_ready.is_some() && !self.layer().active()
     }
@@ -151,14 +159,14 @@ impl Runtime {
 
     /// 选区确认（`confirm_snap` 提前返回到这里）：**只进就绪态**，不起线程。
     ///
-    /// 把冻结帧坐标系的矩形换回世界坐标，挂出蓝框 + 控件条（绿三角），等用户点
+    /// 把冻结帧内坐标加上 `screen.x/y` 换成世界坐标，挂出蓝框 + 控件条（绿三角），等用户点
     /// 「开始」或再按快捷键。原"确认即采集"之所以改成两段：用户不知道采集已经
     /// 开始、更不知道怎么结束 —— 与 GIF 完全相同的病，用完全相同的药。
     /// `horizontal`（宽截图，向右滚）由触发框选的那把键决定。
     pub(crate) fn arm_scroll(&mut self, rect: Rect, horizontal: bool) {
         let r = ScreenRect {
-            x: rect.x.round() as i32,
-            y: rect.y.round() as i32,
+            x: rect.x.round() as i32 + self.screen.x,
+            y: rect.y.round() as i32 + self.screen.y,
             w: rect.w.round().max(1.0) as i32,
             h: rect.h.round().max(1.0) as i32,
         };
@@ -232,14 +240,61 @@ impl Runtime {
         }
     }
 
-    /// 用户结束（快捷键再按一次 / 控件条红圆）：停线程、交付画布。
+    /// 用户结束（快捷键再按一次 / 控件条红圆）：请求停止，后台收尸并交付画布。
     pub(crate) fn finish_scroll(&mut self) {
         let Some(s) = self.scroll.take() else {
             return;
         };
-        let outcome = s.cap.finish();
+        self.start_scroll_finish(s, false);
         self.notify_scroll_changed();
-        self.deliver_scroll(outcome, s.rect);
+    }
+
+    fn start_scroll_finish(&mut self, s: ScrollSession, cancelled: bool) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("curseen-scroll-finish".into())
+            .spawn(move || {
+                let outcome = s.cap.finish();
+                let _ = tx.send((outcome, s.rect));
+            })
+            .ok();
+        // 线程创建失败的极端情况下仍保留一个可轮询的接收端：发送端随闭包未能运行而
+        // drop，poll 会收到 Err 并清掉状态，不会让“收尾中”永久挂住。
+        self.scroll_finishing
+            .push(ScrollFinishPending { rx, cancelled });
+    }
+
+    /// 250ms 对账取走已完成的后台收尾。返回是否有会话结束（需要补一帧/刷控件条）。
+    pub(crate) fn poll_scroll_finish(&mut self) -> bool {
+        let mut any = false;
+        let mut left = Vec::new();
+        let pending = std::mem::take(&mut self.scroll_finishing);
+        for p in pending {
+            match p.rx.try_recv() {
+                Ok((outcome, rect)) => {
+                    if p.cancelled {
+                        log::info!(
+                            "长截图已取消（{} 帧、{} 行，丢弃画布）",
+                            outcome.stats.frames,
+                            outcome.stats.appended_rows
+                        );
+                    } else {
+                        self.deliver_scroll(outcome, rect);
+                    }
+                    any = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => left.push(p),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    log::warn!("长截图收尾线程未能交回结果（可能创建失败或异常退出）");
+                    any = true;
+                }
+            }
+        }
+        self.scroll_finishing = left;
+        if any {
+            self.notify_scroll_changed();
+        }
+        any
     }
 
     /// 取消（Esc / 控件条 ✕）：**就绪态**直接清掉（无线程可收）；**采集态**停线程并
@@ -256,13 +311,8 @@ impl Runtime {
         let Some(s) = self.scroll.take() else {
             return;
         };
-        let outcome = s.cap.finish();
+        self.start_scroll_finish(s, true);
         self.notify_scroll_changed();
-        log::info!(
-            "长截图已取消（{} 帧、{} 行，丢弃画布）",
-            outcome.stats.frames,
-            outcome.stats.appended_rows
-        );
         self.action_notify.show("长截图已取消");
     }
 
@@ -290,7 +340,7 @@ impl Runtime {
     /// ★ 与普通截图同一条出口语义：长截图的产物就是一张图，用户对它的期待与截图
     /// 完全一致（能粘出去、能找到文件、能贴到桌面上）。唯一差别是尺寸可能很大 ——
     /// 那是长截图的固有属性，不是这里要修的。
-    fn deliver_scroll(&mut self, outcome: ScrollOutcome, rect: ScreenRect) {
+    pub(crate) fn deliver_scroll(&mut self, outcome: ScrollOutcome, rect: ScreenRect) {
         // ① 抓屏错误优先：线程都收尸了还没有产物，报错退出。
         if let Some(err) = outcome.error {
             log::warn!("长截图失败：{err}");
@@ -312,9 +362,9 @@ impl Runtime {
             outcome.stats.ambiguous
         );
         // ③ 一次转换到位：画布 BGRA → 非预乘 RGBA（原地换序 + 补 α，不另分配）。
-        //    旧路为贴图环借用转一份、落盘时再把原帧转一遍 —— 长画布（1920×10000 ≈ 77 MB）
-        //    上这两趟都随高度线性涨。转换后的这一份位图是剪贴板 / 留档 / 贴图环的**同一份**
-        //    数据，环只多拿一个 `Rc` 指针。
+        // 旧路为贴图环借用转一份、落盘时再把原帧转一遍 —— 长画布（1920×10000 ≈ 77 MB）
+        // 上这两趟都随高度线性涨。转换后的这一份位图是剪贴板 / 留档 / 贴图环的**同一份**
+        // 数据，环只多拿一个 `Rc` 指针。
         let Some(bmp) = crate::core::backdrop::shot_to_bitmap_owned(Shot {
             w: w as i32,
             h: h as i32,
@@ -325,6 +375,11 @@ impl Runtime {
             return;
         };
         let bmp = Rc::new(bmp);
+        // ★ 边框线档位（用户口径："长截图和宽截图都是截图，也是图片，也要
+        // 有这个框"）：与普通截图同一条助手（`snap_flow::with_output_border`），在
+        // 剪贴板 / 贴图环 / 留档三路交付**之前**加，产物三处一致。档位 none 时零拷贝
+        // 原样返回；非 none 时长画布多一份整幅拷贝（收工一次性，见该函数注释）。
+        let bmp = with_output_border(bmp, &self.config.screenshot);
         // ④ 剪贴板。写成功就记序列号（贴图轮询别把自家产物当"外部复制"再读一遍）。
         if let Err(e) = screenshot::to_clipboard_rgba(&bmp) {
             log::warn!("长截图写入剪贴板失败: {e}");
@@ -334,28 +389,34 @@ impl Runtime {
             self.own_clip_seq = Some(n);
             self.clip_seq = n;
         }
-        // ⑤ 入贴图环，带原位（用户口径 2：凡是我们功能截下来的图都要记住"原来在哪"）。
+        // ⑤ 入贴图环，带原位。`rect` 是世界坐标，而 PinRequest.origin 的契约是
+        // “冻结帧内坐标”（pin_placement 会再加一次 screen.x/y），这里先减去原点。
         let origin = Rect {
-            x: rect.x as f32,
-            y: rect.y as f32,
+            x: (rect.x - self.screen.x) as f32,
+            y: (rect.y - self.screen.y) as f32,
             w: rect.w as f32,
             h: rect.h as f32,
         };
         self.snap
             .note_shot(snap::PinContent::Image(Rc::clone(&bmp)), origin);
         // ⑥ 留档（与普通截图同一个目录）。同一份位图直接走快档（用户看不到这个文件，
-        //    长图默认档编码尤其慢）。
+        // 长图默认档编码尤其慢）。
         let dir = crate::core::paths::module_temp_dir(crate::core::paths::MODULE_SCREENSHOT);
         let path = dir.join(format!("CurSeen_scroll_{}.png", timestamp()));
         let saved = screenshot::save_png_rgba_fast(&bmp, &path).is_ok();
         // ⑦ 反馈：白闪 + 中央浮字（两条通道并存，与截图编辑态完成时同款）。
         self.action_notify.flash();
-        self.action_notify.show(&format!(
-            "长截图 {}×{} 已保存到　temp\\{}",
-            w,
-            h,
-            crate::core::paths::MODULE_SCREENSHOT
-        ));
+        if saved {
+            self.action_notify.show(&format!(
+                "长截图 {}×{} 已保存到　temp\\{}",
+                w,
+                h,
+                crate::core::paths::MODULE_SCREENSHOT
+            ));
+        } else {
+            self.action_notify
+                .show(&format!("长截图 {w}×{h} 已复制/入环，但 temp 留档保存失败"));
+        }
         log::info!(
             "长截图完成：{}×{}（留档={saved}，{}）",
             w,
@@ -455,7 +516,7 @@ mod tests {
         assert!(!rt.snap.is_pending());
     }
 
-    /// 宽截图（2026-10-01 用户需求）：方向由触发框选的键决定，绑进就绪态一路带到
+    /// 宽截图（用户需求）：方向由触发框选的键决定，绑进就绪态一路带到
     /// `start_scroll`。空闲时按宽截图键进的是 `ScrollWide` 框选。
     #[test]
     fn wide_scroll_carries_its_direction_to_capture() {
@@ -508,7 +569,7 @@ mod tests {
         rt.cancel_scroll();
     }
 
-    /// 就绪态选框**可拖拽调整**（2026-10-01 用户需求）：平移、越界钳制、最小尺寸，
+    /// 就绪态选框**可拖拽调整**（用户需求）：平移、越界钳制、最小尺寸，
     /// 与 GIF 选框同一套几何。交互门在就绪态开、清掉后关。
     #[test]
     fn ready_selection_can_be_dragged_and_clamped() {

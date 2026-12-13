@@ -30,7 +30,7 @@
 //!
 //! ```text
 //! cargo run --release --example mem_attrib -- base       # 什么都不做（基线）
-//! cargo run --release --example mem_attrib -- com        # COM 单元 opp initialize / 反初始化
+//! cargo run --release --example mem_attrib -- com        # COM 单元初始化 / 反初始化
 //! cargo run --release --example mem_attrib -- dlg        # 原生「另存为」对话框（自动取消）
 //! cargo run --release --example mem_attrib -- folder     # IFileOpenDialog 选目录（自动取消）
 //! cargo run --release --example mem_attrib -- mf         # MFStartup / MFShutdown
@@ -318,7 +318,7 @@ fn main() {
     println!("内存归因探针 · 场景 `{scene}`");
     println!("(口径：私有工作集 MB / 私有提交 MB；`↑永久抬高` = 裁剪后仍高于基线的部分)\n");
 
-    // 先什么都别做，等 ABI 稳头 à partir
+    // 先什么都别做，等进程状态稳定后再取基线。
     trim();
     std::thread::sleep(Duration::from_millis(300));
     let base = snap();

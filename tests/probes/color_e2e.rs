@@ -99,7 +99,7 @@ fn color_e2e_roundtrip() {
         mgr.ResetDevice(&unk, token).expect("ResetDevice 失败");
 
         // ── ② 生产同一套建链（含生产色彩声明）──
-        let (writer, used_hw) = create_sink_writer(
+        let (writer, used_hw, _astream) = create_sink_writer(
             &out, FPS, 8_000, W, H, false, Hardware::Auto, &mgr,
         )
         .expect("create_sink_writer 失败");

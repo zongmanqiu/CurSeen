@@ -63,7 +63,9 @@ echo.
 echo   [b/3] verify assets...
 "%PY_EXE%" "%MAIN_DIR%\build\sync_assets.py"
 if !ERRORLEVEL! neq 0 (
-    echo   [WARNING] sync_assets.py reported differences - see %TEMP_DIR%\assets_sync.txt
+    echo   [ERROR] sync_assets.py failed - see %TEMP_DIR%\assets_sync.txt
+    pause
+    exit /b 1
 )
 
 REM Licences: deploy.py already copied them, this only re-states the result so a

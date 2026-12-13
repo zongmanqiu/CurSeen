@@ -4,6 +4,7 @@ pub mod clipboard;
 pub mod drawing;
 pub mod key_display;
 pub mod key_sound;
+pub mod keyboard_pet;
 pub mod magnifier;
 pub mod sticky_note;
 pub mod trail;

@@ -56,7 +56,7 @@ impl UpdateState {
 /// - 缓存比当前新 ⇒ 可更新；
 /// - 相等 ⇒ 已是最新；
 /// - **缓存比当前旧 / 没有缓存 ⇒ 尚未检查**——升级后安装目录里的缓存还是上一版，
-///   这时说"已是最新版本 2.0.5"是假话（真机踩过）。
+/// 这时说"已是最新版本 2.0.5"是假话（真机踩过）。
 fn initial_status(cached: Option<super::version::Version>) -> String {
     let current = super::version::Version::current();
     match cached {
@@ -79,7 +79,7 @@ mod tests {
         assert!(!s.status.get().is_empty(), "启动时也该有一句人话");
     }
 
-    /// ★ 回归（2026-10-31 真机发现）：升级后缓存仍是上一版，不能因此说"已是最新"。
+    /// ★ 回归（真机发现）：升级后缓存仍是上一版，不能因此说"已是最新"。
     #[test]
     fn stale_cache_is_not_reported_as_up_to_date() {
         let current = crate::update::version::Version::current();

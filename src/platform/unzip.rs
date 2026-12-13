@@ -18,7 +18,7 @@
 //! · 单个条目解压后 ≤ [`MAX_ENTRY_UNCOMPRESSED`]；整个包 ≤ [`MAX_TOTAL_UNCOMPRESSED`]。
 //! · ZIP64（条目数/偏移是 0xFFFFFFFF 哨兵）不支持，直接给一句原因。
 //! · 文件名按 UTF-8 宽松解：老 zip 里 GBK 编码的名字会变成替换字符（`�`）。
-//!   这是"能解出来但名字难看"，不影响内容——要精确还得猜码页，不值得在这里做。
+//! 这是"能解出来但名字难看"，不影响内容——要精确还得猜码页，不值得在这里做。
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -140,6 +140,10 @@ pub fn extract_zip(zip: &Path, dest: &Path) -> Result<u32, String> {
     std::fs::create_dir_all(dest)
         .map_err(|e| format!("建目标目录失败（{}）：{e}", dest.display()))?;
 
+    let file_len = f
+        .metadata()
+        .map_err(|err| format!("读取压缩包长度失败：{err}"))?
+        .len();
     let mut files = 0u32;
     let mut total = 0u64;
     for e in entries {
@@ -169,7 +173,7 @@ pub fn extract_zip(zip: &Path, dest: &Path) -> Result<u32, String> {
                 MAX_TOTAL_UNCOMPRESSED / (1024 * 1024)
             ));
         }
-        let data = read_entry_data(&mut f, &e)?;
+        let data = read_entry_data(&mut f, &e, file_len)?;
         // ——— 本地头 → 压缩数据 ———
         let out = match e.method {
             0 => data,
@@ -229,7 +233,7 @@ pub fn extract_zip(zip: &Path, dest: &Path) -> Result<u32, String> {
 }
 
 /// 定位到条目数据起点并读出压缩字节。
-fn read_entry_data(f: &mut std::fs::File, e: &Entry) -> Result<Vec<u8>, String> {
+fn read_entry_data(f: &mut std::fs::File, e: &Entry, file_len: u64) -> Result<Vec<u8>, String> {
     f.seek(SeekFrom::Start(e.local))
         .map_err(|err| format!("定位条目「{}」失败：{err}", e.name))?;
     let mut hdr = [0u8; 30];
@@ -241,9 +245,19 @@ fn read_entry_data(f: &mut std::fs::File, e: &Entry) -> Result<Vec<u8>, String> 
     let name_len = u16_at(&hdr, 26).unwrap_or(0) as u64;
     let extra_len = u16_at(&hdr, 28).unwrap_or(0) as u64;
     let data_off = e.local + 30 + name_len + extra_len;
+    let data_end = data_off
+        .checked_add(e.comp)
+        .ok_or_else(|| format!("条目「{}」数据偏移溢出", e.name))?;
+    if data_end > file_len {
+        return Err(format!(
+            "条目「{}」声明的压缩数据超出文件实际长度（拒绝按不可信大小预分配）",
+            e.name
+        ));
+    }
     f.seek(SeekFrom::Start(data_off))
         .map_err(|err| format!("定位条目「{}」数据失败：{err}", e.name))?;
-    let mut data = vec![0u8; e.comp as usize];
+    let comp = usize::try_from(e.comp).map_err(|_| format!("条目「{}」压缩数据过大", e.name))?;
+    let mut data = vec![0u8; comp];
     f.read_exact(&mut data)
         .map_err(|_| format!("条目「{}」的数据读不全（文件被截断？）", e.name))?;
     Ok(data)
@@ -418,8 +432,8 @@ mod tests {
     }
 
     /// ★ 覆盖解压：同一个包解到**已经有同名文件**的目录（升级素材包的常见动作）。
-    /// Windows 的 `fs::rename` 在目标已存在时会失败（MoveFileEx 没给 REPLACE），
-    /// 所以这条不是"锦上添花"——它是解压第二次就开始红的形状。
+    /// 当前 Rust 的 `std::fs::rename` 在 Windows 上使用 `MOVEFILE_REPLACE_EXISTING`，
+    /// 会替换既有目标；这条测试把“重复解压升级包必须成功”的行为钉住。
     #[test]
     fn extracts_over_an_existing_file() {
         let zip = make_zip(&[("a.txt", b"v2", 0)]);

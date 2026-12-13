@@ -240,6 +240,7 @@ r = subprocess.run(
     [sys.executable, sync], capture_output=True, text=True, encoding="utf-8", errors="replace"
 )
 lines.append(f"--- sync_assets exit={r.returncode} ---")
+assets_ok = r.returncode == 0
 report = os.path.join(ROOT, "temp", "assets_sync.txt")
 if os.path.exists(report):
     with open(report, encoding="utf-8") as f:
@@ -268,6 +269,7 @@ with open(OUT, "w", encoding="utf-8") as f:
     f.write("\n".join(lines))
 print("\n".join(lines))
 
-# 只有 exe 就位 **且** 许可就位 **且** 版本资源完整，才算一个能分发的 build/。
+# 只有 exe 就位 **且** 资源同步成功 **且** 许可就位 **且** 版本资源完整，
+# 才算一个能分发的 build/。
 # （VERINFO 为 None = 环境不支持校验，不算失败；为 False = 三无 exe，不放行。）
-sys.exit(0 if (deploy_ok and lic_ok and ver_ok is not False) else 1)
+sys.exit(0 if (deploy_ok and assets_ok and lic_ok and ver_ok is not False) else 1)

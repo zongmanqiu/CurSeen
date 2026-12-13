@@ -2,7 +2,7 @@
 //!
 //! 用 `gif` crate（RGBA 输出）逐帧解码并**合成到全局画布**上：正确处理子矩形帧、
 //! 处置方式（Keep / Background / Previous）与 tRNS 透明；每帧按**整幅画布**原样产出
-//! （2026-09-22 起不再裁正方形——宽高比交给绘制端按「缩放」整体缩放）。资源上限：单帧画布 ≤ 2048×2048、帧数 ≤ 120、总时长无上限——
+//! （不再裁正方形——宽高比交给绘制端按「缩放」整体缩放）。资源上限：单帧画布 ≤ 2048×2048、帧数 ≤ 120、总时长无上限——
 //! 超限即停在当前帧数（宠物类 GIF 远够用）。
 //!
 //! 帧延时以毫秒计（GIF 原生单位是 10ms）；延时 <20ms 的帧按浏览器惯例提为 100ms，
@@ -17,6 +17,10 @@ use super::image::RgbaBitmap;
 const MAX_DIM: u32 = 2048;
 /// 最大帧数。
 const MAX_FRAMES: usize = 120;
+/// 全部帧总像素上界：单帧边长与帧数是**各自独立**的判定，而内存
+/// 是两者的乘积——2048² × 120 帧最坏 ~2GB，且解码产物被悬浮标长期持有。
+/// 总像素封住乘积：64M 像素 ≈ 256MB RGBA（≈ 64 帧 1080p 画布），宠物类 GIF 远够用。
+const MAX_TOTAL_PIXELS: u64 = 64 * 1024 * 1024;
 
 /// 已解码的 GIF 动画：所有帧均为**整幅画布**尺寸（不再裁正方形，见模块头），按 `delays_ms` 循环播放。
 ///
@@ -83,6 +87,11 @@ fn blit(canvas: &mut [u8], gw: u32, gh: u32, l: u32, t: u32, buf: &[u8], fw: u32
 
 /// 解码 GIF 为帧序列。失败返回 None 并写警告日志。
 pub fn load_gif_frames(path: &Path) -> Option<GifAnim> {
+    load_gif_frames_with_budget(path, MAX_TOTAL_PIXELS)
+}
+
+/// 总像素预算可注入的实现；生产路径用 [`MAX_TOTAL_PIXELS`]，小预算只供回归测试。
+fn load_gif_frames_with_budget(path: &Path, max_total_pixels: u64) -> Option<GifAnim> {
     let file = std::fs::File::open(path).ok()?;
     let mut options = gif::DecodeOptions::new();
     options.set_color_output(gif::ColorOutput::RGBA);
@@ -151,8 +160,26 @@ pub fn load_gif_frames(path: &Path) -> Option<GifAnim> {
             frame.height as u32,
         );
 
+        // ★ 乘积兜底：逐维上界挡不住 "帧数 × 画布" 的乘积。必须在提交这一帧之前
+        // 检查，否则 frames 比 delays 多一项，破坏 GifAnim 的等长契约。
+        let next_frame_count = frames.len() as u64 + 1;
+        if next_frame_count
+            .saturating_mul(gw as u64)
+            .saturating_mul(gh as u64)
+            > max_total_pixels
+        {
+            log::warn!(
+                "悬浮标动图 {} 总像素超 {} 上界（下一帧为第 {} 帧 × {}×{}），停在当前帧数",
+                path.display(),
+                max_total_pixels,
+                next_frame_count,
+                gw,
+                gh
+            );
+            break;
+        }
         // ★ 帧按**整幅画布**原样产出（8×4 的动图不会被裁成 4×4）：宽高比由绘制端
-        //   按「缩放」倍数整体缩放保持（与 `core::image::load_png` 同一条纪律）。
+        // 按「缩放」倍数整体缩放保持（与 `core::image::load_png` 同一条纪律）。
         let bmp = RgbaBitmap::new(gw, gh, canvas.clone())?;
         frames.push(Rc::new(bmp));
         let mut dms = frame.delay as f32 * 10.0;
@@ -203,6 +230,34 @@ mod tests {
         enc.write_frame(&f1).unwrap();
         f1.buffer = vec![1u8; (w * h) as usize].into(); // 蓝
         enc.write_frame(&f1).unwrap();
+    }
+
+    #[test]
+    fn total_pixel_cap_keeps_frames_and_delays_equal_length() {
+        // 1×1 的 17 帧文件 + 16 像素测试预算：第 17 帧必须在提交帧与延时之前停下。
+        let dir = std::env::temp_dir().join(format!("curseen_gif_cap_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cap.gif");
+        let file = std::fs::File::create(&path).unwrap();
+        let mut enc = gif::Encoder::new(file, 1, 1, &[0, 0, 0, 0, 0, 0]).unwrap();
+        for _ in 0..17 {
+            let f = gif::Frame {
+                width: 1,
+                height: 1,
+                buffer: vec![0u8].into(),
+                delay: 10,
+                ..Default::default()
+            };
+            enc.write_frame(&f).unwrap();
+        }
+        drop(enc);
+        let anim = load_gif_frames_with_budget(&path, 16).expect("前 16 帧应可解码");
+        assert_eq!(anim.frames.len(), 16);
+        assert_eq!(anim.delays_ms.len(), 16);
+        assert_eq!(anim.frames.len(), anim.delays_ms.len());
+        assert!(anim.total_ms > 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

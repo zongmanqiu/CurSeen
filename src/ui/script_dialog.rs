@@ -1,6 +1,6 @@
 //! 脚本用的**宿主文本窗**：系统标题栏 + 一片记事本式的文本区域。
 //!
-//! # 形状为什么长这样（2026-10-27 用户口径，两轮改判）
+//! # 形状为什么长这样（用户口径，两轮改判）
 //!
 //! 旧通路是工作线程直接弹原生框（`platform::win_util::text_result_box`），控件长相由系统决定，
 //! 与主窗口不是一套。第一版宿主窗做成"自绘标题带 + 圆角输入框 + 底部按钮"，用户看完真窗说：
@@ -12,13 +12,13 @@
 //! 于是定成现在这样：
 //!
 //! · **标题栏用系统的**，标题文字 = 脚本给的名字（「图片体检」/「OCR」）——
-//!   任务栏、Alt+Tab、窗口本身都认得它，用户不用猜这扇窗是谁；
+//! 任务栏、Alt+Tab、窗口本身都认得它，用户不用猜这扇窗是谁；
 //! · **正文是一片 `.frameless()` 的文本区域**：windui 的输入控件在 frameless 下**不画圆角底、
-//!   不画边框**（`ui/inputs.rs` 里那段 `if !self.config.frameless`），正好就是"直角、没有边框、
-//!   只是区域"；
+//! 不画边框**（`ui/inputs.rs` 里那段 `if !self.config.frameless`），正好就是"直角、没有边框、
+//! 只是区域"；
 //! · **没有按钮**：选中后 Ctrl+C / Ctrl+A 直接可用（windui 建窗时注入平台剪贴板，
-//!   `app/mod.rs` 的 `tree.clipboard = Some(Clipboard)`），关窗走标题栏 X 或 Esc——
-//!   记事本怎么用，它就怎么用；
+//! `app/mod.rs` 的 `tree.clipboard = Some(Clipboard)`），关窗走标题栏 X 或 Esc——
+//! 记事本怎么用，它就怎么用；
 //! · 只有 `ext:input`（要回一个值给脚本）那一档保留底部「确定 / 取消」，因为没有按钮就没法提交。
 //!
 //! # 为什么只做"一次性模态"，不做控件树
@@ -54,7 +54,7 @@ const PAD: i32 = 12;
 /// 输入档底部按钮区的高度预算：按钮自然高 + 它自己那层容器的上下内边距。
 ///
 /// ★ 这个数**不参与裁切判据**——按钮行固定、文本区吃剩余（`.weight(1.0)`），
-///   窗高估多估少都只会改到文本区。它只用来决定"窗开多高"。
+/// 窗高估多估少都只会改到文本区。它只用来决定"窗开多高"。
 const FOOT_H: i32 = 58;
 /// 一行的估算高度（只用于估窗高；字号只有一档，见 [`tokens`] 的字号纪律）。
 const LINE_H: i32 = 22;
@@ -140,8 +140,8 @@ pub fn content_tree(
         .wrap(true)
         .font_size(tokens::FONT_MD)
         // ★ 记事本式的一片区域：windui 的输入控件在 frameless 下不画圆角底、不画边框
-        //   （`ui/inputs.rs` 的 `if !self.config.frameless` 那一段），正是"直角、无边框、
-        //   只是区域"。
+        // （`ui/inputs.rs` 的 `if !self.config.frameless` 那一段），正是"直角、无边框、
+        // 只是区域"。
         .frameless()
         // 文字不贴窗边：记事本自己也留了这一线。
         .padding_xy(8, 6);
@@ -152,7 +152,8 @@ pub fn content_tree(
     area = if editable {
         area.autofocus_select_all()
     } else {
-        area.select_range(0, 0)
+        // 信息档只供查看/复制；read_only 仍允许选择与 Ctrl+C，但不会误键入改文本。
+        area.read_only().select_range(0, 0)
     };
 
     if !editable {
@@ -169,14 +170,14 @@ pub fn content_tree(
         );
     // **吃剩余 / 固定**：被压缩的永远是文本区，不是尾部的按钮行。
     // ★ `width_match` 必须显式给：windui 的 `TextInput::measure` 恒返回固定 160px 宽
-    //   （inputs.rs 里那条老口径），不撑满就是一条窄窄的框贴在左上。
+    // （inputs.rs 里那条老口径），不撑满就是一条窄窄的框贴在左上。
     Element::col()
         .fill()
         .child(area.width_match().weight(1.0))
         .child(Element::col().padding_xy(PAD, PAD).child(bottom))
 }
 
-/// 落点：**触发它的那块屏的正中**（2026-10-28 用户口径："文本信息窗口最好是居中吧"）。
+/// 落点：**触发它的那块屏的正中**（用户口径："文本信息窗口最好是居中吧"）。
 ///
 /// 以前是"贴着触发它的那张贴图右下"——设计意图是"窗要开在手边"，但贴图常被摆在屏幕
 /// 右半（用户往往把参考图放右边），结果每次结果窗都贴着右缘冒出来，既不居中也不好读。
@@ -190,6 +191,14 @@ fn place(spec: &ScriptDialogSpec, w: i32, h: i32) -> (i32, i32) {
             (vx, vy, vr - vx, vb - vy)
         });
     let (aw, ah) = (aw.max(1), ah.max(1));
+    // `Window::new` 的 w/h 是逻辑 dp，`Window::position` 与工作区是物理像素。
+    // 居中前按目标显示器 DPI 换算，高缩放下才不会整体偏右/偏下。
+    let dpi = crate::platform::display::dpi_scale_at(
+        ax.saturating_add(aw / 2),
+        ay.saturating_add(ah / 2),
+    );
+    let w = (w as f32 * dpi).round().max(1.0) as i32;
+    let h = (h as f32 * dpi).round().max(1.0) as i32;
     let x = ax.saturating_add((aw - w) / 2);
     let y = ay.saturating_add((ah - h) / 2);
     // 钳进那块工作区：小屏 / 窗比屏还大时，至少左上角与标题栏可见
@@ -219,9 +228,9 @@ pub fn open(ctx: &mut EventCtx, spec: Arc<ScriptDialogSpec>) {
     let spec_close = spec.clone();
     ctx.open_window(
         // ★ 标题 = 脚本给的名字（系统标题栏 / 任务栏 / Alt+Tab 都显示它，用户一眼认得出是谁）。
-        //   也因此**不再**把窗标题登记进 `TopmostKeeper::guard_aux`：那道守护按标题找窗，
-        //   动态标题守不住。不守也不会被压住——本窗 `.owned(true)` 挂在覆盖层名下，
-        //   Win32 里 owned 窗恒在其 owner 之上，而覆盖层自己正被守护抬着。
+        // 也因此**不再**把窗标题登记进 `TopmostKeeper::guard_aux`：那道守护按标题找窗，
+        // 动态标题守不住。不守也不会被压住——本窗 `.owned(true)` 挂在覆盖层名下，
+        // Win32 里 owned 窗恒在其 owner 之上，而覆盖层自己正被守护抬着。
         Window::new(&spec.title, DIALOG_W, h)
             .owned(true)
             .resizable(true)
