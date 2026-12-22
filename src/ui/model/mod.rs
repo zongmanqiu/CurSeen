@@ -436,6 +436,14 @@ pub const TEMP_CLEANUP_LABELS: [&str; 4] = ["永不", "7天之前", "30天之前
 pub const KBPET_EYE_STATES: [&str; 6] = ["normal", "happy", "surprise", "angry", "pain", "dead"];
 pub const KBPET_EYE_LABELS: [&str; 6] = ["普通", "开心", "惊讶", "愤怒", "痛苦", "闭眼"];
 
+/// 键盘桌宠「鼠标反应」三档下拉的显示名（与 `MouseReactionMode::ALL` 同序：
+/// HandOnly / GazeOnPress / Full）。`from_config` 用 `index()`、`apply_to` 用
+/// `from_index()`，两侧共用同一份枚举顺序。
+pub const KBPET_MOUSE_REACTION_LABELS: [&str; 3] = ["仅手部跟随", "按键时注视", "完整反应"];
+/// 键盘桌宠「气泡位置」三档下拉的显示名（与 `BubblePlacement::ALL` 同序：
+/// 右侧竖排[默认] / 左侧竖排 / 下方横排[桌布外的预留横排]）。
+pub const KBPET_BUBBLE_PLACEMENT_LABELS: [&str; 3] = ["右侧竖排", "左侧竖排", "下方横排"];
+
 /// 面板全部控件的信号集合。
 #[derive(Clone)]
 pub struct PanelModel {
@@ -461,16 +469,6 @@ pub struct PanelModel {
     /// 「浏览器源」该填的宽高**——填对了键盘正好铺满，不用自己量。随键盘方案/键帽尺寸
     /// 实时更新（帧尺寸一变，发布路径回灌这里）。
     pub live_out_size: Signal<String>,
-
-    // ── 键盘桌宠 · 直播捕获（独立于虚拟键盘那一套，可两路同时开）──
-    /// 桌宠画在哪（写 `config.pet_live.mode`）：0 桌面 / 1 独立窗口 / 2 浏览器源。
-    pub pet_live_mode: Signal<usize>,
-    /// 桌宠抠图底色（写 `config.pet_live.bg`）。
-    pub pet_live_bg: Signal<Color>,
-    /// 桌宠浏览器源的实际地址（端口顺延后回灌）。
-    pub pet_live_url: Signal<String>,
-    /// 桌宠浏览器源的帧尺寸（只读展示）。
-    pub pet_live_out_size: Signal<String>,
 
     // ── 设置页 · 录制提示 ──
     /// ★ 录制倒计时桌面横幅（录屏/GIF/录音共用一个开关，用户拍板：
@@ -727,17 +725,17 @@ pub struct PanelModel {
 
     // ── 虚拟键盘 ──
     pub vk_enabled: Signal<bool>,
-    /// 当前可用方案快照（`assets/VirtualKeyboards/` 的扫描结果 + 出厂内嵌兜底）。
+    /// 当前可用方案快照（`assets/Keyboard/` 的扫描结果 + 出厂内嵌兜底）。
     ///
     /// `assets/` 目录监听重扫时整表换掉（见 [`PanelModel::reload_asset_lists`]），
     /// 下拉选项走 [`PanelModel::vk_scheme_names`] 信号、控件行走 `vk_controls` 信号。
     pub vk_schemes: Vec<SchemeEntry>,
     /// 方案下拉的显示名（与 [`PanelModel::vk_schemes`] 同序）。信号驱动：
-    /// 往 `assets/VirtualKeyboards/` 丢一个新方案，面板不重开也能在表里看到。
+    /// 往 `assets/Keyboard/` 丢一个新方案，面板不重开也能在表里看到。
     pub vk_scheme_names: Signal<Vec<String>>,
     /// 方案下标（指向 [`PanelModel::vk_schemes`]）。
     pub vk_layout: Signal<usize>,
-    /// 当前可用风格快照（`assets/VirtualKeyboards/*.style.json` + 内置出厂）。
+    /// 当前可用风格快照（`assets/Keyboard/*.style.json` + 内置出厂）。
     pub vk_styles: Vec<SchemeEntry>,
     pub vk_style_names: Signal<Vec<String>>,
     /// 风格下标（指向 [`PanelModel::vk_styles`]）。
@@ -775,19 +773,15 @@ pub struct PanelModel {
     pub vk_fullscreen_avoid: Signal<bool>,
 
     // ── 键盘桌宠（PNG 图层式形象，独立模块 `modules::keyboard_pet`）──
-    /// 功能开关（父卡标题行）。
-    pub keyboard_pet_enabled: Signal<bool>,
-    /// 可选形象：扫描 `assets/KeyboardPet/skins/` 下的 PNG（换形象 = 换文件名）。
+    /// 键盘类型（标题行下拉）：0 = 虚拟键盘，1 = 键盘桌宠 - Tee。写 `keyboard_pet.enabled`。
+    pub keyboard_kind: Signal<usize>,
+    /// 可选形象：扫描 `assets/Keyboard/skins/` 下的 PNG（换形象 = 换文件名）。
     /// 信号化以便目录监听重扫后原地替换（见 [`PanelModel::reload_asset_lists`]）。
     pub keyboard_pet_skin_names: Signal<Vec<String>>,
+    /// 与 `keyboard_pet_skin_names` 同序的**显示名**（下拉用；写回配置仍读 names 里的 id）。
+    pub keyboard_pet_skin_labels: Signal<Vec<String>>,
     /// 当前形象在 [`PanelModel::keyboard_pet_skin_names`] 里的下标。
     pub keyboard_pet_skin: Signal<usize>,
-    /// 桌宠布局条目快照（`assets/KeyboardPet/layouts/`，与虚拟键盘解耦）。
-    /// 下拉显示名走 [`PanelModel::keyboard_pet_layout_names`] 信号，配置 id 从这份取。
-    pub pet_schemes: Vec<SchemeEntry>,
-    /// 键盘布局选项 + 当前下标（来源 `assets/KeyboardPet/layouts/`）。
-    pub keyboard_pet_layout_names: Signal<Vec<String>>,
-    pub keyboard_pet_layout: Signal<usize>,
     /// 3D旋转：X 俯仰 / Y 偏航 / Z 平面旋转（度，-180~180；人物与键盘整场景一起转，
     /// 卡名因此是「3D旋转」而非「键盘视角」）。
     pub keyboard_pet_rot_x: Signal<f32>,
@@ -797,48 +791,75 @@ pub struct PanelModel {
     pub keyboard_pet_rot_z: Signal<f32>,
     pub keyboard_pet_rot_z_text: Signal<String>,
     /// 行为方案选项 + 当前下标（只调"什么条件下执行什么动作"）。
-    /// 选项直接来自 `behaviors/` 下的文件名；随包默认即 `default.json`。
+    /// names 存目录 id（写回配置用）；labels 存下拉显示名（如 default→「日常」、
+    /// typing_only→「仅打字」）。随包只留这两个方案。
     pub keyboard_pet_behavior_names: Signal<Vec<String>>,
+    pub keyboard_pet_behavior_labels: Signal<Vec<String>>,
     pub keyboard_pet_behavior: Signal<usize>,
     /// 三类可独立替换的 DDNet 图集（与皮肤/布局/行为同属「组合方案」）：
     /// 武器 game.png、头顶 emoticons.png、粒子 particles.png。
     /// 选项直接来自各自目录下的文件名，随包默认即 `<kind>/default.png`。
     pub keyboard_pet_weapon_sheet_names: Signal<Vec<String>>,
+    pub keyboard_pet_weapon_sheet_labels: Signal<Vec<String>>,
     pub keyboard_pet_weapon_sheet: Signal<usize>,
     pub keyboard_pet_emote_sheet_names: Signal<Vec<String>>,
+    pub keyboard_pet_emote_sheet_labels: Signal<Vec<String>>,
     pub keyboard_pet_emote_sheet: Signal<usize>,
     pub keyboard_pet_particle_sheet_names: Signal<Vec<String>>,
+    pub keyboard_pet_particle_sheet_labels: Signal<Vec<String>>,
     pub keyboard_pet_particle_sheet: Signal<usize>,
     /// 形象整体色相旋转（-180~180 度），写 config、烘进位图。
     pub keyboard_pet_hue: Signal<f32>,
     /// 游戏官方表情开关（emoticons.png：唤醒/连击/撞墙/睡眠头顶浮起）。
     pub keyboard_pet_emotes: Signal<bool>,
+    /// 鼠标反应档位下拉下标（0 仅手部跟随 / 1 按键时注视 / 2 完整反应；出厂默认 2=完整反应；
+    /// 绑 config.keyboard_pet.mouse_move_reaction，旧 bool/旧档位字符串已由枚举反序列化迁移）。
+    pub keyboard_pet_mouse_reaction: Signal<usize>,
+    /// 头顶表情符号独立大小倍率（0.5~2.0，出厂 1.0）+ 文本框（slider_row 三件套）。
+    /// 2026-12-14 用户反馈"表情有点大"：不再与人物比例绑死，可单独缩放。
+    pub keyboard_pet_emote_scale: Signal<f32>,
+    pub keyboard_pet_emote_scale_text: Signal<String>,
     /// 常驻眼睛表情下拉索引（6 种官方眼：normal/happy/surprise/angry/pain/dead），
     /// 绑 config.keyboard_pet.expression。事件联动的临时表情仍会压过它、到点回落。
     pub keyboard_pet_expression: Signal<usize>,
     pub keyboard_pet_hue_text: Signal<String>,
-    /// 键盘风格卡片：键帽/按下/描边/底板颜色 + 圆角/字号比例（空 hex = 内建默认）。
-    pub keyboard_pet_key_fill: Signal<Color>,
-    pub keyboard_pet_key_pressed: Signal<Color>,
-    pub keyboard_pet_key_border: Signal<Color>,
-    /// 键帽文字颜色（空 = 内建默认，面板里用全透明表示）。
-    pub keyboard_pet_key_text: Signal<Color>,
-    pub keyboard_pet_frame_fill: Signal<Color>,
-    pub keyboard_pet_key_radius: Signal<f32>,
-    pub keyboard_pet_key_radius_text: Signal<String>,
-    pub keyboard_pet_key_font: Signal<f32>,
-    pub keyboard_pet_key_font_text: Signal<String>,
-    /// 键盘风格 6 项里的气泡三项：颜色 / 文字大小（屏幕 px）/ 文字颜色。
-    pub keyboard_pet_bubble_fill: Signal<Color>,
+    /// 「按键气泡」卡：气泡样式是**全局独立**的一套（字号 / 整体倍率 / 三色 /
+    /// 边框粗细 / 圆角），与当前键盘风格无关；「气泡接管键帽文字」勾选在
+    /// 「组合方案」卡（键盘风格下拉之下）。
     pub keyboard_pet_bubble_font: Signal<f32>,
     pub keyboard_pet_bubble_font_text: Signal<String>,
+    /// 气泡整体倍率（0.6–2.0，出厂 1.0）+ 文本框：只缩放气泡几何，不联动字号。
+    pub keyboard_pet_bubble_scale: Signal<f32>,
+    pub keyboard_pet_bubble_scale_text: Signal<String>,
+    /// 气泡三色（均含 alpha）：全局独立，与键盘风格 / `style_overrides` 无关。
+    pub keyboard_pet_bubble_fill: Signal<Color>,
     pub keyboard_pet_bubble_text: Signal<Color>,
-    /// 气泡描边色（空 = 内建半透明深灰）。
     pub keyboard_pet_bubble_border: Signal<Color>,
+    /// 气泡边框粗细（0–4px）+ 文本框。
+    pub keyboard_pet_bubble_border_width: Signal<f32>,
+    pub keyboard_pet_bubble_border_width_text: Signal<String>,
+    /// 气泡圆角（0–20px）+ 文本框（绘制时再钳到气泡高的一半）。
+    pub keyboard_pet_bubble_radius: Signal<f32>,
+    pub keyboard_pet_bubble_radius_text: Signal<String>,
+    /// 气泡数量上限（1~10，出厂 5）+ 文本框：同时最多显示几颗按键气泡。
+    /// 绑 config.keyboard_pet.bubble_max；滑条是整数量，落盘取整并钳到范围。
+    pub keyboard_pet_bubble_count: Signal<f32>,
+    pub keyboard_pet_bubble_count_text: Signal<String>,
+    /// 气泡停靠位置下拉下标（0 右侧竖排[出厂默认] / 1 左侧竖排 / 2 下方横排）。
+    /// 绑 config.keyboard_pet.bubble_placement；下方横排会常驻预留底部气泡带（整组上移）。
+    pub keyboard_pet_bubble_placement: Signal<usize>,
+    /// 气泡接管键帽文字开关（2026-12-15 二值化）：开 = 键帽文字隐藏、按键一律
+    /// 冒气泡；不勾 = 键帽文字总是显示、不冒气泡。
+    pub keyboard_pet_bubble_takeover: Signal<bool>,
+    /// 桌布颜色（垫在键区/鼠标/人物下面）。alpha=0 = 未设置，写回空串关闭桌布
+    /// （「桌布」卡颜色行，2026-12-15 从 config-only 开放进面板）。
+    pub keyboard_pet_deskmat: Signal<Color>,
+    /// 桌布开关：开启才显示桌布（关闭不动颜色）。
+    pub keyboard_pet_deskmat_enabled: Signal<bool>,
     /// Q 弹速率（0 = 关闭，1~10 速度倍率，5.0 出厂）+ 文本框（slider_row 三件套）。
     pub keyboard_pet_jelly_speed: Signal<f32>,
     pub keyboard_pet_jelly_speed_text: Signal<String>,
-    /// 人物比例（0.5~5.0，1.0 出厂）：放「形象调整」，只缩放 tee（含手）不改键盘。
+    /// 人物比例（0.5~5.0，1.0 出厂）：放「Tee 形象」，只缩放 tee（含手）不改键盘。
     pub keyboard_pet_pet_scale: Signal<f32>,
     pub keyboard_pet_pet_scale_text: Signal<String>,
     /// 活动宽度（人物宽度，1~10，出厂 3）：人物离中央的单侧活动范围。
@@ -847,9 +868,8 @@ pub struct PanelModel {
     /// 走动等待（秒，5~30，出厂 5）：最后一次键鼠活动后多久才起身走动。
     pub keyboard_pet_wander_wait: Signal<f32>,
     pub keyboard_pet_wander_wait_text: Signal<String>,
-    /// 键盘比例（0.5~5.0，1.0 出厂）：放「键盘风格」，只缩放键盘板（含鼠标件）。
-    pub keyboard_pet_key_size: Signal<f32>,
-    pub keyboard_pet_key_size_text: Signal<String>,
+    // 键帽大小信号已删（2026-12-15）：跟随 vk 风格的 tokens.unit（见
+    // keyboard_pet::style::resolve），config 字段保留作未声明时的回落值。
     /// 人物与键盘距离（人物高度 %，-50~100，0 = 出厂贴合；负值键盘叠到脚上）。
     pub keyboard_pet_kb_gap: Signal<f32>,
     pub keyboard_pet_kb_gap_text: Signal<String>,
@@ -858,8 +878,6 @@ pub struct PanelModel {
     pub keyboard_pet_offset_x_text: Signal<String>,
     pub keyboard_pet_offset_y: Signal<f32>,
     pub keyboard_pet_offset_y_text: Signal<String>,
-    /// 贴哪个角（`PLACEMENTS` 下标，与击键回显同一套取值）。
-    pub keyboard_pet_placement: Signal<usize>,
 
     // ── 快捷键捕获态（纯 UI 状态，不落盘）──
     /// 当前正在捕获的快捷键字段；`None` = 没有框在捕获。点击某个快捷键框把它设成 `Some(field)`

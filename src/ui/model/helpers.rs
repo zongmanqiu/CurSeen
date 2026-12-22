@@ -955,17 +955,9 @@ pub(crate) fn apply_sound_key(
     ch
 }
 
-/// 贴角字符串 → [`PLACEMENTS`] 下标（未知值回退右下角）。
-pub fn placement_index(v: &str) -> usize {
-    PLACEMENTS
-        .iter()
-        .position(|p| *p == v)
-        .unwrap_or(PLACEMENTS.len() - 1)
-}
-
 /// 键盘桌宠可切换的五类资产（动作切图/配色已固化或改 UI 卡片）。
-/// 布局不走这里——桌宠自有 `KeyboardPet/layouts/`（与虚拟键盘解耦），
-/// 由 `vk_config::pet_scheme_list()` 提供。
+/// 布局不走这里——2026-12-14 起桌宠布局池与虚拟键盘合一，
+/// 由 `vk_config::scheme_list()` 提供。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum KeyboardPetAssetKind {
     Skin,
@@ -1000,7 +992,7 @@ impl KeyboardPetAssetKind {
 /// 扫描某一类键盘桌宠资源的 id（按名字排序），直接读盘——用户丢一份 JSON/PNG 进来、
 /// 重开面板就能在下拉里看到。空目录返回空表（由调用方决定是否补占位项）。
 pub fn keyboard_pet_assets(kind: KeyboardPetAssetKind) -> Vec<String> {
-    let dir = crate::core::paths::keyboard_pet_dir();
+    let dir = crate::core::paths::keyboard_asset_dir();
     let (sub, _) = kind.spec();
     let mut names: Vec<String> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(dir.join(sub)) {
@@ -1072,27 +1064,66 @@ pub fn keyboard_pet_choices(kind: KeyboardPetAssetKind) -> Vec<String> {
     out
 }
 
-/// 皮肤下拉专用（与其余四类同一口径：目录里有什么就列什么）。
-pub fn keyboard_pet_skins() -> Vec<String> {
-    keyboard_pet_choices(KeyboardPetAssetKind::Skin)
+/// 与 [`keyboard_pet_choices`] 同口径，但为配置已选、磁盘上暂时缺失的资产保留一个下拉项，
+/// 避免下一次 `apply_to` 把用户选择永久冲成 `default`。
+///
+/// 空 id（老配置未迁移）仍走首项；皮肤 `_` 开头是共享目录而非皮肤，不当用户资产保留。
+pub(crate) fn keyboard_pet_choices_with_missing(
+    kind: KeyboardPetAssetKind,
+    selected: &str,
+) -> Vec<String> {
+    let mut out = keyboard_pet_choices(kind);
+    let keep = !selected.is_empty()
+        && !out.iter().any(|n| n == selected)
+        && !(kind == KeyboardPetAssetKind::Skin && selected.starts_with('_'));
+    if keep {
+        out.insert(1.min(out.len()), selected.to_string());
+    }
+    out
 }
 
-/// 配置 id → 下拉下标：直接按 id 定位（不再有"默认首项"的 +1 偏移）。
-/// 空 id 是老配置未迁移的形态，落到第一项（随包即 `default`）。
-pub fn keyboard_pet_asset_index(kind: KeyboardPetAssetKind, id: &str) -> usize {
+/// 在一组已扫出的 id 表里按 id 定位（空 id 或找不到落到首项）。
+/// 与 [`keyboard_pet_choices_with_missing`] 配套：只扫一次盘，由同一份 ids 派生
+/// labels 与下标，避免两次 `read_dir` 之间目录变化造成显示名与写回 id 错位。
+pub(crate) fn keyboard_pet_index_in(ids: &[String], id: &str) -> usize {
     if id.is_empty() {
         return 0;
     }
-    keyboard_pet_choices(kind)
-        .iter()
-        .position(|n| n == id)
-        .unwrap_or(0)
+    ids.iter().position(|n| n == id).unwrap_or(0)
 }
 
-/// 当前配置里的皮肤名 → 下拉下标（找不到就 0）。
-pub fn keyboard_pet_skin_index(name: &str) -> usize {
-    keyboard_pet_choices(KeyboardPetAssetKind::Skin)
-        .iter()
-        .position(|n| n == name)
-        .unwrap_or(0)
+/// 资产 id → 面板下拉显示名（只影响 UI；写回配置/加载文件仍用目录里的 id）。
+///
+/// 2026-12-20 用户口径：
+/// - 行为方案不再是 DDNet 游戏资产：原本的 `default` 显示「日常」，`typing_only` 显示「仅打字」；
+/// - 武器/表情/粒子三类随包 DDNet 图集 `default.png` 显示「DDNet原版」；
+/// - 皮肤 `default.png` 是 DDNet 源码 `data/skins/default.png`（`CSkins::Refresh` 里
+///   `LoadSkinDirect("default")`，官方简中把 `default` 译作「默认」），显示「默认Tee」。
+/// 其余（用户自备文件、twintri 等原版具名皮肤）直接显示 id。
+pub fn keyboard_pet_asset_label(kind: KeyboardPetAssetKind, id: &str) -> String {
+    let label = match (kind, id) {
+        (KeyboardPetAssetKind::Behavior, "default") => Some("日常"),
+        (KeyboardPetAssetKind::Behavior, "typing_only") => Some("仅打字"),
+        (
+            KeyboardPetAssetKind::Weapon | KeyboardPetAssetKind::Emote | KeyboardPetAssetKind::Particle,
+            "default",
+        ) => Some("DDNet原版"),
+        (KeyboardPetAssetKind::Skin, "default") => Some("默认Tee"),
+        _ => None,
+    };
+    label.unwrap_or(id).to_string()
+}
+
+/// 与一组 id 同序的显示名表（供下拉信号；apply 仍按 id 表写回配置）。
+pub fn keyboard_pet_choice_labels(kind: KeyboardPetAssetKind, ids: &[String]) -> Vec<String> {
+    ids.iter()
+        .map(|id| keyboard_pet_asset_label(kind, id))
+        .collect()
+}
+
+/// 旧调用口径的兼容判据（仅测试保留）：实际面板一律走 [`keyboard_pet_choices_with_missing`]
+/// 与 [`keyboard_pet_index_in`]，避免缺失资产被冲成首项。
+#[cfg(test)]
+pub fn keyboard_pet_asset_index(kind: KeyboardPetAssetKind, id: &str) -> usize {
+    keyboard_pet_index_in(&keyboard_pet_choices(kind), id)
 }

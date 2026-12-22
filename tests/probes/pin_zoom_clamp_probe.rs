@@ -33,7 +33,7 @@
 //! | 2 | **只写 min=(1,1)**，不碰 max、不调 `DefWindowProcW` | 复刻 windui `.min_size(1,1)`：应用侧一行能不能同时解掉宽下限与高上限 |
 //! | 3 | 建窗后换样式为 `WS_POPUP` | 换样式这条路（无需改第三方库） |
 //!
-//! 跑法：`python build/probe.py run pin_zoom_clamp_probe`
+//! 跑法：`python tools/build/probe.py run pin_zoom_clamp_probe`
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;

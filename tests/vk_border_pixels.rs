@@ -3,7 +3,7 @@
 //! # 为什么住在 `tests/` 而不是 `src/modules/virtual_keyboard/tests.rs`
 //!
 //! 这条判据必须握渲染后端（`DibTarget` + `translate_offset`）才数得到像素，而分层门禁
-//! `build/layering_scan.py` 写着：**modules 层禁引外部 crate `windui`**。
+//! `tools/build/layering_scan.py` 写着：**modules 层禁引外部 crate `windui`**。
 //! 第一版就写在那里，被 layering 当场拦下（违规 1 处）。几何那半（`cap_rects` 三段矩形）
 //! 留在 `src/modules/virtual_keyboard/tests.rs::cap_border_is_exactly_one_pixel_ring_on_all_four_sides`，
 //! 这里只管像素。
@@ -336,10 +336,13 @@ fn render_with_style_overrides(style: &str, ovm: BTreeMap<String, ParamValue>) -
         style_overrides: so,
         ..Default::default()
     };
-    let cfg = Config {
+    let mut cfg = Config {
         virtual_keyboard: s.clone(),
         ..Default::default()
     };
+    // 本用例按纯色背景合成像素（描边/填色分类）；桌布推广后需显式关掉，
+    // 否则半透明填色会透出桌布底色，像素读数不再是 CAP_BG 口径。
+    cfg.keyboard_pet.deskmat_enabled = false;
 
     let vk_cfg = VkConfig::load(&s);
     let st = vk_cfg.resolve_role("key", StyleState::Idle);

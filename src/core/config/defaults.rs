@@ -522,6 +522,11 @@ pub(crate) fn default_vk_highlight() -> bool {
 pub(crate) fn default_vk_press_sink() -> f32 {
     3.0
 }
+/// 键帽描边粗细出厂值（**物理像素**，延续原 `BORDER_W = 1.0` 的恒定口径）。
+/// 量程 0.5~4.0（见 preset_range）。
+pub(crate) fn default_vk_border_width() -> f32 {
+    1.0
+}
 /// 虚拟键盘自己的字号默认值。
 ///
 /// ★ 不共用 [`default_font_size`]（那是**击键回显**的 16）：两个功能各自演进，
@@ -532,7 +537,7 @@ pub(crate) fn default_vk_font_size() -> u32 {
 /// 虚拟键盘键帽圆角出厂值（逻辑像素）：**0 = 直角**（用户定档，原 4）。
 ///
 /// ★ 一个参数只回答一个问题，不留隐式分支（更不再是"用键高的 14% 自动算"）。
-/// ★ 改这个值必须**同步** `assets/VirtualKeyboards/styles/curseen_default.style.json`
+/// ★ 改这个值必须**同步** `assets/Keyboard/styles/curseen_default.style.json`
 /// 的 `tokens.radius`（圆角归风格）：面板值与出厂值相等时走风格兜底，只改一处会让
 /// "出厂 0"被风格的旧值顶掉。
 pub(crate) fn default_vk_corner_radius() -> u32 {
@@ -616,7 +621,7 @@ pub fn auto_bitrate_kbps(out_w: u32, out_h: u32, fps: u32) -> u32 {
 ///
 /// ★ 用户口径：给出 15 / 30 / 60 三档。
 /// - **15**：体积优先（长时间录制，或只讲操作不追流畅度）。主循环每个 tick 都写帧，
-/// 成片帧率 = 设定值、时长分毫不差。
+///   成片帧率 = 设定值、时长分毫不差。
 /// - **60**：游戏/滚动内容的流畅度，体积约为 30 档的两倍。
 pub const RECORD_FPS_LABELS: [&str; 3] = ["15", "30", "60"];
 pub const RECORD_FPS_VALUES: [u32; 3] = [15, 30, 60];
@@ -943,11 +948,13 @@ impl Default for VirtualKeyboardSettings {
             bottom_offset: default_vk_bottom_offset(),
             left_offset: 0.0,
             right_offset: default_vk_right_offset(),
+            legacy_margin_px: 0,
             key_size: default_vk_key_size(),
             gap: default_vk_gap(),
             opacity: default_opacity(),
             highlight: default_vk_highlight(),
             press_sink: default_vk_press_sink(),
+            border_width: default_vk_border_width(),
             font_size: default_vk_font_size(),
             key_color: default_vk_key_color(),
             press_color: default_vk_press_color(),
@@ -960,6 +967,9 @@ impl Default for VirtualKeyboardSettings {
             reject_external_inject: false,
             scale: 1.0,
             hue_shift: 0.0,
+            view_rot_x: 0.0,
+            view_rot_y: 0.0,
+            view_rot_z: 0.0,
             params: BTreeMap::new(),
             style_overrides: BTreeMap::new(),
         }

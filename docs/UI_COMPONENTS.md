@@ -3,7 +3,7 @@
 > 面向"往面板加控件"和"写 Lua 脚本"的人。**改了组件库 / 参数类型 / Lua API 必须同步本文**。
 > 组件正本在 `src/ui/card.rs`；脚本参数系统在 `src/scripting/registry.rs`（声明侧）与
 > `src/ui/model/`（信号侧）；脚本 API 在 `src/scripting/api_*.rs`。
-> 设计取舍见 `DESIGN.md`；踩过的坑见 `docs/踩坑记录*.md`（分册）。
+> 设计取舍见 `DESIGN.md`；踩过的坑见 `docs/pitfalls/踩坑记录*.md`（分册）。
 
 ## 一、面板行组件库（`ui::card`，唯一正本）
 
@@ -395,7 +395,7 @@ OCR 与条码包自带官方工具（源码与编译产物都在脚本仓库侧�
    （对账语义见第二节；量程常量进 `core::config` 单一来源）。
 3. **测试** → 量纲往返（`every_real_valued_slider_roundtrips`）+ 对账/无幽灵写入
    （`model_no_spurious_change` 自动覆盖 + 专项测试）。
-4. **文档** → 本文相应小节同步；`DESIGN.md` 只记设计级结论；踩到的坑进 `docs/踩坑记录*.md`。
+4. **文档** → 本文相应小节同步；`DESIGN.md` 只记设计级结论；踩到的坑进 `docs/pitfalls/踩坑记录*.md`。
 
 ## 六、字号层级（`ui::tokens`，两档封顶）
 

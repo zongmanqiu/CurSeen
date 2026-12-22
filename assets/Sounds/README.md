@@ -43,7 +43,7 @@ ffmpeg -i in.wv out.wav
 （发布包里的 `build/assets/Sounds/`）。
 
 源码树里的这份 `main/assets/Sounds/` 是素材源，用
-`python main/build/sync_assets.py` 单向同步过去（只新增/覆盖，**不做删除镜像**，
+`python tools/build/sync_assets.py` 单向同步过去（只新增/覆盖，**不做删除镜像**，
 所以你在 `build/` 里自己放的文件不会被抹掉）。
 
 ## 版权

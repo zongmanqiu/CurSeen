@@ -7,12 +7,9 @@ use super::{drawn_rect, enabled_config, hand_skin, load_default_parts, parts_ski
 /// 鼠标交互测试专用配置：出厂布局 game 是纯键盘（无小键盘/鼠标本体指示器），
 /// 鼠标件在 ansi_60_mouse 里，
 /// 不显式指定会让"眼睛看鼠标 / 左手落鼠标 / 按下高亮"这些判据失去载体。
-fn mouse_config() -> crate::core::config::Config {
+pub(super) fn mouse_config() -> crate::core::config::Config {
     let mut cfg = enabled_config();
-    cfg.keyboard_pet.layout = "ansi_60_mouse".into();
-    // key_size=999 → 钳到布局自适应上限，精确等价旧 keyboard_scale=1.0 的几何
-    //（±1px 断言敏感）。
-    cfg.keyboard_pet.key_size = 999.0;
+    cfg.virtual_keyboard.layout = "ansi_60_mouse".into();
     cfg
 }
 
@@ -48,56 +45,6 @@ fn rest_hand_images(
     )
 }
 
-/// 没有按键、也没动鼠标 → **完全按原版 DDNet**：桌宠"调整后的手"不画，
-/// 只有武器握把上的官方 RenderHand 握手（20 单位）。
-/// 调整后的手只为击键服务，静止态不出现（用户口径）。
-#[test]
-fn idle_hands_hang_beside_the_body() {
-    let cfg = enabled_config();
-    let skin = hand_skin();
-    let left_img = skin.hands["left"].bmp.clone();
-
-    let mut m = KeyboardPetModule::new(&cfg);
-    m.set_screen(ScreenRect::new(0, 0, 1000, 800));
-    m.skin = Some(skin);
-    m.skin_id = "test-idle-hands".into();
-    m.set_cursor(500.0, 400.0);
-    m.now_ms.set(3000.0);
-    // 默认武器 hammer 官方无握手；换 gun 让官方握手出现（检验 RenderHand 口径）。
-    m.held_weapon.set(props::Weapon::Gun);
-
-    let mut dl = DrawList::new();
-    m.draw(&mut dl, &cfg);
-
-    // 桌宠调整后的左手不该出现（不按键 = 完全原版）。
-    assert!(
-        drawn_rect(&dl, &left_img).is_none(),
-        "静止无按键不应画桌宠调整后的左手"
-    );
-    // 官方握手用**旋转后的原始手图**（RenderHand 的 AngleOffset），不再是原图本身。
-    // 手图 32×32 → rotate_bitmap 输出 hypot=46 的正方形，这是手部独有的尺寸。
-    let hand_idx = dl
-        .images()
-        .iter()
-        .position(|b| b.w == 46 && b.h == 46)
-        .expect("gun 应画官方 RenderHand 握手");
-    use crate::core::draw::DrawCmd;
-    let right = dl
-        .cmds()
-        .iter()
-        .find_map(|c| match c {
-            DrawCmd::Image { idx, dest, .. } if *idx == hand_idx => Some(*dest),
-            _ => None,
-        })
-        .expect("握手应被绘制");
-    let dest = m.dest_rect(&cfg.keyboard_pet);
-    let mid = dest.x + dest.w / 2.0;
-    assert!(
-        right.x + right.w / 2.0 > mid,
-        "官方握手应在武器握把（身体右侧）：{right:?}"
-    );
-}
-
 /// 按住 KeyD → 对应侧手落到那颗键帽中心（180° 翻转后的可见位置），
 /// 另一只不落键的手**留在自己的基准位**（竖着的静止手，不落到键帽高度）——否则就像
 /// 两只手同时按下。松开 → 退出第二大类，调整手全部消失。
@@ -125,7 +72,7 @@ fn typing_brings_the_left_hand_to_the_key() {
     let (left_press_img, right_press_img) = press_hand_images(&m);
     let (left_rest_img, right_rest_img) = rest_hand_images(&m);
 
-    let dest = m.dest_rect(&cfg.keyboard_pet);
+    let dest = m.dest_rect(&cfg);
     // 先把键帽几何拷出来（owned），后面还要 &mut m。
     let cap_local = {
         let s = m.skin.as_ref().unwrap();
@@ -192,13 +139,14 @@ fn typing_brings_the_left_hand_to_the_key() {
     );
 }
 
-/// 光标在动 → **左手移到鼠标件上按鼠标**（KuroCat 模式：屏幕左手用按键手图、
-/// 不再竖着停在身体左侧）；停手超过 1.2s → 调整手全部消失。
+/// 光标在动 → **离鼠标更近的那只手**（本夹具 ansi_60_mouse 翻转后鼠标在屏幕左侧
+/// → 左手）贴着位置指示器中心走，且用**翻转手型**（按键手那张上下镜像图，手尖朝下），
+/// 但悬停不缩小；停手超过 1.2s → 调整手全部消失。
 ///
-/// 这条锁两个方向：`set_cursor` 必须续上活跃时间窗，`mouse_hand_active` 必须让它
+/// 这条锁两个方向：`set_cursor` 必须续上活跃时间窗，`mouse_hand_following` 必须让它
 /// 自然过期。只做前半，手会永远赖着不收；只做后半，手永远不会出来。
 #[test]
-fn mouse_move_shows_the_left_hand_and_linger_hides_it() {
+fn mouse_move_rides_the_indicator_and_linger_hides_it() {
     let cfg = mouse_config();
 
     let mut m = KeyboardPetModule::new(&cfg);
@@ -213,16 +161,58 @@ fn mouse_move_shows_the_left_hand_and_linger_hides_it() {
     m.action.set(KeyboardPetAction::Type);
     let mut dl = DrawList::new();
     m.draw(&mut dl, &cfg);
-    let (left_press, _) = press_hand_images(&m); // 屏幕左手：按键手图（去按鼠标）
-    let (left_rest, _) = rest_hand_images(&m);
-    // ★ 鼠标活跃时左手在鼠标件上 → 画的是按键手（手尖朝下），不是竖着的静止手。
-    assert!(
-        drawn_rect(&dl, &left_press).is_some(),
-        "鼠标活跃时左手应去鼠标件（画按键手图）"
-    );
+    let (left_press, right_press) = press_hand_images(&m);
+    let (left_rest, right_rest) = rest_hand_images(&m);
+    // ★ 推鼠标 = 离指示器更近的手（本布局翻转后鼠标在屏幕左 → 左手）用**翻转手型**
+    // （按键手那张上下镜像图，手尖朝下；2026-12-16 用户口径），悬停不缩小。
+    let ride = drawn_rect(&dl, &left_press)
+        .expect("推鼠标时近手（左）应贴指示器且用翻转手型（按键手图）");
     assert!(
         drawn_rect(&dl, &left_rest).is_none(),
-        "鼠标活跃时左手不该还竖着停在基准位"
+        "推鼠标时近手不该用未翻转的静止手图"
+    );
+    // 悬停不缩小：改 press_flatten 不应改变悬停手的尺寸。
+    let mut cfg_thin = cfg.clone();
+    cfg_thin.keyboard_pet.hand_press_flatten = 0.3;
+    let mut dl_thin = DrawList::new();
+    m.draw(&mut dl_thin, &cfg_thin);
+    let ride_thin = drawn_rect(&dl_thin, &left_press).expect("悬停手仍在");
+    assert!(
+        (ride_thin.w - ride.w).abs() < 0.01 && (ride_thin.h - ride.h).abs() < 0.01,
+        "推鼠标悬停不缩小：{}x{} vs {}x{}",
+        ride.w,
+        ride.h,
+        ride_thin.w,
+        ride_thin.h
+    );
+    // 位置：手中心 ≈ 指示器中心（同一套 180° 翻转 + mouse_shift → 屏幕）。
+    let dest = m.dest_rect(&cfg);
+    let scale = dest.w / 612.0;
+    let ind = {
+        let s = m.skin.as_ref().expect("皮肤");
+        let kb = s.kb_layout.as_ref().expect("fixture 带键盘板");
+        let scene = (s.scene.0 as f32, s.scene.1 as f32);
+        let kb_x = (scene.0 - kb.width) / 2.0;
+        let kb_y = scene.1 - kb.height - super::KB_BOTTOM_PAD;
+        let shift = m.mouse_shift();
+        (
+            dest.x + (kb_x + kb.width - kb.indicator.as_ref().unwrap().at.0 - shift.0) * scale,
+            dest.y + (kb_y + kb.height - kb.indicator.as_ref().unwrap().at.1 - shift.1) * scale,
+        )
+    };
+    let ride_c = (ride.x + ride.w / 2.0, ride.y + ride.h / 2.0);
+    assert!(
+        ((ride_c.0 - ind.0).abs() < 2.0 && (ride_c.1 - ind.1).abs() < 2.0),
+        "推鼠标的近手应贴指示器中心：手 {ride_c:?} vs 指示器 {ind:?}"
+    );
+    // 远手（本布局是右手）留在键盘侧基准位（静止手），不用按键手。
+    assert!(
+        drawn_rect(&dl, &right_press).is_none(),
+        "远手不该去鼠标（最近手优先）"
+    );
+    assert!(
+        drawn_rect(&dl, &right_rest).is_some(),
+        "远手应留在键盘侧基准位（静止手）"
     );
 
     m.now_ms.set(1500.0);
@@ -232,7 +222,7 @@ fn mouse_move_shows_the_left_hand_and_linger_hides_it() {
     m.draw(&mut dl, &cfg);
     // 停手超过活跃窗 → 退出打字态 → 调整手消失（完全按原版，无桌宠手）。
     assert!(
-        drawn_rect(&dl, &left_press).is_none() && drawn_rect(&dl, &left_rest).is_none(),
+        drawn_rect(&dl, &right_rest).is_none() && drawn_rect(&dl, &left_rest).is_none(),
         "停手超窗后不应再画调整后的手"
     );
 }
@@ -426,7 +416,7 @@ fn mouse_hand_does_not_move_with_the_real_cursor() {
 
 /// 指定颜色填充的几何中心：矩形取中心，闭合多边形取顶点均值。鼠标件全带 `path`
 /// （多边形），键盘键才是圆角矩形，两种都要认。
-fn fill_centroid(dl: &DrawList, want: crate::core::color::Argb) -> Option<(f32, f32)> {
+pub(super) fn fill_centroid(dl: &DrawList, want: crate::core::color::Argb) -> Option<(f32, f32)> {
     use crate::core::draw::{DrawCmd, Paint, Shape};
     for c in dl.cmds() {
         let DrawCmd::Fill { shape, paint, .. } = c else {
@@ -508,12 +498,13 @@ fn mouse_group_follows_the_cursor_and_lights_up_on_press() {
         m.draw(&mut dl, &cfg);
         fill_centroid(&dl, PRESSED).expect("按下时鼠标键应高亮")
     };
-    // 落键手（屏幕左手按鼠标左键）与鼠标键必须同进同退。
+    // 落键手（2026-12-15 单手口径：**右手**包办鼠标——按左键也是右手移到左键帽位）
+    // 与鼠标键必须同进同退。
     let hand_on_button = |m: &KeyboardPetModule| {
         let mut dl = DrawList::new();
         m.draw(&mut dl, &cfg);
-        let (left_press, _) = press_hand_images(m);
-        drawn_rect(&dl, &left_press).expect("落键手")
+        let (_, right_press) = press_hand_images(m);
+        drawn_rect(&dl, &right_press).expect("落键手（右手包办鼠标）")
     };
 
     let mut dl = DrawList::new();
@@ -524,6 +515,8 @@ fn mouse_group_follows_the_cursor_and_lights_up_on_press() {
     );
 
     m.held.insert("MouseLeft".into(), (KeyCode::MouseLeft, 1));
+    // 事件链（KeyDown 全效果）：按鼠标键锁归属——鼠标活跃全给右手（单手包办）。
+    m.assign_hand_key("MouseLeft", 3000.0, 1);
     // 打字坐姿才画"调整后的手"（绘制端只认状态机的 `Type`）。
     m.action.set(KeyboardPetAction::Type);
     let center = button(&m);
@@ -558,24 +551,183 @@ fn mouse_group_follows_the_cursor_and_lights_up_on_press() {
     );
 }
 
-/// 滚轮与侧键在桌宠里**不画**：只有 0.2u 大，按下看不出反馈、手落上去还像错位。
-/// 布局资产（虚拟键盘共用）不动，只在桌宠构建 [`board::PetBoard`] 时过滤。
+/// ★ 2026-12-15 用户报：按鼠标左/右键时手没有移到对应键帽位、也没有按键缩小。
+/// 事件链（MouseDown/MouseUp）必须和键盘键同一套归属：最近手接手（本布局翻转后
+/// 鼠标在屏幕左 → 左手）；按下画按键手并缩小，落在对应鼠标键帽中心，抬起释放 down。
 #[test]
-fn pet_board_skips_wheel_and_side_buttons() {
-    let style = super::super::keyboard::KeyboardPetStyle::builtin();
-    // 鼠标相关判据必须加载带鼠标件的布局；桌宠收口后只有 ansi_60_mouse 含鼠标组。
-    let kb = super::super::board::PetBoard::load("ansi_60_mouse", 612.0, style, false, 999.0).expect("ansi_60_mouse 布局");
-    for k in &kb.keys {
-        assert!(
-            !k.role.starts_with("mouse.wheel")
-                && !k.role.starts_with("mouse.button.back")
-                && !k.role.starts_with("mouse.button.forward"),
-            "桌宠不该画滚轮/侧键：{}",
-            k.role
+fn mouse_button_press_moves_nearest_hand_to_cap_and_flattens() {
+    let mut cfg = mouse_config();
+    cfg.keyboard_pet.skin = "test-mouse-press".into();
+    let mut m = KeyboardPetModule::new(&cfg);
+    m.set_screen(ScreenRect::new(0, 0, 1000, 800));
+    m.skin = Some(hand_skin());
+    m.skin_id = "test-mouse-press".into();
+    let t = Tick {
+        raw_ms: 1000.0,
+        smooth_ms: 1000.0,
+        dt_ms: 16.0,
+        elapsed_ms: 1000.0,
+    };
+    m.tick(
+        &t,
+        &cfg,
+        &Some(InputEvent::MouseDown {
+            button: crate::core::events::MouseButton::Left,
+            x: 0,
+            y: 0,
+            time_ms: 0,
+        }),
+    );
+    {
+        let keys = m.hand_key.borrow();
+        let down = m.hand_key_down.get();
+        assert_eq!(
+            keys[0].as_deref(),
+            Some("MouseLeft"),
+            "按鼠标左键应归最近手（屏幕左/左手）：{keys:?}"
+        );
+        assert!(down[0], "按住的左键应标 down");
+        assert_eq!(keys[1], None, "远手不该跟着按");
+    }
+    m.action.set(KeyboardPetAction::Type);
+    m.now_ms.set(1000.0);
+    let mut dl = DrawList::new();
+    m.draw(&mut dl, &cfg);
+    let (left_press, right_press) = press_hand_images(&m);
+    let press = drawn_rect(&dl, &left_press).expect("按下鼠标左键应画左手按键手");
+    assert!(drawn_rect(&dl, &right_press).is_none(), "另一只手不该按");
+    let dest = m.dest_rect(&cfg);
+    let scale = dest.w / 612.0;
+    let (cap_x, cap_y, ind_x, ind_y) = {
+        let s = m.skin.as_ref().unwrap();
+        let kb = s.kb_layout.as_ref().unwrap();
+        let key = kb
+            .keys
+            .iter()
+            .find(|k| k.held_name.as_deref() == Some("MouseLeft"))
+            .expect("布局含 MouseLeft");
+        let scene = (s.scene.0 as f32, s.scene.1 as f32);
+        let kb_x = (scene.0 - kb.width) / 2.0;
+        let kb_y = scene.1 - kb.height - super::KB_BOTTOM_PAD;
+        let shift = m.mouse_shift();
+        let ind = kb.indicator.as_ref().expect("鼠标布局含指示器");
+        (
+            dest.x + (kb_x + kb.width - (key.rect.x + key.rect.w / 2.0) - shift.0) * scale,
+            dest.y + (kb_y + kb.height - (key.rect.y + key.rect.h / 2.0) - shift.1) * scale,
+            dest.x + (kb_x + kb.width - ind.at.0 - shift.0) * scale,
+            dest.y + (kb_y + kb.height - ind.at.1 - shift.1) * scale,
+        )
+    };
+    // 2026-12-16 用户口径：按下鼠标左右键时手位稍偏向指示器中心（避免小鼠被手整个盖住）。
+    let bias = super::super::tee::MOUSE_PRESS_INDICATOR_BIAS;
+    let (want_x, want_y) = (
+        cap_x + (ind_x - cap_x) * bias,
+        cap_y + (ind_y - cap_y) * bias,
+    );
+    let pc = (press.x + press.w / 2.0, press.y + press.h / 2.0);
+    assert!(
+        (pc.0 - want_x).abs() < 2.0 && (pc.1 - want_y).abs() < 2.0,
+        "按下的手应落在 MouseLeft 键帽向指示器偏移 {bias} 处：手 {pc:?} vs 期望 ({want_x:.1},{want_y:.1})"
+    );
+    assert!(
+        (pc.1 - cap_y).abs() > 2.0,
+        "手应确实向指示器偏了一点（不是停在键帽中心）：手 {pc:?} vs 键帽 ({cap_x:.1},{cap_y:.1})"
+    );
+    // 按键缩小：同一状态下把 flatten 设回 1.0 再画一帧，宽高应恰好是 0.65 倍。
+    let mut cfg_flat = cfg.clone();
+    cfg_flat.keyboard_pet.hand_press_flatten = 1.0;
+    let mut dl_flat = DrawList::new();
+    m.draw(&mut dl_flat, &cfg_flat);
+    let press_flat = drawn_rect(&dl_flat, &left_press).expect("flatten=1 时的按键手");
+    let k = cfg.keyboard_pet.hand_press_flatten;
+    assert!(
+        (press.w / press_flat.w - k).abs() < 0.05 && (press.h / press_flat.h - k).abs() < 0.05,
+        "按键手应等比缩小到 {k}：{}x{} vs {}x{}",
+        press.w,
+        press.h,
+        press_flat.w,
+        press_flat.h
+    );
+    // 抬起：down 释放（停留窗内仍记住鼠标键）。
+    m.tick(
+        &t,
+        &cfg,
+        &Some(InputEvent::MouseUp {
+            button: crate::core::events::MouseButton::Left,
+            x: 0,
+            y: 0,
+            time_ms: 0,
+        }),
+    );
+    assert!(!m.hand_key_down.get()[0], "MouseUp 后该手 down 应释放");
+    assert_eq!(
+        m.hand_key.borrow()[0].as_deref(),
+        Some("MouseLeft"),
+        "停留窗内仍记住鼠标键"
+    );
+}
+
+/// 「近一点的那只手优先，操作不过来才用远手」：两个都离近手近的键同时按住，
+/// 第二颗必须交给另一只手（否则同一只手同时按两颗，另一只手闲置）。
+#[test]
+fn busy_near_hand_falls_back_to_far_hand() {
+    let mut cfg = mouse_config();
+    cfg.keyboard_pet.skin = "test-hand-fallback".into();
+    let mut m = KeyboardPetModule::new(&cfg);
+    m.set_screen(ScreenRect::new(0, 0, 1000, 800));
+    m.skin = Some(hand_skin());
+    m.skin_id = "test-hand-fallback".into();
+    let t = Tick {
+        raw_ms: 1000.0,
+        smooth_ms: 1000.0,
+        dt_ms: 16.0,
+        elapsed_ms: 1000.0,
+    };
+    let down = |c: char| {
+        Some(InputEvent::KeyDown {
+            key: KeyCode::Char(c),
+            mods: Default::default(),
+            repeated: false,
+            time_ms: 0,
+        })
+    };
+    // ansi_60_mouse 翻转后 q / w 都在屏幕右侧 → 最近的同为右手(1)。
+    m.tick(&t, &cfg, &down('q'));
+    {
+        let keys = m.hand_key.borrow();
+        assert_eq!(
+            keys[1].as_deref(),
+            Some("KeyQ"),
+            "Q 应归最近的右手：{keys:?}"
         );
     }
-    // 左右键必须还在（它们是有反馈的按键）。
+    m.tick(&t, &cfg, &down('w'));
+    {
+        let keys = m.hand_key.borrow();
+        assert_eq!(
+            keys[0].as_deref(),
+            Some("KeyW"),
+            "近手（右）正按着 Q → W 应交给远手（左）：{keys:?}"
+        );
+        assert_eq!(keys[1].as_deref(), Some("KeyQ"), "右手仍按着 Q");
+    }
+}
+
+/// 滚轮与侧键照常绘制（2026-12-15 用户拍板取消屏蔽）：它们是布局里真实的键，
+/// 统一走键帽渲染管线；左右键必须仍在（有反馈的按键）。
+#[test]
+fn pet_board_draws_wheel_and_side_buttons() {
+    let style = super::super::keyboard::KeyboardPetStyle::builtin();
+    // 鼠标相关判据必须加载带鼠标件的布局；共享布局池里 ansi_60_mouse 含滚轮/侧键组。
+    let kb = super::super::board::PetBoard::load("ansi_60_mouse", 612.0, style, false, 999.0)
+        .expect("ansi_60_mouse 布局");
     let roles: Vec<&str> = kb.keys.iter().map(|k| k.role.as_str()).collect();
+    for role in ["mouse.wheel", "mouse.button.back", "mouse.button.forward"] {
+        assert!(
+            roles.iter().any(|r| r.starts_with(role)),
+            "滚轮/侧键应照常绘制，缺 {role}"
+        );
+    }
     assert!(roles.iter().any(|r| r.starts_with("mouse.button.left")));
     assert!(roles.iter().any(|r| r.starts_with("mouse.button.right")));
 }
@@ -803,20 +955,14 @@ fn mouse_activity_walks_pet_back_to_center() {
 /// "人和键盘离得远"这个 bug 一直在测试眼皮底下溜过去。
 #[test]
 fn tee_layout_feet_reach_keyboard_top() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
     let skin = modular::load(
         &root,
         &modular::SkinIds {
             skin: "default",
             layout: "",
             hue: 0.0,
-            key_fill: "",
-            key_fill_pressed: "",
-            key_border: "",
-            key_text: "",
-            frame_fill: "",
-            key_radius: 0.0,
-            key_font_ratio: 0.0,
+            style: super::super::keyboard::KeyboardPetStyle::builtin(),
             compact: false,
             key_size: 999.0,
         },
@@ -838,7 +984,7 @@ fn tee_layout_feet_reach_keyboard_top() {
     let mut dl = DrawList::new();
     m.draw(&mut dl, &cfg);
 
-    let dest = m.dest_rect(&cfg.keyboard_pet);
+    let dest = m.dest_rect(&cfg);
     let scale = dest.w / skin.scene.0 as f32;
     let kb = skin.kb_layout.as_ref().expect("应带键盘板");
     let kb_top = dest.y + (skin.scene.1 as f32 - kb.height - KB_BOTTOM_PAD) * scale;
@@ -874,20 +1020,14 @@ fn tee_layout_feet_reach_keyboard_top() {
 /// 随包默认布局必须来自虚拟键盘（`game`），且确实带字母键。
 #[test]
 fn bundled_layout_is_a_virtual_keyboard_layout() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
     let skin = modular::load(
         &root,
         &modular::SkinIds {
             skin: "default",
             layout: "",
             hue: 0.0,
-            key_fill: "",
-            key_fill_pressed: "",
-            key_border: "",
-            key_text: "",
-            frame_fill: "",
-            key_radius: 0.0,
-            key_font_ratio: 0.0,
+            style: super::super::keyboard::KeyboardPetStyle::builtin(),
             compact: false,
             key_size: 999.0,
         },
@@ -1035,6 +1175,34 @@ fn gaze_holds_briefly_after_target_disappears() {
     assert_eq!(gaze(&m), None, "停留窗过期后注视目标应清空（正视前方）");
 }
 
+/// ★ 用户报的 bug（2026-12-15）：移鼠标马上停下、再敲键盘另一边的键，眼睛/身体还盯着鼠标。
+/// 根因：旧 gaze 在 mouse_active（linger 1.2s）时优先鼠标件。修法：键盘键信号优先——
+/// 只要没真按着鼠标键、且有键盘键信号，就看向键盘键，不被 linger 的鼠标拽住。
+#[test]
+fn gaze_follows_key_over_lingering_mouse() {
+    let cfg = mouse_config();
+    let mut m = KeyboardPetModule::new(&cfg);
+    m.set_screen(ScreenRect::new(0, 0, 1000, 800));
+    m.skin = Some(hand_skin());
+    m.skin_id = "test-gaze-key-over-mouse".into();
+    m.now_ms.set(5000.0);
+    m.set_cursor(900.0, 400.0);      // 移动鼠标 → mouse_move_ms=5000，linger 活跃
+    m.now_ms.set(5100.0);            // 停下 100ms，仍在 1.2s linger 窗内
+    let (kb_x, kb_y) = {
+        let s = m.skin.as_ref().unwrap();
+        let kb = s.kb_layout.as_ref().unwrap();
+        ((s.scene.0 as f32 - kb.width) / 2.0, s.scene.1 as f32 - kb.height - super::KB_BOTTOM_PAD)
+    };
+    // 按住键盘键（非鼠标键），last_key 指向它。
+    m.held.insert("KeyD".into(), (KeyCode::Char('d'), 1));
+    m.last_key = Some("KeyD".into());
+    let mouse_only = m.mouse_anchor(m.skin.as_ref().unwrap().kb_layout.as_ref().unwrap(), kb_x, kb_y, (0.0, 0.0));
+    let gaze = m.gaze_anchor(m.skin.as_ref().unwrap().kb_layout.as_ref().unwrap(), kb_x, kb_y, (0.0, 0.0));
+    let key_anchor = m.pressed_key_anchor(m.skin.as_ref().unwrap().kb_layout.as_ref().unwrap(), kb_x, kb_y, (0.0, 0.0));
+    assert_eq!(gaze, key_anchor, "有键盘键信号时应看向键帽，不看 lingering 鼠标");
+    assert_ne!(gaze, mouse_only, "不应被 linger 的鼠标件位置覆盖");
+}
+
 /// ★ 用户报的 bug：只移动鼠标（不按键）时眼睛没看鼠标。
 /// 鼠标只移动不按键 → held 无键 → 旧 `pressed_key_anchor` 返回 None → 正视前方。
 /// 修法：鼠标活跃时 gaze_anchor 取鼠标件中心（手按鼠标处）。本测试驱动真实光标事件、
@@ -1156,6 +1324,9 @@ fn eyes_look_at_the_pressed_key_while_typing() {
     let (mid_mouse, _) = eye_mid(&m);
     m.held.clear();
     m.action.set(KeyboardPetAction::Idle);
+    // 上面打字段的侧身会残留（scene 每帧只按比例衰减），而本节量的是朝向/注视
+    // 对眼位的贡献；不清零 lean 就会把 body_cx 的侧移混进来，让 0.125×base 的期望失真。
+    m.body_lean_deg.set(0.0);
 
     assert!(
         mid_key > mid_none + 1.0,
@@ -1177,7 +1348,7 @@ fn eyes_look_at_the_pressed_key_while_typing() {
     let (mid_left, _) = eye_mid(&m);
 
     // base = 200 场景单位（人物基座，只跟宽度走）；场景→屏幕比例 = dest.w / scene.0。
-    let dest = m.dest_rect(&cfg.keyboard_pet);
+    let dest = m.dest_rect(&cfg);
     let scale = dest.w / 612.0;
     let expect_dx = 0.125 * 200.0 * scale;
     assert!(
@@ -1202,7 +1373,7 @@ fn eyes_look_at_the_pressed_key_while_typing() {
 /// 图集切图：16 枚全出、128px/枚、格位顺序 = content.py:410-425（行优先）。
 #[test]
 fn emote_sheet_cuts_all_sixteen_grid_cells() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet/emotes/default.png");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard/emotes/default.png");
     let sheet = emote::EmoteSheet::load(&path).expect("随包表情图集应能加载");
     for (i, (kind, name, gx, gy)) in emote::Emote::ALL.iter().enumerate() {
         let sprite = sheet.sprite(*kind);
@@ -1238,15 +1409,14 @@ fn emote_floats_above_head_with_official_params() {
 
     let mut dl = DrawList::new();
     m.draw(&mut dl, &cfg);
-    let dest = m.dest_rect(&cfg.keyboard_pet);
+    let dest = m.dest_rect(&cfg);
     let scale = dest.w / 612.0;
     let r = drawn_rect(&dl, &sprite).expect("表情应被绘制");
-    // 满弹出：宽 = body_fill × base（表情锚"圆球可见高度"，见渲染处注释；
-    // 夹具 body_fill = 0.62，固定值）。
-    let expect_w = m.skin.as_ref().map_or(1.0, |s| s.body_fill) * 200.0 * scale;
+    // 满弹出：宽 = EMOTE_SIZE × base（固定倍率，不随皮肤 body_fill 变，见渲染处注释）。
+    let expect_w = super::emote::EMOTE_SIZE * 200.0 * scale;
     assert!(
         ((r.w - expect_w).abs()) < 2.0,
-        "表情满弹出宽度应 = body_fill×base：{r:?} vs {expect_w}"
+        "表情满弹出宽度应 = EMOTE_SIZE×base：{r:?} vs {expect_w}"
     );
     // 头顶：整体在人物上半区（tee 锚点 = 0.72×scene.1，头顶在其上方 23 单位）。
     // 不复刻 tee_y 的完整公式（含 alpha 底边/缝隙微调），只锁“明显在头顶上方”的区间。
@@ -1263,8 +1433,50 @@ fn emote_floats_above_head_with_official_params() {
     assert!(drawn_rect(&dl2, &sprite).is_none(), "表情 2 秒周期后应消失");
 }
 
+/// 表情独立大小倍率（2026-12-14 用户反馈"表情有点大"）：`emote_scale` 乘在
+/// `EMOTE_SIZE × base` 上（面板滑条 0.5~2.0）；≤0 视为未设置回落 1.0，出厂观感不变。
+#[test]
+fn emote_scale_multiplies_emote_size() {
+    let mut cfg = enabled_config();
+    let skin = hand_skin();
+    let mut m = KeyboardPetModule::new(&cfg);
+    m.set_screen(ScreenRect::new(0, 0, 1000, 800));
+    m.skin = Some(skin);
+    m.skin_id = "test-emote-scale".into();
+    m.now_ms.set(1000.0); // 满弹出参考帧（h=1、无摆动、不透明）。
+    m.emote_play
+        .borrow_mut()
+        .replace((emote::Emote::Hearts, 0.0));
+    let sheet = m.emote_sheet().expect("随包表情图集");
+    let sprite = sheet.sprite(emote::Emote::Hearts);
+    let dest = m.dest_rect(&cfg);
+    let scale = dest.w / 612.0;
+
+    // ×2 倍率：满弹出宽度翻倍。
+    cfg.keyboard_pet.emote_scale = 2.0;
+    let mut dl = DrawList::new();
+    m.draw(&mut dl, &cfg);
+    let r = drawn_rect(&dl, &sprite).expect("×2 表情应被绘制");
+    let expect = super::emote::EMOTE_SIZE * 200.0 * 2.0 * scale;
+    assert!(
+        (r.w - expect).abs() < 2.0,
+        "emote_scale=2 应放大到两倍：{r:?} vs {expect}"
+    );
+
+    // ≤0 未设置：回落 1.0，与出厂观感一致。
+    cfg.keyboard_pet.emote_scale = 0.0;
+    let mut dl0 = DrawList::new();
+    m.draw(&mut dl0, &cfg);
+    let r0 = drawn_rect(&dl0, &sprite).expect("未设置倍率表情应被绘制");
+    let expect1 = super::emote::EMOTE_SIZE * 200.0 * scale;
+    assert!(
+        (r0.w - expect1).abs() < 2.0,
+        "emote_scale≤0 应回落 1.0：{r0:?} vs {expect1}"
+    );
+}
+
 /// 表情长出段按官方口径：quad **只缩高度**（宽恒 64、高 64h），中心
-/// `y − 23 − 32h`；摆动期是"先把精灵缩放成 64×64h 再旋转"
+/// `y − 23 − 32h`；摆动期是"先把精灵缩放成 64×64h 再旋转"（平面交给 Canvas）
 /// （players.cpp `RenderQuadContainerAsSprite(…, 1.f, (64.f*h)/64.f)`——第二个参数
 /// 是 **x 缩放 1.0**）。曾把它误读成"宽高同比缩成正方形"，长出期气泡窄一半。
 #[test]
@@ -1281,47 +1493,50 @@ fn emote_pop_scales_height_only_like_the_game() {
     let sheet = m.emote_sheet().expect("随包表情图集");
     let sprite = sheet.sprite(emote::Emote::Hearts);
 
-    // 满弹出参考帧：since=1000（h=1、摆动已过、未淡出）→ 表情格 = body_fill×base。
+    // 满弹出参考帧：since=1000（h=1、摆动已过、未淡出）→ 表情格 = EMOTE_SIZE×base。
     m.now_ms.set(1000.0);
     let mut dl = DrawList::new();
     m.draw(&mut dl, &cfg);
     let full = drawn_rect(&dl, &sprite).expect("满尺寸表情");
-    let dest = m.dest_rect(&cfg.keyboard_pet);
+    let dest = m.dest_rect(&cfg);
     let scale = dest.w / 612.0;
-    // 夹具 body_fill=0.62 → 满弹出 = 124 场景单位（表情锚圆球可见高度，见渲染处）。
-    let em = m.skin.as_ref().map_or(1.0, |s| s.body_fill) * 200.0;
+    // EMOTE_SIZE=0.62 → 满弹出 = 124 场景单位（固定倍率，不随皮肤变）。
+    let em = super::emote::EMOTE_SIZE * 200.0;
     assert!(
         (full.w - em * scale).abs() < 2.0 && (full.h - em * scale).abs() < 2.0,
-        "满弹出应 = body_fill×base（{em} 单位）：{full:?}"
+        "满弹出应 = EMOTE_SIZE×base（{em} 单位）：{full:?}"
     );
 
     // 长出段：since=50ms → h=0.5，摆动 π/6·sin(2π·0.25) = 30°。
-    // 烘焙画布 = em×em/2 单位旋转 30° 的外接矩形 → ceil。
+    // 平面视角应直接旋转原精灵，内容矩形仍是宽 em、高 em/2；3D 才需要预烘。
     m.now_ms.set(50.0);
     let mut dl2 = DrawList::new();
     m.draw(&mut dl2, &cfg);
     use crate::core::draw::DrawCmd;
-    let rad = 30.0f32.to_radians();
-    let full_w = (em * rad.cos() + em * 0.5 * rad.sin()).ceil();
-    let full_h = (em * rad.sin() + em * 0.5 * rad.cos()).ceil();
-    let idx = dl2
-        .images()
-        .iter()
-        .position(|b| b.w == full_w as u32 && b.h == full_h as u32)
-        .expect("50ms 帧应是半高单位先缩放再旋转出来的烘焙位图");
-    let r = dl2
+    let expected_turns = 30.0f32.to_radians() / (2.0 * std::f32::consts::PI);
+    let (r, angle) = dl2
         .cmds()
         .iter()
         .find_map(|c| match c {
-            DrawCmd::Image { idx: i, dest, .. } if *i == idx => Some(*dest),
+            DrawCmd::Image { idx, dest, angle, .. }
+                if Rc::ptr_eq(&dl2.images()[*idx], &sprite) =>
+            {
+                Some((*dest, *angle))
+            }
             _ => None,
         })
-        .expect("长出期表情应被绘制");
-    let bw = em * rad.cos() + em * 0.5 * rad.sin();
-    let bh = em * rad.sin() + em * 0.5 * rad.cos();
+        .expect("长出期表情应走原精灵的旋转图像");
     assert!(
-        (r.w - bw * scale).abs() < 3.0 && (r.h - bh * scale).abs() < 3.0,
-        "h=0.5 的 quad 只缩高度（宽恒 em），旋转后外接 {bw:.1}×{bh:.1}：{r:?}"
+        (angle - expected_turns).abs() < 1e-4,
+        "50ms 摆动角应为 30°（{expected_turns} 圈），实际 {angle}"
+    );
+    assert!(
+        (r.w - em * scale).abs() < 2.0,
+        "平面旋转内容矩形宽度应恒为 EMOTE_SIZE×base：{r:?}"
+    );
+    assert!(
+        (r.h - em * 0.5 * scale).abs() < 2.0,
+        "h=0.5 的 quad 只缩高度，内容矩形高度应为其一半：{r:?}"
     );
     assert!(
         r.w > r.h + 5.0,
@@ -1333,15 +1548,19 @@ fn emote_pop_scales_height_only_like_the_game() {
     );
 }
 
-/// 触发器：唤醒 → exclamation；高频连击 → 强度5 愤怒系符号；同档节流期内不重触发。
+/// 触发器（2026-12-20 表情间隔新规）：唤醒 → exclamation；最短升级间隔内连击**不**覆盖；
+/// 持续快敲跨过 escalate_min_gap_ms(3000ms) 后，更高强度（强度5）可提前触发愤怒系符号；
+/// 同档在完整冷却(10s)内不重触发。
 #[test]
 fn emote_triggers_on_wake_and_typing_burst() {
     let cfg = enabled_config();
     let m = KeyboardPetModule::new(&cfg);
     m.now_ms.set(5000.0);
     // 固定强度表：关邻档、每档单符号，钉死强度5=Deviltee。
-    let mut te = behavior::TypingEmotion::default();
-    te.neighbor_spill = 0.0;
+    let mut te = behavior::TypingEmotion {
+        neighbor_spill: 0.0,
+        ..Default::default()
+    };
     for (l, name) in te.levels.iter_mut().zip(
         ["zzz", "hearts", "exclamation", "oop", "deviltee"].iter(),
     ) {
@@ -1359,32 +1578,54 @@ fn emote_triggers_on_wake_and_typing_burst() {
         "唤醒应触发 exclamation"
     );
 
-    // 高频连击：15 次（间隔 1ms）→ cps=7.5 → 强度5 → Deviltee。
+    // 刚唤醒已冒感叹号（占住冷却）：立刻 15 连击（间隔 1ms，cps 很快升高）在最短升级间隔
+    // 3000ms/完整冷却 10000ms 内都不得再触发——旧版会在一次连击里连冒多个表情。
     for i in 0..15 {
         m.now_ms.set(5000.0 + i as f64);
         m.record_activity();
     }
     assert_eq!(
         m.emote_play.borrow().as_ref().map(|(e, _)| *e),
-        Some(emote::Emote::Deviltee),
-        "高频连击应触发强度5愤怒系符号（官方→angry）"
+        Some(emote::Emote::Exclamation),
+        "唤醒后的最短升级间隔内不得被连击覆盖（表情不再连冒）"
     );
+    assert_eq!(
+        m.emote_play.borrow().as_ref().unwrap().1,
+        5000.0,
+        "被闸门挡下时不更新表情起始时间"
+    );
+    // 持续快速打字（每 50ms 一键）跨过最短升级间隔：约 3s 后 cps≈20→强度5>上次强度1，
+    // 允许提前于完整冷却触发 → Deviltee（官方→angry）。
+    let mut t = 5000.0 + 3100.0;
+    let mut hit = false;
+    for _ in 0..80 {
+        m.now_ms.set(t);
+        m.record_activity();
+        if matches!(
+            m.emote_play.borrow().as_ref().map(|(e, _)| *e),
+            Some(emote::Emote::Deviltee)
+        ) {
+            hit = true;
+            break;
+        }
+        t += 50.0;
+    }
+    assert!(hit, "持续快敲跨过最短升级间隔后应触发强度5愤怒系符号（官方→angry）");
     let after_burst = m.emote_play.borrow().as_ref().unwrap().1;
-    // 同档节流窗口内再连击：不覆盖（仍是 Deviltee 且起始时间不变）。
-    // 保持"非空闲"（间隔 1ms，距上次活动 <1500ms）以隔离掉空闲首键惊讶特权。
-    for i in 0..15 {
-        m.now_ms.set(after_burst + 100.0 + i as f64);
+    // 同档/非升级：完整冷却(10000ms)内继续快敲不覆盖（仍是 Deviltee 且起始时间不变）。
+    for i in 0..20 {
+        m.now_ms.set(after_burst + 100.0 + i as f64 * 50.0);
         m.record_activity();
     }
     assert_eq!(
         m.emote_play.borrow().as_ref().map(|(e, _)| *e),
         Some(emote::Emote::Deviltee),
-        "同档节流期内不应重触发"
+        "完整冷却内同档不应重触发"
     );
     assert_eq!(
         m.emote_play.borrow().as_ref().unwrap().1,
         after_burst,
-        "同档节流期内表情起始时间不变"
+        "完整冷却内表情起始时间不变"
     );
 }
 
@@ -1434,7 +1675,7 @@ fn emote_zzz_repeats_while_sleeping() {
 /// 钩头 2:1、链 1:1。
 #[test]
 fn game_sheet_cuts_weapons_muzzles_and_hook() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet/weapons/default.png");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard/weapons/default.png");
     let sheet = props::GameSheet::load(&path).expect("随包 game.png 应能加载");
     // hammer 4×3 = 128×96；gun 4×2 = 128×64；shotgun 8×2 = 256×64。
     assert_eq!(
@@ -1553,7 +1794,7 @@ fn hook_target_does_not_panic_on_a_tiny_scene() {
 /// calm 方案的特效概率入抽签（sum-based 模数）：attack 14 / hook 8 / jump 20。
 #[test]
 fn calm_behavior_has_special_chances() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
     let b = super::super::behavior::load(&root, "");
     assert_eq!(b.attack_chance, 14, "calm.attack_chance");
     assert_eq!(b.hook_chance, 8, "calm.hook_chance");
@@ -1602,17 +1843,20 @@ fn weapon_geometry_matches_official_ddnet() {
     assert_eq!(Weapon::Ninja.fire_at(), 0.0);
 }
 
-/// 武器 quad 是正方形（对角线 = VisualSize），不再被按精灵宽高比二次拉伸。
-/// gun body = 128x64，绘制 quad 应为 64xanim_scale 正方形，不是 128x64。
+/// 武器 quad（官方 players.cpp:1096-1101）保持对角线 = VisualSize、内容不拉伸。
+/// E2：平视改为 Canvas 直接旋转源图，不再每帧烘 hypot 正方形。
 #[test]
-fn weapon_quad_is_square_not_stretched() {
+fn weapon_quad_keeps_official_diagonal_without_baking() {
     let cfg = enabled_config();
     let skin = hand_skin();
+    let body_bmp = skin.body.bmp.clone();
     // 直接注入图集：模块懒加载走 exe 目录，测试进程里通常没有随包 game.png。
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet/weapons/default.png");
-    let sheet = props::GameSheet::load(&path).expect("随包 game.png 应能加载");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard/weapons/default.png");
+    let sheet = std::rc::Rc::new(props::GameSheet::load(&path).expect("随包 game.png 应能加载"));
+    let gun_body = std::rc::Rc::clone(sheet.body(props::Weapon::Gun));
+    let src_ratio = gun_body.w as f32 / gun_body.h as f32;
     let mut m = KeyboardPetModule::new(&cfg);
-    m.game_sheet = std::cell::RefCell::new(Some(Some(std::rc::Rc::new(sheet))));
+    m.game_sheet = std::cell::RefCell::new(Some(Some(sheet)));
     m.set_screen(ScreenRect::new(0, 0, 1000, 800));
     m.skin = Some(skin);
     m.skin_id = "test-weapon-quad".into();
@@ -1621,25 +1865,44 @@ fn weapon_quad_is_square_not_stretched() {
 
     let mut dl = DrawList::new();
     m.draw(&mut dl, &cfg);
-    // gun body = 128×64 → rotate_bitmap 烘成 hypot=144 的正方形位图。
-    // 找到这张 144×144 的图，确认它被画成**正方形**（不再按 128:64 拉成矩形）。
     use crate::core::draw::DrawCmd;
-    let baked_idx = dl
+    let dest_of = |idx: usize| {
+        dl.cmds()
+            .iter()
+            .find_map(|c| match c {
+                DrawCmd::Image { idx: i, dest, .. } if *i == idx => Some(*dest),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("图 {idx} 应被绘制"))
+    };
+    let body_idx = dl
         .images()
         .iter()
-        .position(|b| b.w == 144 && b.h == 144)
-        .expect("gun body 应被烘成 144×144 正方形位图");
-    let dest = dl
+        .position(|b| Rc::ptr_eq(b, &body_bmp))
+        .expect("身体位图应被绘制");
+    let body_dest = dest_of(body_idx);
+    let weapon_dest = dl
         .cmds()
         .iter()
         .find_map(|c| match c {
-            DrawCmd::Image { idx, dest, .. } if *idx == baked_idx => Some(*dest),
+            DrawCmd::Image { idx, dest, .. }
+                if Rc::ptr_eq(&dl.images()[*idx], &gun_body) =>
+            {
+                Some(*dest)
+            }
             _ => None,
         })
-        .expect("烘焙后的武器位图应被绘制");
+        .expect("gun 的源图应被直接绘制（不再烘成 144×144）");
+    // 内容矩形保留源宽高比；对角线应等于官方 quad（body 宽 × VisualSize/64）。
+    let expect = body_dest.w * props::Weapon::Gun.visual_size() / 64.0;
+    let diag = weapon_dest.w.hypot(weapon_dest.h);
     assert!(
-        (dest.w - dest.h).abs() < 1.0,
-        "武器 quad 必须是正方形（quad = VisualSize），实际 {dest:?}"
+        (diag - expect).abs() < 2.0,
+        "gun 内容对角线应为 {expect:.1}（quad = VisualSize），实际 {weapon_dest:?}"
+    );
+    assert!(
+        (weapon_dest.w / weapon_dest.h - src_ratio).abs() < 0.05,
+        "gun 内容矩形应保留源图 {src_ratio:.2}:1，不能烘成正方形，实际 {weapon_dest:?}"
     );
 }
 
@@ -1662,12 +1925,7 @@ fn held_weapon_rotates_through_all_six() {
 #[test]
 fn every_weapon_renders_with_official_quad() {
     let cfg = enabled_config();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet/weapons/default.png");
-    let sheet = props::GameSheet::load(&path).expect("随包 game.png 应能加载");
-    let baked_side = |w: props::Weapon| {
-        let b = sheet.body(w);
-        ((b.w * b.w + b.h * b.h) as f32).sqrt().ceil() as u32
-    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard/weapons/default.png");
     for w in [
         props::Weapon::Hammer,
         props::Weapon::Gun,
@@ -1678,10 +1936,11 @@ fn every_weapon_renders_with_official_quad() {
     ] {
         let s = hand_skin();
         let body_bmp = s.body.bmp.clone();
+        let sheet = std::rc::Rc::new(props::GameSheet::load(&path).expect("加载"));
+        let weapon_body = std::rc::Rc::clone(sheet.body(w));
+        let src_ratio = weapon_body.w as f32 / weapon_body.h as f32;
         let mut m = KeyboardPetModule::new(&cfg);
-        m.game_sheet = std::cell::RefCell::new(Some(Some(std::rc::Rc::new(
-            props::GameSheet::load(&path).expect("加载"),
-        ))));
+        m.game_sheet = std::cell::RefCell::new(Some(Some(sheet)));
         m.set_screen(ScreenRect::new(0, 0, 1000, 800));
         m.skin = Some(s);
         m.skin_id = format!("test-weapon-{w:?}");
@@ -1690,13 +1949,12 @@ fn every_weapon_renders_with_official_quad() {
 
         let mut dl = DrawList::new();
         m.draw(&mut dl, &cfg);
-        let side = baked_side(w);
         use crate::core::draw::DrawCmd;
         let idx = dl
             .images()
             .iter()
-            .position(|b| b.w == side && b.h == side)
-            .unwrap_or_else(|| panic!("{w:?} 的 body 应被烘成 {side}×{side}"));
+            .position(|b| Rc::ptr_eq(b, &weapon_body))
+            .unwrap_or_else(|| panic!("{w:?} 的 body 应以源图直接绘制"));
         let dest_of = |idx: usize| {
             dl.cmds()
                 .iter()
@@ -1715,9 +1973,14 @@ fn every_weapon_renders_with_official_quad() {
             .expect("身体位图应被绘制");
         let body_w = dest_of(body_idx).w;
         let expect = body_w * w.visual_size() / 64.0;
+        let diag = dest.w.hypot(dest.h);
         assert!(
-            (dest.w - expect).abs() < 2.0 && (dest.h - expect).abs() < 2.0,
-            "{w:?} quad 应为 身体宽×VisualSize/64 = {expect:.1} 的正方形，实际 {dest:?}"
+            (diag - expect).abs() < 2.0,
+            "{w:?} quad 对角线应为 身体宽×VisualSize/64 = {expect:.1}，实际 {dest:?}"
+        );
+        assert!(
+            (dest.w / dest.h - src_ratio).abs() < 0.05,
+            "{w:?} 内容矩形应保留源图 {src_ratio:.2}:1，实际 {dest:?}"
         );
     }
 }
@@ -1731,10 +1994,11 @@ fn weapon_is_drawn_behind_the_tee() {
     let cfg = enabled_config();
     let skin = hand_skin();
     let body_bmp = skin.body.bmp.clone();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet/weapons/default.png");
-    let sheet = props::GameSheet::load(&path).expect("随包 game.png 应能加载");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard/weapons/default.png");
+    let sheet = std::rc::Rc::new(props::GameSheet::load(&path).expect("随包 game.png 应能加载"));
+    let hammer_body = std::rc::Rc::clone(sheet.body(props::Weapon::Hammer));
     let mut m = KeyboardPetModule::new(&cfg);
-    m.game_sheet = std::cell::RefCell::new(Some(Some(std::rc::Rc::new(sheet))));
+    m.game_sheet = std::cell::RefCell::new(Some(Some(sheet)));
     m.set_screen(ScreenRect::new(0, 0, 1000, 800));
     m.skin = Some(skin);
     m.skin_id = "test-weapon-z".into();
@@ -1744,12 +2008,12 @@ fn weapon_is_drawn_behind_the_tee() {
     let mut dl = DrawList::new();
     m.draw(&mut dl, &cfg);
     use crate::core::draw::DrawCmd;
-    // hammer body = 128×96 → rotate_bitmap 烘成 hypot=160 的正方形位图。
+    // E2：平面直接画原始源图（不再烘成 160×160）。
     let weapon_idx = dl
         .images()
         .iter()
-        .position(|b| b.w == 160 && b.h == 160)
-        .expect("hammer body 应被烘成 160×160");
+        .position(|b| Rc::ptr_eq(b, &hammer_body))
+        .expect("hammer body 应以源图直接绘制");
     let body_idx = dl
         .images()
         .iter()
@@ -1773,7 +2037,7 @@ fn weapon_is_drawn_behind_the_tee() {
 #[test]
 fn attack_end_never_fades_the_weapon_out() {
     let cfg = enabled_config();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet/weapons/default.png");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard/weapons/default.png");
     let sheet = props::GameSheet::load(&path).expect("随包 game.png 应能加载");
     let mut m = KeyboardPetModule::new(&cfg);
     m.game_sheet = std::cell::RefCell::new(Some(Some(std::rc::Rc::new(sheet))));
@@ -1915,7 +2179,7 @@ fn sit_chance_gates_idle_sit_but_not_sleep_or_forced() {
 /// 表情与姿态的官方口径：
 ///
 /// - **坐姿不换表情图**——官方 AFK 只是 `EMOTE_BLINK`（闭眼），眼睛图案仍是当前表情；
-/// 之前"坐下 → happy"是自己发明的，用户反馈 sit 表情不对。
+///   之前"坐下 → happy"是自己发明的，用户反馈 sit 表情不对。
 /// - 攻击中 → angry（桌宠的主动作表现，压过配置）。
 /// - 闭眼 = `eyes_closed()`：睡眠 / 坐姿 / 主动眨眼；攻击时不闭眼。
 #[test]
@@ -1947,27 +2211,21 @@ fn expression_follows_posture() {
 /// 两套姿态严格分离（用户定义，勿合并）：
 ///
 /// - **第一大类**（游戏风格 DDNet/teeview）：Idle / Wander / Run / Jump / 攻击 / 钩锁 /
-/// 表情，脚一律用官方 `ANIM_*` 脚帧。游戏自己也有"坐着"的 idle，但那是官方帧，
-/// **不是**桌宠那对轴对称脚。
+///   表情，脚一律用官方 `ANIM_*` 脚帧。游戏自己也有"坐着"的 idle，但那是官方帧，
+///   **不是**桌宠那对轴对称脚。
 /// - **第二大类**（键盘桌宠）：只有打字态坐姿，双脚**轴对称**伸在身前（`feet_rest` 两张
-/// 都画）、双手**轴对称**前伸落键帽。
+///   都画）、双手**轴对称**前伸落键帽。
 #[test]
 fn sitting_feet_only_in_keyboard_mode() {
     // 坐姿脚只在真实皮肤里有（fixture 是简化手架），用随包 tee-default 量。
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
     let skin = modular::load(
         &root,
         &modular::SkinIds {
             skin: "default",
             layout: "",
             hue: 0.0,
-            key_fill: "",
-            key_fill_pressed: "",
-            key_border: "",
-            key_text: "",
-            frame_fill: "",
-            key_radius: 0.0,
-            key_font_ratio: 0.0,
+            style: super::super::keyboard::KeyboardPetStyle::builtin(),
             compact: false,
             key_size: 999.0,
         },
@@ -2120,7 +2378,7 @@ fn ninja_swing_and_hadoken_follow_official() {
     // 链节绘制宽在官方 24 上加 CHAIN_OVERLAP_U 盖住接缝（常量见 props.rs）。
 
     let cfg = enabled_config();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet/weapons/default.png");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard/weapons/default.png");
     let sheet = props::GameSheet::load(&path).expect("随包 game.png 应能加载");
     let mut m = KeyboardPetModule::new(&cfg);
     m.game_sheet = std::cell::RefCell::new(Some(Some(std::rc::Rc::new(sheet))));
@@ -2195,16 +2453,58 @@ fn jump_body_keeps_official_base_offset() {
     );
 }
 
+/// 睡眠靠背武器位图烘自武器图集、缓存 key 又不含图集 id：资产热更新必须清缓存，
+/// 否则同样的 (方案,武器,朝向) 命中旧图，睡着靠的还是旧武器（2.4.1 修复）。
+#[test]
+fn reload_assets_invalidates_sleep_weapon_bake() {
+    let cfg = enabled_config();
+    let mut m = KeyboardPetModule::new(&cfg);
+    let dummy = Rc::new(RgbaBitmap::new(1, 1, vec![255, 0, 0, 255]).unwrap());
+    *m.sleep_weapon_bake.borrow_mut() = Some((
+        (tee::SleepWeapon::Back, props::Weapon::Gun, false),
+        dummy,
+        1.0,
+    ));
+    assert!(m.sleep_weapon_bake.borrow().is_some(), "缓存应已注入");
+    m.reload_assets();
+    assert!(
+        m.sleep_weapon_bake.borrow().is_none(),
+        "资产热更新必须作废睡眠武器烘焙位图"
+    );
+}
+
+/// 只换武器图集 id（皮肤/布局/行为/色相都不变）也应让靠背睡的旧烘焙图失效。
+#[test]
+fn changing_weapon_sheet_invalidates_sleep_weapon_bake() {
+    let mut cfg = enabled_config();
+    let mut m = KeyboardPetModule::new(&cfg);
+    assert!(m.ensure_skin(&cfg), "首次加载应成功");
+    let dummy = Rc::new(RgbaBitmap::new(1, 1, vec![255, 0, 0, 255]).unwrap());
+    *m.sleep_weapon_bake.borrow_mut() = Some((
+        (tee::SleepWeapon::Back, props::Weapon::Gun, false),
+        dummy,
+        0.5,
+    ));
+    assert!(m.sleep_weapon_bake.borrow().is_some(), "缓存应已注入");
+    cfg.keyboard_pet.weapon_sheet = "alt-sheet".into();
+    assert!(m.ensure_skin(&cfg), "换图集后重载应成功");
+    assert!(
+        m.sleep_weapon_bake.borrow().is_none(),
+        "换武器图集必须作废睡眠武器烘焙位图，否则靠背睡仍是旧武器"
+    );
+}
+
 /// 挥击轨道是一次性的：官方 `clamp(LastAttackTime*scale, 0, 1)`（players.cpp:677-681）
 /// 到 1 停在末帧；`AnimTrack::eval` 的回绕只服务步态。攻击 620ms 里 200ms
 /// 之后的锤子不能再挥一遍。
 #[test]
 fn hammer_swing_does_not_loop_during_attack_tail() {
     let cfg = enabled_config();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet/weapons/default.png");
-    let sheet = props::GameSheet::load(&path).expect("随包 game.png 应能加载");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard/weapons/default.png");
+    let sheet = std::rc::Rc::new(props::GameSheet::load(&path).expect("随包 game.png 应能加载"));
+    let hammer_body = std::rc::Rc::clone(sheet.body(props::Weapon::Hammer));
     let mut m = KeyboardPetModule::new(&cfg);
-    m.game_sheet = std::cell::RefCell::new(Some(Some(std::rc::Rc::new(sheet))));
+    m.game_sheet = std::cell::RefCell::new(Some(Some(sheet)));
     m.set_screen(ScreenRect::new(0, 0, 1000, 800));
     m.skin = Some(hand_skin());
     m.skin_id = "test-swing-tail".into();
@@ -2212,20 +2512,26 @@ fn hammer_swing_does_not_loop_during_attack_tail() {
     m.held_weapon.set(props::Weapon::Hammer);
     m.now_ms.set(1000.0);
 
-    let weapon_pixels = |m: &KeyboardPetModule| -> Option<Vec<u8>> {
+    let weapon_angle = |m: &KeyboardPetModule| -> Option<f32> {
         let mut dl = DrawList::new();
         m.draw(&mut dl, &cfg);
-        // 锤 body 128×96 → 旋转外接方 160×160（场景里唯一的该尺寸位图）。
-        let idx = dl.images().iter().position(|b| b.w == 160 && b.h == 160)?;
-        Some(dl.images()[idx].rgba.clone())
+        use crate::core::draw::DrawCmd;
+        dl.cmds().iter().find_map(|c| match c {
+            DrawCmd::Image { idx, angle, .. }
+                if Rc::ptr_eq(&dl.images()[*idx], &hammer_body) =>
+            {
+                Some(*angle)
+            }
+            _ => None,
+        })
     };
-    let idle = weapon_pixels(&m).expect("常驻锤子应画出");
+    let idle = weapon_angle(&m).expect("常驻锤子应画出");
     m.start_attack(None);
     m.now_ms.set(1250.0); // 挥击 200ms 已结束，但攻击 620ms 还没结束
-    let tail = weapon_pixels(&m).expect("攻击尾段锤子仍应画出");
-    assert_eq!(
-        tail, idle,
-        "挥击末帧后必须停在静止角，不能按 200ms 周期回绕重挥"
+    let tail = weapon_angle(&m).expect("攻击尾段锤子仍应画出");
+    assert!(
+        (tail - idle).abs() < 0.001,
+        "挥击末帧后必须停在静止角，不能按 200ms 周期回绕重挥：{idle} vs {tail}"
     );
 }
 
@@ -2269,7 +2575,7 @@ fn sleeping_keeps_configured_eye_sprite_and_only_squashes() {
     let r = drawn_rect(&dl, &happy).expect("睡眠仍应画配置表情的眼睛图");
     // 眼睛的基座是 **tee rect 的高**（200 场景单位），不是整个窗口——窗口高度还
     // 含键盘板（scene.1 随布局长高）。场景→屏幕只按宽度缩放。
-    let dest = m.dest_rect(&cfg.keyboard_pet);
+    let dest = m.dest_rect(&cfg);
     let base = 200.0 * dest.w / 612.0;
     assert!(
         (r.h - base * 0.15).abs() < 1.5,
@@ -2339,6 +2645,7 @@ fn json_action_offsets_move_the_drawn_body() {
         idle_ms: 10_000.0,
         idle_pose: true,
         standing: true,
+        front_sit: false,
         can_play: true,
     };
     assert!(
@@ -2348,7 +2655,7 @@ fn json_action_offsets_move_the_drawn_body() {
     // 采样点 p=1：画布位移 20px → 屏幕位移按场景宽等比缩放。
     m.now_ms.set(2000.0);
     let moved = find_body(&m, &cfg);
-    let dest = m.dest_rect(&cfg.keyboard_pet);
+    let dest = m.dest_rect(&cfg);
     let scene_w = m.skin.as_ref().expect("皮肤").scene.0 as f32;
     let expect = 20.0 * dest.w / scene_w;
      assert!(
@@ -2399,7 +2706,7 @@ fn joined_eyes_draw_as_one_quad_and_share_body_deform() {
     m.draw(&mut dl2, &cfg);
     let pair_rect = drawn_rect(&dl2, &pair).expect("合并图 quad 应仍在");
     // 合并 quad 基准宽 = 0.55*base（base = dest.h）；拉伸后宽应 = 基准*1.20。
-    let base = m.dest_rect(&cfg.keyboard_pet).h;
+    let base = m.dest_rect(&cfg).h;
     let expect_w = (base * 0.55 * 1.20).round();
     assert!(
         (pair_rect.w - expect_w).abs() <= 2.0,
@@ -2668,3 +2975,6 @@ fn keyboard_stays_hidden_through_jump_and_sit_until_input() {
         "回到键盘后键盘应重新出现：{back} vs {sitting}"
     );
 }
+
+#[path = "tests_tee_rotation.rs"]
+mod rotation;

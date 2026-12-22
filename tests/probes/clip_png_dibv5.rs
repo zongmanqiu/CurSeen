@@ -29,7 +29,7 @@
 //! 撤掉本轮修复重跑，前两格必然红（`None`）——这就是它的自红证明。
 //!
 //! ```text
-//! python build/probe.py run clip_png_dibv5 -- --nocapture
+//! python tools/build/probe.py run clip_png_dibv5 -- --nocapture
 //! ```
 //!
 //! ⚠ 本探针会**覆盖当前剪贴板**（跑完留在最后写入的内容上），别在有东西要粘的时候跑。
@@ -296,7 +296,7 @@ fn 剪贴板按_chromium_的两种格式都能读出图() {
 
 /// 现场诊断（不做断言）：读**当前**剪贴板图像，打印尺寸与前几个像素。
 ///
-/// 用法：在目标程序里复制图片后立刻 `python build/probe.py run clip_png_dibv5`。
+/// 用法：在目标程序里复制图片后立刻 `python tools/build/probe.py run clip_png_dibv5`。
 /// 2026-11-09 用它确认"RStudio 真实写入的那份剪贴板"能否被 `get_image()` 读出——
 /// 探针自己造的 DIBV5 和 Chromium 造的不一定同形（实测 Chromium 用 BI_RGB 而非
 /// BI_BITFIELDS，且额外带 HTML Format / CF_BITMAP 合成项）。

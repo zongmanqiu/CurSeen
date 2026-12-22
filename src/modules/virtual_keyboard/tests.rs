@@ -23,8 +23,8 @@ fn backdrop_bounds_and_at_keys_fit_inside() {
         .expect("鼠标布局应有包围盒");
     let vk_cfg = vk_config::VkConfig::load(&c.virtual_keyboard);
     let g = m.geom(&c.virtual_keyboard, &vk_cfg);
-    let bd = vk_cfg.layout().backdrop.clone().expect("鼠标布局应有底盘");
-    let br = g.backdrop_rect(&bd);
+    let bd = g.plate.backdrop.as_ref().expect("鼠标布局应有底盘");
+    let br = g.place_rect(bd.rect);
 
     assert!(bx <= br.x && by <= br.y, "包围盒未覆盖机身左上");
     assert!(bx + bw >= br.x + br.w, "包围盒未覆盖机身右下（宽度）");
@@ -60,7 +60,58 @@ fn cfg() -> Config {
     let mut c = Config::default();
     c.virtual_keyboard.enabled = true;
     c.virtual_keyboard.click_through = false;
+    // 桌布默认关闭会影响紧致包围盒/纯键帽像素用例；需要桌布的用例自己打开。
+    c.keyboard_pet.deskmat_enabled = false;
     c
+}
+
+/// ★ 桌布空串 = 完全透明（2026-12-22 用户口径）：即使开关打开也不画，
+/// 且不得回落出厂色（那会在每帧 tick 里刷“解析失败”WARN）。
+#[test]
+fn empty_deskmat_fill_is_transparent_even_when_enabled() {
+    let mut c = cfg();
+    c.keyboard_pet.deskmat_enabled = true;
+    c.keyboard_pet.deskmat_fill = String::new();
+    assert_eq!(
+        super::deskmat_from_config(&c),
+        (false, Argb::TRANSPARENT),
+        "空串应直接判透明，不回落任何颜色"
+    );
+    // 缺省配置（空串 + 关）同样透明。
+    assert_eq!(
+        super::deskmat_from_config(&Config::default()),
+        (false, Argb::TRANSPARENT)
+    );
+}
+
+/// ★ 坏桌布颜色串：回落内建色，且**同值只告警一次**。
+///
+/// `deskmat_from_config` 每帧 `tick` 都跑；不去重的话一个坏十六进制串会按帧刷
+/// WARN。这里用纯 helper 判据（全局静态状态不适合在并行单测里断言）。
+#[test]
+fn bad_deskmat_falls_back_and_warns_once_per_value() {
+    let mut c = cfg();
+    c.keyboard_pet.deskmat_enabled = true;
+    c.keyboard_pet.deskmat_fill = "#NOTHEX".into();
+    let (on, fill) = super::deskmat_from_config(&c);
+    assert!(on, "开关打开时应保持启用");
+    assert_eq!(
+        fill,
+        Argb::parse_hex(crate::core::config::KEYBOARD_PET_DESKMAT_FILL_DEFAULT)
+            .expect("内建桌布色必须是合法十六进制"),
+        "坏串应回落内建桌布色"
+    );
+
+    let mut last = None;
+    assert!(super::should_warn_bad_deskmat(&mut last, "#NOTHEX"));
+    assert!(
+        !super::should_warn_bad_deskmat(&mut last, "#NOTHEX"),
+        "同一个坏值第二次不得再告警"
+    );
+    assert!(
+        super::should_warn_bad_deskmat(&mut last, "#ALSOBAD"),
+        "换一个坏值应重新告警"
+    );
 }
 
 /// ★ 红证：`vk_cfg_cached` 必须在 settings 不变时复用同一份 composition
@@ -330,7 +381,8 @@ fn layout_world_bounds_contains_every_keycap_and_is_tight() {
                 r.h
             );
         }
-        // 紧致：包围盒不得比键帽并集宽出 2px 以上（余量只有 BORDER_W+2 那一圈）。
+        // 紧致：包围盒不得比键帽并集宽出 2px 以上（余量只有描边粗细 1.0 + 2 那一圈；
+        // 描边粗细 2026-12-15 全局化，出厂 1.0 = 原 BORDER_W）。
         let min_x = rects.iter().map(|(_, r)| r.x).fold(f32::INFINITY, f32::min);
         let max_x = rects
             .iter()
@@ -338,12 +390,100 @@ fn layout_world_bounds_contains_every_keycap_and_is_tight() {
             .fold(f32::NEG_INFINITY, f32::max);
         let used_w = max_x - min_x;
         assert!(
-            bw - used_w <= (BORDER_W + 2.0) * 2.0 + 0.5,
+            bw - used_w <= (1.0 + 2.0) * 2.0 + 0.5,
             "{layout} 包围盒宽 {bw}，键帽并集只有 {used_w} —— 不紧致"
         );
         // 绝不是整屏尺寸（老形态）。
         assert!(bw < 1920.0 && bh < 1080.0, "{layout} 包围盒不该等于整屏");
     }
+}
+
+/// ★ 方向指示器也必须算进直播包围盒：自定义布局把它摆到键帽并集之外时，
+/// 漏算会让直播窗/浏览器源把指示器裁掉。
+#[test]
+fn layout_world_bounds_covers_indicator_outside_the_keycaps() {
+    let dir = std::env::temp_dir().join(format!("curseen-vk-indicator-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("临时目录");
+    std::fs::write(
+        dir.join("wide.layout.json"),
+        r##"{"schema":1,"kind":"layout","id":"wide","name":"W","rows":[{"keys":[{"code":"A","role":"key.input.alpha"}]}],"indicator":{"at":[20,0],"size":2,"style":"dot"}}"##,
+    )
+    .expect("写布局");
+    let catalog = crate::modules::virtual_keyboard::registry::load_catalog(&dir);
+    let s = VirtualKeyboardSettings {
+        enabled: true,
+        layout: "wide".into(),
+        ..Default::default()
+    };
+    let c = cfg();
+    let m = VirtualKeyboardModule::new(&c);
+    let vk_cfg = vk_config::VkConfig::load_with_catalog(&s, &catalog);
+    let (bx, by, bw, bh) = m
+        .layout_world_bounds_with(&s, &vk_cfg)
+        .expect("自定义布局应有包围盒");
+    let g = m.geom(&s, &vk_cfg);
+    let ind = g.plate.indicator.as_ref().expect("自定义布局应带指示器");
+    let half = ind.diameter / 2.0;
+    let r = g.place_rect(Rect::new(
+        ind.center.0 - half,
+        ind.center.1 - half,
+        ind.diameter,
+        ind.diameter,
+    ));
+    assert!(
+        r.x >= bx && r.y >= by && r.x + r.w <= bx + bw && r.y + r.h <= by + bh,
+        "指示器 {r:?} 超出直播包围盒 ({bx},{by},{bw},{bh})"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ★ 现役带指示器的布局（ansi_60_mouse）：指示器本就落在键帽/底盘并集内，
+/// 纳入包围盒后结果必须与旧口径（只并键帽 + 底盘）逐值相等。
+#[test]
+fn indicator_inside_the_board_keeps_world_bounds_unchanged() {
+    let s = VirtualKeyboardSettings {
+        enabled: true,
+        layout: "ansi_60_mouse".into(),
+        ..Default::default()
+    };
+    let c = cfg();
+    let m = VirtualKeyboardModule::new(&c);
+    let vk_cfg = vk_config::VkConfig::load(&s);
+    let (bx, by, bw, bh) = m
+        .layout_world_bounds_with(&s, &vk_cfg)
+        .expect("应有包围盒");
+    let g = m.geom(&s, &vk_cfg);
+    assert!(
+        g.plate.indicator.is_some(),
+        "夹具前提：ansi_60_mouse 必须带方向指示器"
+    );
+    let mut x0 = f32::MAX;
+    let mut y0 = f32::MAX;
+    let mut x1 = f32::MIN;
+    let mut y1 = f32::MIN;
+    for (_code, r) in m.layout_rects_with(&s, &vk_cfg) {
+        x0 = x0.min(r.x);
+        y0 = y0.min(r.y);
+        x1 = x1.max(r.x + r.w);
+        y1 = y1.max(r.y + r.h);
+    }
+    if let Some(bd) = &g.plate.backdrop {
+        let r = g.place_rect(bd.rect);
+        x0 = x0.min(r.x);
+        y0 = y0.min(r.y);
+        x1 = x1.max(r.x + r.w);
+        y1 = y1.max(r.y + r.h);
+    }
+    let pad = vk_cfg.num(&vk_config::Bind::BorderWidth).max(0.5) + 2.0;
+    let expect = (x0 - pad, y0 - pad, x1 - x0 + 2.0 * pad, y1 - y0 + 2.0 * pad);
+    assert!(
+        (bx - expect.0).abs() < 1e-3
+            && (by - expect.1).abs() < 1e-3
+            && (bw - expect.2).abs() < 1e-3
+            && (bh - expect.3).abs() < 1e-3,
+        "现役布局包围盒不应因纳入指示器而变化：实得 ({bx},{by},{bw},{bh})，旧口径 {expect:?}"
+    );
 }
 
 /// ★ 后的帧调度契约：按住期间 `next_change_ms` 报脉冲窗口；松开当帧归
@@ -1128,29 +1268,33 @@ fn key_rects_snap_to_whole_pixels_with_a_fractional_offset() {
 #[test]
 fn cap_border_is_exactly_one_pixel_ring_on_all_four_sides() {
     let r = Rect::new(10.0, 20.0, 32.0, 32.0);
-    let (stroke, w, fill) = cap_rects(r, 6.0);
-    assert_eq!(w, 1.0, "笔宽必须是 1 整像素");
-    // 传入矩形 = 键帽矩形本身：不许预先内缩，也不许多出半像素（半像素边会被物理像素吸附推走）。
-    assert_eq!(stroke, r, "描边墨迹框必须就是键帽矩形");
-    for v in [stroke.x, stroke.y, stroke.w, stroke.h] {
-        assert_eq!(v.fract(), 0.0, "墨迹框的边与尺寸都得落在整数像素：{v}");
+    // 描边粗细全局化（2026-12-15）：笔宽参数化——钉出厂 1.0 与粗描边 3.0 两档，
+    // 契约对任意笔宽成立（"传入矩形 = 键帽矩形、内衬接描边内缘"）。
+    for w in [1.0f32, 3.0] {
+        let (stroke, stroke_w, fill) = cap_rects(r, 6.0, w);
+        assert_eq!(stroke_w, w, "笔宽必须原样返回");
+        // 传入矩形 = 键帽矩形本身：不许预先内缩，也不许多出半像素（半像素边会被物理像素吸附推走）。
+        assert_eq!(stroke, r, "描边墨迹框必须就是键帽矩形");
+        for v in [stroke.x, stroke.y, stroke.w, stroke.h] {
+            assert_eq!(v.fract(), 0.0, "墨迹框的边与尺寸都得落在整数像素：{v}");
+        }
+        // 墨迹四边外缘 == 键帽四边，厚度 == 笔宽（上下左右一式一份，不多不少）。
+        assert_eq!(stroke.x, r.x, "左缘");
+        assert_eq!(stroke.y, r.y, "上缘");
+        assert_eq!(stroke.x + stroke.w, r.x + r.w, "右缘");
+        assert_eq!(stroke.y + stroke.h, r.y + r.h, "下缘");
+        // 填色接在描边内缘：不重叠（半透明描边不会叠深）、不留缝（不漏背景）。
+        assert_eq!(fill.x, r.x + stroke_w);
+        assert_eq!(fill.y, r.y + stroke_w);
+        assert_eq!(fill.x + fill.w, r.x + r.w - stroke_w);
+        assert_eq!(fill.y + fill.h, r.y + r.h - stroke_w);
     }
-    // 墨迹四边外缘 == 键帽四边，厚度 == 笔宽（上下左右一式一份，不多不少）。
-    assert_eq!(stroke.x, r.x, "左缘");
-    assert_eq!(stroke.y, r.y, "上缘");
-    assert_eq!(stroke.x + stroke.w, r.x + r.w, "右缘");
-    assert_eq!(stroke.y + stroke.h, r.y + r.h, "下缘");
-    // 填色接在描边内缘：不重叠（半透明描边不会叠深）、不留缝（不漏背景）。
-    assert_eq!(fill.x, r.x + w);
-    assert_eq!(fill.y, r.y + w);
-    assert_eq!(fill.x + fill.w, r.x + r.w - w);
-    assert_eq!(fill.y + fill.h, r.y + r.h - w);
 
     // ★ 圆角 0 是另一条描边分支（墨迹**压在边界上**，经 `.5` 向上吸附后右/下落到框外一列），
     // 内衬必须跟着改接法：左/上内缩、右/下顶到框边。否则 gap>0 时右/下露出一列背景
     // （用户实测 ansi_104 + 单色-终端绿 radius=0 / gap=9：
     // 截图横切面 `16=描边 | 17..59=填色 | 60=纯背景 | 61=描边`）。
-    let (stroke0, w0, fill0) = cap_rects(r, 0.0);
+    let (stroke0, w0, fill0) = cap_rects(r, 0.0, 1.0);
     assert_eq!(stroke0, r, "圆角 0 的墨迹框也必须是键帽矩形本身");
     assert_eq!(fill0.x, r.x + w0, "左：内衬接在框内那条描边之后");
     assert_eq!(fill0.y, r.y + w0, "上：内衬接在框内那条描边之后");
@@ -1437,24 +1581,340 @@ fn mixed_layout_mouse_follows_keyboard_gap() {
 #[test]
 fn map_image_stays_inside_cap_border() {
     let rect = Rect::new(100.0, 50.0, 60.0, 30.0);
-    for radius in [6.0, 0.0] {
-        let (stroke_rect, stroke_w, inner_rect) = super::cap_rects(rect, radius);
-        let img = super::map_image_target_rect(rect, radius);
-        assert_eq!(
-            img, inner_rect,
-            "贴图矩形必须等于底色内衬矩形（radius={radius}）"
-        );
-        // 位图四边都不得越过描边矩形（圆角 0 时右/下正好顶到框边，描边压在外面一列）。
-        assert!(img.x >= stroke_rect.x, "贴图左边不得超出描边");
-        assert!(img.y >= stroke_rect.y, "贴图上边不得超出描边");
-        assert!(
-            img.x + img.w <= stroke_rect.x + stroke_rect.w,
-            "贴图右边不得超出描边（radius={radius}）"
-        );
-        assert!(
-            img.y + img.h <= stroke_rect.y + stroke_rect.h,
-            "贴图下边不得超出描边（radius={radius}）"
-        );
-        assert_eq!(stroke_w, super::BORDER_W);
+    // 描边粗细全局化（2026-12-15）：cap_rects/map_image_target_rect 按传入笔宽参数化，
+    // 钉 1.0（出厂）与 3.0（粗描边）两档——内衬/贴图矩形必须始终与描边同源。
+    for w in [1.0f32, 3.0] {
+        for radius in [6.0, 0.0] {
+            let (stroke_rect, stroke_w, inner_rect) = super::cap_rects(rect, radius, w);
+            let img = super::map_image_target_rect(rect, radius, w);
+            assert_eq!(
+                img, inner_rect,
+                "贴图矩形必须等于底色内衬矩形（radius={radius} w={w}）"
+            );
+            // 位图四边都不得越过描边矩形（圆角 0 时右/下正好顶到框边，描边压在外面一列）。
+            assert!(img.x >= stroke_rect.x, "贴图左边不得超出描边");
+            assert!(img.y >= stroke_rect.y, "贴图上边不得超出描边");
+            assert!(
+                img.x + img.w <= stroke_rect.x + stroke_rect.w,
+                "贴图右边不得超出描边（radius={radius}）"
+            );
+            assert!(
+                img.y + img.h <= stroke_rect.y + stroke_rect.h,
+                "贴图下边不得超出描边（radius={radius}）"
+            );
+            assert_eq!(stroke_w, w, "笔宽必须原样返回（w={w}）");
+        }
     }
+}
+
+/// ★ 桌布推广到虚拟键盘（2026-12-16）：与桌宠共用 `keyboard_pet.deskmat_*`
+/// 配置与同一套柔光位图；关闭时不出图，开启时出一张平滑位图且直播包围盒也外扩。
+#[test]
+fn vk_draws_shared_deskmat_and_bounds_include_glow() {
+    use crate::core::draw::DrawCmd;
+    let off_cfg = cfg(); // deskmat_enabled = false
+    let mut on_cfg = off_cfg.clone();
+    on_cfg.keyboard_pet.deskmat_enabled = true;
+    on_cfg.keyboard_pet.deskmat_fill = "#123456FF".into();
+
+    let images = |c: &Config| -> usize {
+        let m = VirtualKeyboardModule::new(c);
+        let mut list = DrawList::new();
+        m.draw(&mut list, c);
+        list.cmds()
+            .iter()
+            .filter(|cmd| matches!(cmd, DrawCmd::Image { nearest: false, .. }))
+            .count()
+    };
+    assert_eq!(images(&off_cfg), 0, "关闭桌布时不应画柔光位图");
+    assert_eq!(images(&on_cfg), 1, "开启桌布时应画一张柔光位图");
+
+    let m_off = VirtualKeyboardModule::new(&off_cfg);
+    let m_on = VirtualKeyboardModule::new(&on_cfg);
+    let b_off = m_off
+        .layout_world_bounds(&off_cfg.virtual_keyboard)
+        .expect("默认布局有包围盒");
+    let b_on = m_on
+        .layout_world_bounds(&on_cfg.virtual_keyboard)
+        .expect("默认布局有包围盒");
+    assert!(
+        b_on.2 > b_off.2 + 10.0 && b_on.3 > b_off.3 + 4.0,
+        "直播包围盒应包含桌布外扩：off={b_off:?} on={b_on:?}"
+    );
+}
+
+/// ★ 垂直偏移 0 时，含桌布+描边的完整内容必须仍贴屏幕底、不出屏。
+/// 旧版按纯键帽底贴边 ⇒ 桌布外沿与描边余量出屏被截（用户报"底部截断"）。
+#[test]
+fn bottom_anchored_bounds_include_deskmat_and_stroke() {
+    let screen_h = 1080.0_f32;
+    for deskmat in [true, false] {
+        let mut c = cfg();
+        c.keyboard_pet.deskmat_enabled = deskmat;
+        c.virtual_keyboard.bottom_offset = 0.0;
+        c.virtual_keyboard.placement = "bottom_right".into();
+        let mut m = VirtualKeyboardModule::new(&c);
+        m.set_screen(crate::core::geometry::ScreenRect::new(
+            0, 0, 1920, screen_h as i32,
+        ));
+        let b = m
+            .layout_world_bounds_with(&c.virtual_keyboard, &m.vk_cfg_cached(&c.virtual_keyboard))
+            .expect("默认布局有包围盒");
+        let bottom = b.1 + b.3;
+        assert!(
+            bottom <= screen_h + 0.5 && bottom >= screen_h - 2.0,
+            "偏移 0 时完整内容应贴屏幕底 {screen_h}，实得 {bottom:.1}（桌布={deskmat}）：{b:?}"
+        );
+    }
+}
+
+/// ★ 桌布四边统一外扩后，贴边补偿必须按 placement 覆盖四条对应边。
+/// 旧实现只扣底边：top/left/right 在偏移很小时桌布外沿出屏被截。
+/// 判据取绘制同款桌布矩形（geom 四周各外扩 `deskmat_extent`），四条边都要在屏内。
+#[test]
+fn deskmat_stays_inside_screen_on_every_anchored_edge() {
+    let screen = ScreenRect::new(0, 0, 1920, 1080);
+    for placement in ["top_left", "top_right", "bottom_left", "bottom_right"] {
+        let mut c = cfg();
+        c.keyboard_pet.deskmat_enabled = true;
+        c.keyboard_pet.deskmat_fill = "#123456FF".into();
+        c.virtual_keyboard.placement = placement.into();
+        c.virtual_keyboard.top_offset = 0.0;
+        c.virtual_keyboard.bottom_offset = 0.0;
+        c.virtual_keyboard.left_offset = 0.0;
+        c.virtual_keyboard.right_offset = 0.0;
+        let mut m = VirtualKeyboardModule::new(&c);
+        m.set_screen(screen);
+        let vk_cfg = m.vk_cfg_cached(&c.virtual_keyboard);
+        let g = m.geom(&c.virtual_keyboard, &vk_cfg);
+        let extra = deskmat_extent(g.w, g.h);
+        assert!(extra > 0.0, "{placement}: 夹具应给出非零桌布外扩");
+        let mat = Rect::new(
+            g.x0 - extra,
+            g.y0 - extra,
+            g.w + extra * 2.0,
+            g.h + extra * 2.0,
+        );
+        assert!(
+            mat.x >= screen.x as f32 - 0.5
+                && mat.y >= screen.y as f32 - 0.5
+                && mat.right() <= (screen.x + screen.w) as f32 + 0.5
+                && mat.bottom() <= (screen.y + screen.h) as f32 + 0.5,
+            "{placement}: 偏移 0 时整张桌布必须留在屏幕内，实得 {mat:?}（geom x0={} y0={}）",
+            g.x0,
+            g.y0
+        );
+    }
+}
+
+/// ★ 补偿只在贴边时生效：偏移已经盖过桌布外扩 + 描边余量时，
+/// 开不开桌布都不得平移键盘（不改变桌面/中心附近的摆放）。
+#[test]
+fn deskmat_does_not_shift_keyboard_when_offset_clears_the_edge() {
+    let screen = ScreenRect::new(0, 0, 1920, 1080);
+    for placement in ["top_left", "top_right", "bottom_left", "bottom_right"] {
+        let mut c = cfg();
+        c.virtual_keyboard.placement = placement.into();
+        c.virtual_keyboard.top_offset = 30.0;
+        c.virtual_keyboard.bottom_offset = 30.0;
+        c.virtual_keyboard.left_offset = 30.0;
+        c.virtual_keyboard.right_offset = 30.0;
+        c.keyboard_pet.deskmat_fill = "#123456FF".into();
+        // 桌布开关在构造时缓存进模块字段：开关两组必须各建一个模块。
+        let geom = |deskmat: bool| {
+            let mut c = c.clone();
+            c.keyboard_pet.deskmat_enabled = deskmat;
+            let mut m = VirtualKeyboardModule::new(&c);
+            m.set_screen(screen);
+            let vk_cfg = m.vk_cfg_cached(&c.virtual_keyboard);
+            m.geom(&c.virtual_keyboard, &vk_cfg)
+        };
+        let on = geom(true);
+        let off = geom(false);
+        assert_eq!(
+            (on.x0, on.y0),
+            (off.x0, off.y0),
+            "{placement}: 偏移 30% 已远离屏幕边，桌布不得再平移键盘"
+        );
+    }
+}
+
+
+#[test]
+fn nonzero_view_rotation_renders_projected_keyboard_without_panicking() {
+    use crate::core::draw::DrawCmd;
+    let mut c = cfg();
+    c.virtual_keyboard.view_rot_y = 35.0;
+    c.virtual_keyboard.view_rot_x = 12.0;
+    let mut m = VirtualKeyboardModule::new(&c);
+    m.set_screen(ScreenRect {
+        x: 0,
+        y: 0,
+        w: 1920,
+        h: 1080,
+    });
+    let mut list = DrawList::new();
+    m.draw(&mut list, &c);
+    assert!(!list.cmds().is_empty(), "3D 视角也必须画出键盘板");
+    let has_fill = list.cmds().iter().any(|c| matches!(c, DrawCmd::Fill { .. }));
+    assert!(has_fill, "3D 投影路径应包含键帽填充多边形");
+    // 视角变化必须改变画面（非零投影不能退化成平面直画）。
+    c.virtual_keyboard.view_rot_y = 0.0;
+    c.virtual_keyboard.view_rot_x = 0.0;
+    let mut flat = DrawList::new();
+    m.draw(&mut flat, &c);
+    let proj_fill = list
+        .cmds()
+        .iter()
+        .find_map(|c| match c {
+            DrawCmd::Fill { shape, .. } => Some(format!("{shape:?}")),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let flat_fill = flat
+        .cmds()
+        .iter()
+        .find_map(|c| match c {
+            DrawCmd::Fill { shape, .. } => Some(format!("{shape:?}")),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert_ne!(proj_fill, flat_fill, "3D 视角与平面视角的绘制几何必须不同");
+}
+
+/// 非零 3D 视角下命中区必须与绘制同源：把键帽轮廓套上**同一份** `Projection`。
+///
+/// 旧实现只要任一 `view_rot_*` 非 0.01 就发布空命中区 + 非活跃标记，
+/// 用户没勾「鼠标穿透」也点不动键盘。判据：投影后每颗键帽的中心都命中它自己，
+/// 键盘之外的点不命中。
+#[test]
+fn hit_region_projects_keycaps_at_nonzero_view_angles() {
+    use crate::platform::input::hit;
+
+    let _g = hit::test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = cfg();
+    c.virtual_keyboard.view_rot_x = 12.0;
+    c.virtual_keyboard.view_rot_y = 35.0;
+    let mut m = VirtualKeyboardModule::new(&c);
+    m.set_screen(ScreenRect {
+        x: 0,
+        y: 0,
+        w: 1920,
+        h: 1080,
+    });
+    let s = &c.virtual_keyboard;
+
+    m.publish_hit_region(s);
+    assert!(
+        hit::is_active(),
+        "非零视角 + 未勾「鼠标穿透」→ 命中区必须活跃（旧实现直接发布空区）"
+    );
+
+    // 直接调生产共享的投影构造：draw 与命中区发布走的就是它（不复制几何式，漂移即红）。
+    let vk_cfg = m.vk_cfg_cached(s);
+    let g = m.geom(s, &vk_cfg);
+    let proj = projection_of(view_of(s), &g);
+
+    assert_eq!(g.plate.keys.len(), 104, "ansi_104 应逐颗验证");
+    for k in &g.plate.keys {
+        let p = proj.project(k.rect.x + k.rect.w / 2.0, k.rect.y + k.rect.h / 2.0);
+        assert_eq!(
+            hit::hit(p.x as i32, p.y as i32),
+            Some(k.def.code),
+            "{:?} 投影后的键帽中心 ({:.1}, {:.1}) 应命中自己",
+            k.def.code,
+            p.x,
+            p.y
+        );
+    }
+    assert_eq!(hit::hit(-50, -50), None, "键盘之外的点不该被吞");
+
+    // 复原全局命中区，别影响同进程的其它用例。
+    hit::publish(Vec::new(), false);
+}
+
+/// ★ 投影命中不得退化成“外接矩形命中”：`HitKey.poly` 必须带着投影后的真实轮廓。
+///
+/// 用生产同一个 `projected_hit_key` 发一个菱形（bbox 四角都在形状外）：
+/// 中心命中、bbox 内但在 poly 外的角落必须落空。若哪天把 poly 丢掉、只发 bbox，
+/// 角落那条断言立刻红。
+#[test]
+fn projected_hit_key_keeps_polygon_not_just_bbox() {
+    use crate::platform::input::hit;
+
+    let _g = hit::test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let code = KeyCode::Char('x');
+    let diamond = [
+        Point::new(50.0, 0.0),
+        Point::new(100.0, 50.0),
+        Point::new(50.0, 100.0),
+        Point::new(0.0, 50.0),
+    ];
+    let hk = projected_hit_key(code, &diamond).expect("斜四边形应可发布");
+    assert_eq!(hk.rect, Rect::new(0.0, 0.0, 100.0, 100.0), "bbox 应包住轮廓");
+    assert!(hk.poly.is_some(), "必须发布归一化多边形，不能只发 bbox");
+    hit::publish(vec![hk], true);
+
+    assert_eq!(hit::hit(50, 50), Some(code), "形状中心应命中");
+    assert_eq!(
+        hit::hit(5, 5),
+        None,
+        "落在 bbox 内、但菱形轮廓之外 → 不得命中（退化成 bbox 就会命中）"
+    );
+    assert_eq!(hit::hit(95, 95), None, "另一个 bbox 角落同样不命中");
+
+    hit::publish(Vec::new(), false);
+}
+
+/// ★ 3D 投影下的描边笔宽是**物理像素**口径，不随 `fit_scale` 缩放。
+///
+/// 平面路径给的是 `logical_len(POLY_BORDER_W)` / `physical_len(borderWidth)`；
+/// 投影路径若再乘一次 `fit_scale`，同一颗键在不同视角下粗细就不同，也与
+/// `plate.rs` 的物理像素约定矛盾。判据直接比 DrawList 里的笔宽序列。
+#[test]
+fn projected_stroke_width_stays_physical_across_view_angles() {
+    use crate::core::draw::DrawCmd;
+
+    let widths = |c: &Config| -> Vec<f32> {
+        let m = VirtualKeyboardModule::new(c);
+        let mut list = DrawList::new();
+        m.draw(&mut list, c);
+        list.cmds()
+            .iter()
+            .filter_map(|cmd| match cmd {
+                DrawCmd::Stroke { width, .. } => Some(*width),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let dpi = crate::platform::display::dpi_scale();
+    let poly_w = POLY_BORDER_W * dpi;
+    assert!(poly_w > 1.0 && 3.0 > 1.0, "笔宽须高于 1px 下限才有区分度");
+    let mut saw_border = false;
+    let mut saw_poly = false;
+    for layout in ["ansi_104", "mouse_1"] {
+        let mut c = cfg();
+        c.virtual_keyboard.layout = layout.to_string();
+        // 高于 1px 下限，缩放差异才不会被 `.max(1.0)` 吃掉。
+        c.virtual_keyboard.border_width = 3.0;
+        let flat = widths(&c);
+        assert!(!flat.is_empty(), "{layout}：平面视角应有描边指令");
+        for w in &flat {
+            saw_border |= (*w - 3.0).abs() < 1e-4;
+            saw_poly |= (*w - poly_w).abs() < 1e-4;
+        }
+        c.virtual_keyboard.view_rot_x = 12.0;
+        c.virtual_keyboard.view_rot_y = 35.0;
+        assert_eq!(
+            flat,
+            widths(&c),
+            "{layout}：笔宽是物理像素口径，3D 投影不得再乘 fit_scale"
+        );
+    }
+    assert!(
+        saw_border && saw_poly,
+        "两档物理笔宽（矩形描边 3.0 / poly 轮廓 {poly_w}）都要被覆盖：\
+         border={saw_border} poly={saw_poly}"
+    );
 }

@@ -10,7 +10,7 @@
 //! ## 跑法
 //!
 //! ```text
-//! python build/probe.py run audio_e2e -- --nocapture
+//! python tools/build/probe.py run audio_e2e -- --nocapture
 //! ```
 //! 输入/输出路径写死在 `IN`/`OUT`（探针一次只对一份取证产物负责，不值得做参数化）。
 //!

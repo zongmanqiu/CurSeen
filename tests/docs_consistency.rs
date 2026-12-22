@@ -5,22 +5,22 @@
 //! 不查文笔，所以误报率低、值得常驻。
 //!
 //! 覆盖五条事实：
-//! 1. `AGENTS.md` / `目录结构说明.md`（含 §九 文档登记表）/
-//!    `HISTORY.md` / `docs/DESIGN.md` / `patches/README.md` / `build/build_readme.md`
+//! 1. `AGENTS.md` / `docs/目录结构说明.md`（含 §九 文档登记表）/
+//!    `docs/HISTORY.md` / `docs/DESIGN.md` / `tools/patches/README.md` / `tools/build/build_readme.md`
 //!    这些受门禁约束的文件都存在且非空；
-//! 2. `main/LICENSE` 是**逐字**的 GNU AGPL-3.0 全文，且是 UTF-8（见
+//! 2. `main/assets/licenses/LICENSE` 是**逐字**的 GNU AGPL-3.0 全文，且是 UTF-8（见
 //!    `test_license_is_verbatim_agpl3_and_utf8`）——许可文本被改写或存成 UTF-16
 //!    都是分发期才暴露的问题，这里提前挡住；
 //! 3. `目录结构说明.md` 提到了 `src/` 下每一个顶层模块与关键文件——漏一个即代表有人
 //!    加了模块却没写进结构说明；
 //! 4. `.3rdParty/wind-ui-rust-*` 里每一处 `CurSeen 补丁 0NN` 标记，都能在
-//!    `patches/**/PATCHES.md` 找到对应小节——防止"改了第三方却没登记"，那是升级
+//!    `tools/patches/**/PATCHES.md` 找到对应小节——防止"改了第三方却没登记"，那是升级
 //!    依赖时最容易丢的东西。（★ 发现式扫描：不写死版本号，0.16.1→0.19.0→0.20.0→0.30.0→0.35.0
 //!    四次迁移都因为写死路径而扫错过地方。）
 //!
 //! 5. 现行文档只写"现在是什么"与"该怎么做"，不带"考古叙述"
 //!    （`★ 2026-09-27 核查：…已不存在` 这类日期戳式审计记录，或指向
-//!    `temp/notes-archive/` 这类不存在路径的死引用）。判据见《开发指南.md》§七。
+//!    `temp/notes-archive/` 这类不存在路径的死引用）。判据见《docs/开发指南.md》§七。
 
 use std::path::{Path, PathBuf};
 
@@ -41,13 +41,13 @@ fn test_docs_checks_the_manifest_files_exist() {
     let root = repo_root();
     let listed = [
         ("main/AGENTS.md", "项目规则"),
-        ("main/目录结构说明.md", "结构说明"),
-        ("main/开发指南.md", "开发指南"),
-        ("main/HISTORY.md", "版本历史"),
-        ("main/THIRD-PARTY-NOTICES.md", "第三方许可"),
+        ("main/docs/目录结构说明.md", "结构说明"),
+        ("main/docs/开发指南.md", "开发指南"),
+        ("main/docs/HISTORY.md", "版本历史"),
+        ("main/assets/licenses/THIRD-PARTY-NOTICES.md", "第三方许可"),
         ("main/docs/DESIGN.md", "设计指引"),
-        ("main/patches/README.md", "补丁目录说明"),
-        ("main/build/build_readme.md", "构建说明"),
+        ("main/tools/patches/README.md", "补丁目录说明"),
+        ("main/tools/build/build_readme.md", "构建说明"),
     ];
     for (rel, why) in listed {
         let p = root.join(rel);
@@ -147,19 +147,19 @@ fn sha256_hex(input: &[u8]) -> String {
 #[test]
 fn test_license_is_verbatim_agpl3_and_utf8() {
     let root = repo_root();
-    let p = root.join("main/LICENSE");
+    let p = root.join("main/assets/licenses/LICENSE");
     assert!(
         p.is_file(),
-        "缺少 main/LICENSE——AGPL 要求随二进制分发许可全文"
+        "缺少 main/assets/licenses/LICENSE——AGPL 要求随二进制分发许可全文"
     );
 
     // `read_to_string` 只接受合法 UTF-8：UTF-16（PowerShell 重定向的默认产物）
     // 会直接在这里炸掉，这正是我们要的判据。
-    let body = std::fs::read_to_string(&p).expect("main/LICENSE 不是合法 UTF-8");
-    let raw = std::fs::read(&p).expect("读 main/LICENSE 失败");
+    let body = std::fs::read_to_string(&p).expect("main/assets/licenses/LICENSE 不是合法 UTF-8");
+    let raw = std::fs::read(&p).expect("读 main/assets/licenses/LICENSE 失败");
     assert!(
         !raw.starts_with(&[0xEF, 0xBB, 0xBF]),
-        "main/LICENSE 带 UTF-8 BOM——许可文本应保持无 BOM 的纯文本"
+        "main/assets/licenses/LICENSE 带 UTF-8 BOM——许可文本应保持无 BOM 的纯文本"
     );
 
     // 折行归一化：官方文本是硬折行的纯文本，一句话常被劈到两行上。
@@ -173,13 +173,13 @@ fn test_license_is_verbatim_agpl3_and_utf8() {
     ] {
         assert!(
             flat.contains(needle),
-            "main/LICENSE 缺少官方 AGPL-3.0 的锚点 {needle:?}——\
+            "main/assets/licenses/LICENSE 缺少官方 AGPL-3.0 的锚点 {needle:?}——\
              说明这份许可被改写或不是 v3 全文"
         );
     }
     assert!(
         !flat.contains("or obtain by conveying"),
-        "main/LICENSE 含手抄版 AGPL 第 11 条的错误措辞——请从 \
+        "main/assets/licenses/LICENSE 含手抄版 AGPL 第 11 条的错误措辞——请从 \
          <https://www.gnu.org/licenses/agpl-3.0.txt> 重新取全文"
     );
 
@@ -189,7 +189,7 @@ fn test_license_is_verbatim_agpl3_and_utf8() {
     let digest = sha256_hex(canonical.as_bytes());
     assert_eq!(
         digest, AGPL3_CANONICAL_SHA256,
-        "main/LICENSE 与官方 AGPL-3.0 全文不一致（规范化 SHA-256）；\
+        "main/assets/licenses/LICENSE 与官方 AGPL-3.0 全文不一致（规范化 SHA-256）；\
          若确认官方文本只是链接/排版变化，请同步更新 AGPL3_CANONICAL_SHA256 并说明依据"
     );
 
@@ -198,18 +198,18 @@ fn test_license_is_verbatim_agpl3_and_utf8() {
     // 一旦允许"只加一段在开头"，比对就退化为模糊匹配，官方出新版也无法直接覆盖。
     assert!(
         body.starts_with("                    GNU AFFERO GENERAL PUBLIC LICENSE\n"),
-        "main/LICENSE 首行不是官方标题行——许可文本必须逐字，\
+        "main/assets/licenses/LICENSE 首行不是官方标题行——许可文本必须逐字，\
          开头不允许加版权块或任何说明（版权声明见 README/Cargo.toml）"
     );
     for forbidden in ["CurSeen", "qiuzongman", "邱宗满"] {
         assert!(
             !body.contains(forbidden),
-            "main/LICENSE 里出现了 {forbidden:?}——本项目的署名不应写进许可文本，\
+            "main/assets/licenses/LICENSE 里出现了 {forbidden:?}——本项目的署名不应写进许可文本，\
              请放到 README 的 License 章节"
         );
     }
 
-    // 分发目录里的副本必须与正本逐字一致。这一步由 `build/gen_licenses.py` 在部署时
+    // 分发目录里的副本必须与正本逐字一致。这一步由 `tools/build/gen_licenses.py` 在部署时
     // 自动完成（copy-if-different，`6_deploy.bat` 的 [c/3] 会复核），所以正常情况下
     // 两者恒等；本断言是给"有人手工编辑了 build/ 里的副本"或"部署没跑"兜底。
     let shipped = root.join("build/LICENSE");
@@ -217,8 +217,8 @@ fn test_license_is_verbatim_agpl3_and_utf8() {
         assert_eq!(
             std::fs::read(&shipped).expect("读 build/LICENSE 失败"),
             raw,
-            "build/LICENSE 与 main/LICENSE 不一致——请重跑步骤 6（deploy.py 会调用 \
-             build/gen_licenses.py 同步），不要手工编辑发布目录里的副本"
+            "build/LICENSE 与 main/assets/licenses/LICENSE 不一致——请重跑步骤 6（deploy.py 会调用 \
+             tools/build/gen_licenses.py 同步），不要手工编辑发布目录里的副本"
         );
     }
 }
@@ -226,7 +226,7 @@ fn test_license_is_verbatim_agpl3_and_utf8() {
 /// 许可必须**随包分发**：`build/` 是可直接拿出去分发的目录，AGPL-3.0 要求随二进制
 /// 保留自身许可全文 + 全部第三方许可声明（见 THIRD-PARTY-NOTICES.md 第四节）。
 ///
-/// 本表是 `build/gen_licenses.py` 里那张映射的**独立副本**，这是有意为之：门禁若直接
+/// 本表是 `tools/build/gen_licenses.py` 里那张映射的**独立副本**，这是有意为之：门禁若直接
 /// 读被测代码的表，就变成了"代码自己说自己对"。上游文件名不统一（windui 是
 /// `LICENSE-MIT`/`LICENSE-APACHE`），所以必须逐个点名。
 ///
@@ -246,12 +246,12 @@ fn test_shipped_licence_bundle_is_complete() {
     // 几万字节刷屏，反而看不见"到底哪个文件不一致"这句关键信息。
     let shipped_notices =
         std::fs::read(&notices_dest).expect("读发布版 THIRD-PARTY-NOTICES.md 失败");
-    let canon_notices = std::fs::read(root.join("main/THIRD-PARTY-NOTICES.md"))
+    let canon_notices = std::fs::read(root.join("main/assets/licenses/THIRD-PARTY-NOTICES.md"))
         .expect("读正本 THIRD-PARTY-NOTICES.md 失败");
     assert!(
         shipped_notices == canon_notices,
         "build/licenses/THIRD-PARTY-NOTICES.md 与 main/ 的正本不一致（发布版 {} B，正本 {} B）——\
-         请重跑步骤 6（python main/build/gen_licenses.py 单独补也行）",
+         请重跑步骤 6（python main/tools/build/gen_licenses.py 单独补也行）",
         shipped_notices.len(),
         canon_notices.len()
     );
@@ -305,7 +305,7 @@ fn test_shipped_licence_bundle_is_complete() {
         assert!(
             p.is_file(),
             "缺少 build/licenses/{shipped_name}——发布目录缺许可原文，\
-             请跑步骤 6（或用 python main/build/gen_licenses.py 单独补）"
+             请跑步骤 6（或用 python main/tools/build/gen_licenses.py 单独补）"
         );
         let body = read(&p);
         assert!(
@@ -329,10 +329,10 @@ fn test_shipped_licence_bundle_is_complete() {
     }
 }
 
-/// 我们**主动声明**的每一个直接依赖，许可原文必须逐包躺在 `main/licenses/` 里，
+/// 我们**主动声明**的每一个直接依赖，许可原文必须逐包躺在 `main/assets/licenses/` 里，
 /// 与 cargo registry 的上游原件逐字节一致，并整体镜像进 `build/licenses/`。
 ///
-/// 为什么单独一条、且不共用 `build/gen_*.py` 的名单（测试文件开头那条"代码自己说
+/// 为什么单独一条、且不共用 `tools/build/gen_*.py` 的名单（测试文件开头那条"代码自己说
 /// 自己对"的规矩在这儿同样成立）：随包缺文本已经真出过一次——`gen_third_party_licenses.py`
 /// 里那份手写 `COMPONENTS` 与 `Cargo.toml` 之间没有任何机器在读，于是**6 个已编进 exe 的
 /// 组件**（`nnnoiseless` 的 BSD-3-Clause、`flate2`、`native-tls`、`windows-core`、`resvg`、
@@ -347,7 +347,7 @@ fn test_shipped_licence_bundle_is_complete() {
 fn test_direct_dependency_licences_ship_per_crate() {
     let root = repo_root();
     let main = root.join("main");
-    let lic = main.join("licenses");
+    let lic = main.join("assets").join("licenses");
 
     let (deps, path_deps) = direct_deps(&read(&main.join("Cargo.toml")));
     assert!(
@@ -364,7 +364,7 @@ fn test_direct_dependency_licences_ship_per_crate() {
     let all_lic_files = files_with_prefix(&lic, "");
     assert!(
         !all_lic_files.is_empty(),
-        "main/licenses/ 是空的或不存在——许可正本目录不见了（判据失效，不算通过）"
+        "main/assets/licenses/ 是空的或不存在——许可正本目录不见了（判据失效，不算通过）"
     );
     let mut repo_files: Vec<String> = Vec::new();
     let mut cross_checked = 0usize;
@@ -380,9 +380,9 @@ fn test_direct_dependency_licences_ship_per_crate() {
         mine.sort();
         assert!(
             !mine.is_empty(),
-            "main/licenses/ 里没有 {dep} 的许可原文。{dep} 是我们自己在 Cargo.toml 里声明的直接依赖、\
+            "main/assets/licenses/ 里没有 {dep} 的许可原文。{dep} 是我们自己在 Cargo.toml 里声明的直接依赖、\
              编进了 exe，MIT/Apache-2.0/BSD 都要求许可全文随副本分发——\
-             跑一次 python build/gen_direct_dep_licenses.py 补齐"
+             跑一次 python tools/build/gen_direct_dep_licenses.py 补齐"
         );
         for f in &mine {
             let bytes =
@@ -390,7 +390,7 @@ fn test_direct_dependency_licences_ship_per_crate() {
             // 空文件或几行占位 = "有条目但没正文"，法律上等于没随包。
             assert!(
                 bytes.len() > 200,
-                "main/licenses/{f} 只有 {} B，不像许可全文（最短的 MIT 也有一 KB 级）",
+                "main/assets/licenses/{f} 只有 {} B，不像许可全文（最短的 MIT 也有一 KB 级）",
                 bytes.len()
             );
             repo_files.push(f.clone());
@@ -426,7 +426,7 @@ fn test_direct_dependency_licences_ship_per_crate() {
             let b = std::fs::read(dir.join(up_name)).expect("读上游许可失败");
             assert!(
                 a == b,
-                "main/licenses/{repo_name} 与上游 {dep}-{ver}/{up_name} 逐字节不一致\
+                "main/assets/licenses/{repo_name} 与上游 {dep}-{ver}/{up_name} 逐字节不一致\
                  （{} B vs {} B）——许可文本必须逐字，改写一个字都不行",
                 a.len(),
                 b.len()
@@ -449,14 +449,14 @@ fn test_direct_dependency_licences_ship_per_crate() {
         let owner = path_deps.iter().find(|p| f.starts_with(&format!("{p}-")));
         assert!(
             owner.is_some(),
-            "main/licenses/{f} 不属于任何直接依赖（也不在已登记的例外里）——\
+            "main/assets/licenses/{f} 不属于任何直接依赖（也不在已登记的例外里）——\
              依赖删了文本没删，或包名拼错；孤儿正文会让索引与文本对不上"
         );
     }
 
     // ③ 分桶互斥：直接依赖的正文在单文件里，不该又挤进那个大文件（重复不算错，
     //    但两处各存一份就会各漂各的——这次的漏签正是"同一个事实两处描述"造成的）。
-    // ★ 发布目录是**项目根的 build/**（`deploy.py` 的落点），不是 `main/build/`（那是脚本目录）。
+    // ★ 发布目录是**项目根的 build/**（`deploy.py` 的落点），不是 `main/tools/build/`（那是脚本目录）。
     let bundle = root.join("build").join("licenses");
     let bundle = if bundle.is_dir() {
         bundle
@@ -479,7 +479,7 @@ fn test_direct_dependency_licences_ship_per_crate() {
         let b = std::fs::read(&p).expect("读发布版失败");
         assert!(
             a == b,
-            "build/licenses/{f} 与 main/licenses/{f} 不一致（发布版 {} B，正本 {} B）",
+            "build/licenses/{f} 与 main/assets/licenses/{f} 不一致（发布版 {} B，正本 {} B）",
             b.len(),
             a.len()
         );
@@ -650,15 +650,15 @@ fn licence_files(crate_dir: &Path) -> Vec<String> {
 #[test]
 fn test_build_batch_echo_lines_escape_parentheses() {
     let root = repo_root();
-    let build = root.join("main/build");
+    let build = root.join("main/tools/build");
     let mut bat: Vec<PathBuf> = std::fs::read_dir(&build)
-        .expect("读 main/build 目录失败")
+        .expect("读 main/tools/build 目录失败")
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("bat"))
         .collect();
     bat.sort();
-    assert!(!bat.is_empty(), "main/build/ 下应有 .bat 脚本");
+    assert!(!bat.is_empty(), "main/tools/build/ 下应有 .bat 脚本");
 
     let mut bad: Vec<String> = Vec::new();
     for p in &bat {
@@ -698,7 +698,7 @@ fn test_build_batch_echo_lines_escape_parentheses() {
     );
 }
 
-/// `main/build/deps.txt` 是第三方源码的**下载登记表**（`2_download.bat` 逐行消费）。
+/// `main/tools/build/deps.txt` 是第三方源码的**下载登记表**（`2_download.bat` 逐行消费）。
 ///
 /// 两条硬约束，都是实测踩过的：
 /// 1. **必须 ASCII-only** —— 文件由 `cmd.exe` 按 OEM 码页解析（本机 GBK），
@@ -708,10 +708,10 @@ fn test_build_batch_echo_lines_escape_parentheses() {
 #[test]
 fn test_deps_download_manifest_is_ascii_and_well_formed() {
     let root = repo_root();
-    let p = root.join("main/build/deps.txt");
+    let p = root.join("main/tools/build/deps.txt");
     assert!(
         p.is_file(),
-        "缺少 main/build/deps.txt——从头构建时无人知道去哪下依赖"
+        "缺少 main/tools/build/deps.txt——从头构建时无人知道去哪下依赖"
     );
 
     let raw = std::fs::read(&p).expect("读 deps.txt 失败");
@@ -763,7 +763,7 @@ fn test_deps_download_manifest_is_ascii_and_well_formed() {
 #[test]
 fn test_structure_doc_lists_every_source_module() {
     let root = repo_root();
-    let doc = read(&root.join("main/目录结构说明.md"));
+    let doc = read(&root.join("main/docs/目录结构说明.md"));
     let src = root.join("main/src");
 
     // 顶层模块：每一个都必须在结构说明里出现，否则读者无从知道它负责什么。
@@ -828,7 +828,7 @@ fn src_tree_contains(src_dir: &std::path::Path, file_name: &str) -> bool {
 #[test]
 fn test_docs_named_source_files_must_actually_exist() {
     let root = repo_root();
-    let doc = read(&root.join("main/目录结构说明.md"));
+    let doc = read(&root.join("main/docs/目录结构说明.md"));
 
     // ① 先按**全部** `### ` 标题切出「节起点」列表（不只看 `### src/`，见下）。
     //    边界计算必须用全部标题：否则 `### tests/ — 集成测试门禁` 会被当成 `src/app/`
@@ -990,7 +990,7 @@ fn looks_like_archaeology_stamp(line: &str) -> bool {
 ///   - `别以为它还在` / `照旧路径去找一定扑空` —— 把"本文件不可信"写进本文件；
 ///   - `temp/notes-archive/**`、`工作区 notes/开发记录.md` —— 指向不存在路径的死引用。
 ///
-/// **豁免**：`HISTORY.md`、`patches/*/PATCHES.md` —— 它们是史料，按"只增不改"存档，
+/// **豁免**：`HISTORY.md`、`tools/patches/*/PATCHES.md` —— 它们是史料，按"只增不改"存档，
 /// 考古叙述在那里是**应该有**的。同理，`★ CurSeen 补丁 0NN`
 /// 这类标记不是考古（`★` 后紧跟的是补丁号，不含"核查"）。
 #[test]
@@ -1000,17 +1000,17 @@ fn test_current_docs_carry_no_archaeology() {
     const CURRENT: &[&str] = &[
         "main/README.md",
         "main/AGENTS.md",
-        "main/目录结构说明.md",
-        "main/开发指南.md",
-        "main/THIRD-PARTY-NOTICES.md",
-        "main/build/build_readme.md",
-        "main/patches/README.md",
+        "main/docs/目录结构说明.md",
+        "main/docs/开发指南.md",
+        "main/assets/licenses/THIRD-PARTY-NOTICES.md",
+        "main/tools/build/build_readme.md",
+        "main/tools/patches/README.md",
         "main/docs/DESIGN.md",
         "main/docs/PLATFORM_NOTES.md",
         "main/docs/RELEASE_CHECKLIST.md",
         "main/docs/UI_COMPONENTS.md",
-        "main/docs/踩坑记录.md",
-        "main/docs/踩坑记录-2.md",
+        "main/docs/pitfalls/踩坑记录.md",
+        "main/docs/pitfalls/踩坑记录-2.md",
         "main/assets/README.md",
         "main/examples/README.md",
     ];
@@ -1074,11 +1074,11 @@ fn test_current_docs_carry_no_archaeology() {
 fn test_docs_are_point_notes_without_size_cap() {
     let root = repo_root();
 
-    // 分册档：发现式扫 `main/docs/踩坑记录*.md`，新增一册即自动受管。
-    let docs = root.join("main/docs");
+    // 分册档：发现式扫 `main/docs/pitfalls/踩坑记录*.md`，新增一册即自动受管。
+    let docs = root.join("main/docs/pitfalls");
     let mut volumes: Vec<String> = Vec::new();
     for e in std::fs::read_dir(&docs)
-        .expect("读 main/docs 目录失败")
+        .expect("读 main/docs/pitfalls 目录失败")
         .flatten()
     {
         let p = e.path();
@@ -1095,7 +1095,7 @@ fn test_docs_are_point_notes_without_size_cap() {
     volumes.sort();
     assert!(
         !volumes.is_empty(),
-        "main/docs/ 下没有 `踩坑记录*.md` —— 分册被改名或删掉了，源码里的 `《踩坑记录》§N` 会落空"
+        "main/docs/pitfalls/ 下没有 `踩坑记录*.md` —— 分册被改名或删掉了，源码里的 `《踩坑记录》§N` 会落空"
     );
 }
 
@@ -1103,10 +1103,10 @@ fn test_docs_are_point_notes_without_size_cap() {
 fn test_patch_record_has_a_section_for_every_windui_patch() {
     let root = repo_root();
 
-    // ★ 不要写死路径/版本号。补丁登记表放在 `main/patches/<库名>-<版本>/PATCHES.md`，
+    // ★ 不要写死路径/版本号。补丁登记表放在 `main/tools/patches/<库名>-<版本>/PATCHES.md`，
     //   目录名带版本号（windui 0.16.1 → 0.19.0 迁移时这里就因为写死而扫错了地方）。
-    //   改成发现式：在 `main/patches/` 下找 PATCHES.md，找不到就明确报错。
-    let patches_root = root.join("main/patches");
+    //   改成发现式：在 `main/tools/patches/` 下找 PATCHES.md，找不到就明确报错。
+    let patches_root = root.join("main/tools/patches");
     let mut record_paths: Vec<PathBuf> = Vec::new();
     collect_named(&patches_root, "PATCHES.md", &mut record_paths);
     record_paths.sort();
@@ -1173,7 +1173,7 @@ fn test_patch_record_has_a_section_for_every_windui_patch() {
     }
     assert!(
         unrecorded.is_empty(),
-        "以下补丁号在 windui 源码里有标记、却没在 main/patches/**/PATCHES.md 登记章节：{unrecorded:?}\n\
+        "以下补丁号在 windui 源码里有标记、却没在 main/tools/patches/**/PATCHES.md 登记章节：{unrecorded:?}\n\
          ——登记表是对依赖升级时唯一的恢复依据，缺失会在重建 .3rdParty 时静默丢失改动"
     );
 }
@@ -1318,17 +1318,12 @@ fn test_repo_holds_no_process_documents() {
     let root = repo_root();
     let main_dir = root.join("main");
 
-    // (1) 根目录白名单。新增受控文档时请同时更新本表与《目录结构说明》§九 登记表。
+    // (1) 根目录白名单。新增受控文档时请同时更新本表与《docs/目录结构说明》§九 登记表。
     //   UI_DESIGN.md 已于 2026-09-25 移除（09-13 的 plan 文档，与现行实现脱节；
     //   视觉结论以 docs/DESIGN.md 与 ui/ 源码为准）。
-    let allowed = [
-        "README.md",
-        "AGENTS.md",
-        "目录结构说明.md",
-        "开发指南.md",
-        "HISTORY.md",
-        "THIRD-PARTY-NOTICES.md",
-    ];
+    //   2026-12-22 结构收纳后：根只留 README / AGENTS，其余受控文档全在 docs/ 与
+    //   assets/licenses/ 下。
+    let allowed = ["README.md", "AGENTS.md"];
     let mut stray: Vec<String> = Vec::new();
     for e in std::fs::read_dir(&main_dir)
         .expect("读 main 目录失败")
@@ -1368,25 +1363,40 @@ fn test_repo_holds_no_process_documents() {
     //   自证：docs 下至少 3 份现行文档（DESIGN / PLATFORM_NOTES / RELEASE_CHECKLIST；
     //   踩坑记录也在 docs/），扫不到这个量说明目录结构变了，
     //   本断言就失去了保护意义，必须跟着改。
-    let manifest = read(&main_dir.join("目录结构说明.md"));
+    let manifest = read(&main_dir.join("docs").join("目录结构说明.md"));
     let mut unregistered: Vec<String> = Vec::new();
     let mut seen = 0usize;
-    for e in std::fs::read_dir(&docs)
-        .expect("读 main/docs 目录失败")
-        .flatten()
-    {
-        let p = e.path();
-        if p.extension().and_then(|x| x.to_str()) != Some("md") {
-            continue;
-        }
-        seen += 1;
-        let name = p
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default()
-            .to_string();
-        if !manifest.contains(&name) {
-            unregistered.push(format!("docs/{name}"));
+    let mut stack = vec![docs.clone()];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir)
+            .expect("读 main/docs 目录失败")
+            .flatten()
+        {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            if p.extension().and_then(|x| x.to_str()) != Some("md") {
+                continue;
+            }
+            seen += 1;
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
+            let sub = p
+                .strip_prefix(&docs)
+                .expect("docs 内的文件必须能剥掉 docs 前缀")
+                .to_string_lossy()
+                .replace('\\', "/");
+            let rel = format!("docs/{sub}");
+            // 登记表可能写 `docs/<sub>`（当前路径），也可能写 `<name>`（史料式旧条目）；
+            // 两种都算登记，但只有这两种——不因"文档里恰好提到这个词"就放过。
+            if !manifest.contains(&rel) && !manifest.contains(&name) {
+                unregistered.push(rel);
+            }
         }
     }
     assert!(
@@ -1440,7 +1450,7 @@ fn test_help_ships_exactly_one_html_manual() {
         "main/assets/docs/隐藏快捷键手册.html",
         "main/assets/docs/隐藏快捷键手册.md",
         "main/assets/lua/Lua脚本手册.html",
-        "main/build/gen_manual_tables.py",
+        "main/tools/build/gen_manual_tables.py",
     ] {
         assert!(
             !root.join(gone).exists(),
@@ -1462,6 +1472,131 @@ fn test_help_ships_exactly_one_html_manual() {
 ///
 /// 为什么要门禁：这份清单是"别让 AI 靠猜路径"的唯一机制。一旦文件被移走/改名而清单没跟上，
 /// AI 会照着提示读到 404，然后开始自己编路径——比没有提示更糟（它连"提示是错的"都不会说）。
+/// 资产合并后，活动代码/离屏探针/现行文档不能再把旧目录当资产来源。
+/// HISTORY 与踩坑记录保留历史事实，不在此列。
+/// `main/` 是上传单位，禁止 Python 字节码缓存落盘（AGENTS.md §二）。
+#[test]
+fn test_main_tree_has_no_python_bytecode_cache() {
+    let root = repo_root().join("main");
+    let mut found = Vec::new();
+    for entry in walkdir(&root) {
+        let rel = entry.strip_prefix(&root).expect("子路径").to_string_lossy();
+        if entry.is_dir() && entry.file_name().and_then(|n| n.to_str()) == Some("__pycache__") {
+            found.push(rel.to_string());
+        }
+        if entry.extension().and_then(|e| e.to_str()) == Some("pyc") {
+            found.push(rel.to_string());
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "main/ 内存在 Python 缓存：{}",
+        found.join(", ")
+    );
+}
+
+fn walkdir(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        out.push(path.clone());
+        if path.is_dir() {
+            out.extend(walkdir(&path));
+        }
+    }
+    out
+}
+
+#[test]
+fn test_active_files_do_not_use_retired_keyboard_asset_paths() {
+    let root = repo_root();
+    let mut active = Vec::new();
+
+    for rel in [
+        "main/examples/kbpet_scene_probe.rs",
+        "main/examples/vk_layout_probe.rs",
+        "main/examples/vk_map_probe.rs",
+        "main/docs/目录结构说明.md",
+        "main/assets/licenses/THIRD-PARTY-NOTICES.md",
+        "main/assets/README.md",
+        "main/assets/docs/文件与目录.md",
+        "main/assets/docs/虚拟键盘.md",
+        "main/assets/Keyboard/styles/map-ddnet/素材来源.md",
+        "main/assets/Keyboard/styles/skin-ddnet/素材来源.md",
+    ] {
+        let path = root.join(rel);
+        let text = read(&path);
+        let mut hit = false;
+        for needle in [
+            "assets/KeyboardPet",
+            "assets\\KeyboardPet",
+            "assets/VirtualKeyboards",
+            "assets\\VirtualKeyboards",
+        ] {
+            if text.contains(needle) {
+                hit = true;
+            }
+        }
+        if hit {
+            active.push(rel);
+        }
+    }
+
+    assert!(
+        active.is_empty(),
+        "活动文件仍引用退役资产目录：{}",
+        active.join(", ")
+    );
+}
+
+/// 第三份报告问题 B：所有 examples 都必须用统一资产根，不能只修当前点名的三个文件。
+#[test]
+fn test_all_examples_avoid_retired_keyboard_asset_directories() {
+    let root = repo_root();
+    let dir = root.join("main/examples");
+    let mut stale = Vec::new();
+    for path in walkdir(&dir) {
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let text = read(&path);
+        if text.contains("VirtualKeyboards") || text.contains("KeyboardPet/behaviors") {
+            stale.push(
+                path.strip_prefix(&root)
+                    .expect("子路径")
+                    .to_string_lossy()
+                    .to_string(),
+            );
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "探针仍指向退役资产目录：{}",
+        stale.join(", ")
+    );
+}
+
+/// 第三份报告问题 D：scene3d.rs 已删除，现行设计/随包文档不能继续指向它。
+#[test]
+fn test_current_docs_do_not_point_at_deleted_scene3d() {
+    let root = repo_root();
+    let mut stale = Vec::new();
+    for rel in ["main/docs/DESIGN.md", "main/assets/Keyboard/README.md"] {
+        let text = read(&root.join(rel));
+        if text.contains("scene3d") {
+            stale.push(rel);
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "现行文档仍引用 scene3d：{}",
+        stale.join(", ")
+    );
+}
+
 #[test]
 fn test_lua_tool_docs_point_at_real_files() {
     let root = repo_root();
@@ -1585,7 +1720,7 @@ fn test_virtual_keyboard_docs_cover_layout_style_bundle() {
 #[test]
 fn test_history_records_changes_not_operations() {
     let root = repo_root();
-    let text = read(&root.join("main/HISTORY.md"));
+    let text = read(&root.join("main/docs/HISTORY.md"));
 
     let mut hits: Vec<String> = Vec::new();
 
@@ -1669,4 +1804,184 @@ fn json_lookup(v: &serde_json::Value, path: &str) -> Option<serde_json::Value> {
         cur = cur.get(key)?;
     }
     Some(cur.clone())
+}
+
+/// 按 `tools/build/gen_update_json.py` 的规则取 HISTORY 顶部小节。
+///
+/// 与脚本同源的三条：标题是 `## <版本>`（可带 `（日期）` / `（开发中）` 后缀）；
+/// 正文取到下一个 `## ` 标题或独占一行的 `---` 之前；首尾空白去掉。
+fn current_history_section(history: &str) -> (String, String) {
+    let mut version = String::new();
+    let mut body: Vec<&str> = Vec::new();
+    let mut inside = false;
+    for line in history.lines() {
+        if !inside {
+            let Some(rest) = line.strip_prefix("## ") else {
+                continue;
+            };
+            let rest = rest.trim();
+            if !rest.starts_with(|c: char| c.is_ascii_digit()) {
+                continue;
+            }
+            version = rest
+                .split(|c: char| c == '（' || c.is_whitespace())
+                .next()
+                .unwrap_or(rest)
+                .to_string();
+            inside = true;
+            continue;
+        }
+        if line.starts_with("## ") || line.trim_end() == "---" {
+            break;
+        }
+        body.push(line);
+    }
+    (version, body.join("\n").trim().to_string())
+}
+
+/// 更新清单的 `notes` 必须就是 HISTORY 当前小节的原文。
+///
+/// 为什么要门禁：`update.json` 的 notes 是发版时从 HISTORY 抄出来的一份快照，只改
+/// HISTORY 不重跑 `tools/build/gen_update_json.py`，更新弹窗就会继续给用户看旧说明
+/// （2.4.1 的清单里甚至留着已退役的 Tee 行为编辑器介绍）。两份清单还各自是宿主与
+/// `assets/cache/` 的读源，必须互相一致。判据与脚本同源，避免"测试一套、生成另一套"。
+#[test]
+fn test_update_manifests_match_history_current_section() {
+    let root = repo_root();
+    let (version, expected) = current_history_section(&read(&root.join("main/docs/HISTORY.md")));
+    assert!(!version.is_empty(), "HISTORY.md 里没找到 `## <版本>` 小节");
+    assert!(
+        !expected.is_empty(),
+        "HISTORY.md 的 `## {version}` 小节是空的"
+    );
+
+    for rel in ["main/docs/update.json", "main/assets/cache/update.json"] {
+        let body = read(&root.join(rel));
+        let v: serde_json::Value =
+            serde_json::from_str(&body).unwrap_or_else(|e| panic!("{rel} 不是合法 JSON：{e}"));
+        assert_eq!(
+            v["version"].as_str(),
+            Some(version.as_str()),
+            "{rel} 的 version 与 HISTORY 顶部小节 `## {version}` 不一致"
+        );
+        let notes = v["notes"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{rel} 缺 notes"));
+        assert_eq!(
+            notes, expected,
+            "{rel} 的 notes 与 HISTORY 的 `## {version}` 小节不一致——\
+             请跑 python -B tools/build/gen_update_json.py 重新生成，不要手改生成结果"
+        );
+    }
+}
+
+/// 扫描一份现行文档/注释里的旧工具口径。
+///
+/// 只认"旧工具名"与"三/四/五把"的计数：它们都是**现在**已经不成立的事实。
+/// 不按 `地图` / `皮肤` 这类泛词判，免得把 `styles/map-ddnet/` 这种仍在用的资产误伤。
+fn scan_old_html_tool_wording(rel: &str, text: &str, hits: &mut Vec<String>) {
+    const OLD_TOOLS: &[&str] = &["Tee 行为编辑器", "地图-ddnet", "桌宠资源下载", "皮肤-ddnet"];
+    const OLD_COUNTS: &[&str] = &["三把", "四把", "五把"];
+    for (n, line) in text.lines().enumerate() {
+        for pat in OLD_TOOLS.iter().copied().chain(OLD_COUNTS.iter().copied()) {
+            if line.contains(pat) {
+                hits.push(format!("{rel}:{} 含「{pat}」：{}", n + 1, line.trim()));
+            }
+        }
+    }
+}
+
+/// 随包 HTML 工具的文档口径必须与磁盘上的实际件数一致。
+///
+/// 为什么：工具从五把一路精简到两把（键盘布局器 + DDNet 资源），文档里却长期并存
+/// 「三把 / 四把 / 五把」和已退役的 Tee 行为编辑器、地图图导出、桌宠资源下载等旧名。
+/// 用户照着文档去找一个不存在的工具，比没有文档更糟。
+///
+/// 判据：① `assets/Keyboard/*.html` 恰好是这两份；② 现行文档与 `key_display.rs`
+/// 的注释里不再出现旧工具名与旧计数。HISTORY / 踩坑记录是史料，不在此列。
+#[test]
+fn test_shipped_html_tool_docs_match_actual_tools() {
+    let root = repo_root();
+    let dir = root.join("main/assets/Keyboard");
+    let mut html: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("读 {dir:?} 失败：{e}"))
+        .flatten()
+        .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".html"))
+        .collect();
+    html.sort();
+    assert_eq!(
+        html,
+        ["DDNet.html", "虚拟键鼠布局器.html"],
+        "assets/Keyboard/ 下的随包 HTML 工具应是键盘布局器与 DDNet 资源两把"
+    );
+
+    let mut hits: Vec<String> = Vec::new();
+    for rel in [
+        "main/docs/目录结构说明.md",
+        "main/assets/README.md",
+        "main/assets/docs/文件与目录.md",
+        "main/assets/docs/虚拟键盘.md",
+        "main/docs/HTML工具准则.md",
+    ] {
+        scan_old_html_tool_wording(rel, &read(&root.join(rel)), &mut hits);
+    }
+    // 源码只扫注释行：测试代码里"断言旧入口不存在"的字符串是有意的，不该算口径。
+    let src = read(&root.join("main/src/ui/pages/key_display.rs"));
+    let comments: String = src
+        .lines()
+        .filter(|l| l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    scan_old_html_tool_wording(
+        "main/src/ui/pages/key_display.rs（注释）",
+        &comments,
+        &mut hits,
+    );
+
+    assert!(
+        hits.is_empty(),
+        "现行文档/注释里的随包 HTML 工具口径已过期（实际只有两把）：\n  {}\n\
+         ——只写现在存在的工具，旧工具与旧计数（三/四/五把）交给 HISTORY.md",
+        hits.join("\n  ")
+    );
+}
+
+/// 桌宠专属卡在 UI 里是**统一挂载**的（`key_display.rs` 不再按类型隐藏），
+/// 文档口径必须跟代码一致：不能再写“仅在桌宠类型显示”。
+///
+/// 为什么值得门禁：代码已无条件挂载并由 `key_display.rs` 单测锁定“不再按类型隐藏”，
+/// 而 HISTORY 当前小节与《键盘桌宠》说明仍写着旧口径——用户会以为切到「仅键盘」
+/// 这些卡就消失。真正的差别只是“仅键盘”类型下相关项不生效/无意义，卡本身仍在。
+#[test]
+fn test_pet_only_cards_documented_as_always_mounted() {
+    let root = repo_root();
+    let src = read(&root.join("main/src/ui/pages/key_display.rs"));
+    let prod = src.split("#[cfg(test)]").next().unwrap_or(src.as_str());
+    assert!(
+        prod.contains(".child(pet_title)"),
+        "桌宠卡应挂在统一键盘父卡正文里"
+    );
+    assert!(
+        !prod.contains("pet_title.visible_when"),
+        "桌宠卡不能按类型隐藏"
+    );
+
+    let history = read(&root.join("main/docs/HISTORY.md"));
+    let (_, current) = current_history_section(&history);
+    let doc = read(&root.join("main/assets/docs/键盘桌宠.md"));
+    for (rel, text) in [
+        ("HISTORY.md 当前小节", current.as_str()),
+        ("assets/docs/键盘桌宠.md", doc.as_str()),
+    ] {
+        assert!(
+            !text.contains("仅在桌宠类型显示"),
+            "{rel} 仍写「仅在桌宠类型显示」，与代码（统一挂载）不符"
+        );
+        assert!(
+            text.contains("统一显示"),
+            "{rel} 应写明桌宠专属卡统一显示、仅键盘类型下相关项不生效"
+        );
+    }
 }

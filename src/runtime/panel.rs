@@ -476,7 +476,11 @@ impl Runtime {
             }
             Err(e) => {
                 log::error!("启动更新脚本失败: {e}");
+                // 整行复位回「可重试」：About 页靠 `downloading` 切回「检查更新」按钮、
+                // 靠 `progress >= 0` 显示进度条。只清 `busy` 会让按钮永久消失、进度卡 100%。
                 self.update.busy.set(false);
+                self.update.downloading.set(false);
+                self.update.progress.set(-1.0);
                 self.update.status.set(format!("启动更新脚本失败：{e}"));
             }
         }
@@ -533,7 +537,7 @@ mod tests {
             (1, 1, 1000, "弹窗静置 1s，应比标注浮字更早"),
         ] {
             let mut cfg = Config::default();
-            cfg.keyboard_pet.enabled = false; // ★ 出厂默认开桌宠后，本测只钉弹窗/浮字两路
+            cfg.keyboard_pet.enabled = false; // 显式关掉桌宠类型，本测只钉弹窗/浮字两路
             cfg.drawing.enabled = true;
             cfg.key_display.enabled = true;
             cfg.key_display.fade_delay = fade_s;
@@ -555,6 +559,72 @@ mod tests {
                 other => panic!("{why}：应报出截止时刻，实际 {other:?}"),
             }
         }
+    }
+
+    /// 目录锁：`Drop` 释放，断言失败展开时也不会把锁留给下一次。
+    struct UnlockDir(std::path::PathBuf);
+
+    impl Drop for UnlockDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+
+    /// ★ 回归：起安装脚本失败后，更新行必须回到「可重试」。
+    ///
+    /// `DownloadStarted` 把 `downloading` 置真（About 页据此把「检查更新」按钮换成进度条），
+    /// `Downloaded` 再把进度钉到 100%。失败分支若只清 `busy`，按钮永久消失、进度条卡在
+    /// 100%，用户只能重启程序才能重试。
+    #[test]
+    fn install_launch_failure_restores_the_retryable_update_row() {
+        let mut rt = Runtime::new(Config::default());
+        // 让 `install()` 同步失败：在 bat 的落地路径上放一个同名目录，`fs::write` 必报错。
+        // 这同时是安全前提而不只是手段——脚本一旦真的启动，第一步就是 taskkill 本进程
+        // 再把它拉起来，测试里绝不能走到那里。（不存在的 zip 挡不住：`install` 不碰 zip。）
+        let bat = crate::update::installer::bat_path().expect("bat 路径");
+        // 同一 target 目录可能有并发的 cargo test：一方删掉注入目录而另一方恰在写 bat，
+        // 脚本就会被真的启动。整段注入用目录锁互斥。
+        let lock = bat.with_extension("bat.test-lock");
+        let mut waited_ms = 0;
+        while std::fs::create_dir(&lock).is_err() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            waited_ms += 20;
+            assert!(
+                waited_ms < 10_000,
+                "等锁超时：{} 可能是上次中断的残留，删掉再跑",
+                lock.display()
+            );
+        }
+        let _unlock = UnlockDir(lock);
+
+        match std::fs::symlink_metadata(&bat) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => panic!("{} 有残留文件，先清掉再跑", bat.display()),
+            Err(_) => std::fs::create_dir_all(&bat).expect("建同名目录"),
+        }
+
+        let _ = rt.apply_update_event(UpdateEvent::DownloadStarted);
+        assert!(rt.update.downloading.get(), "前提：下载态已开始");
+        let _ = rt.apply_update_event(UpdateEvent::Downloaded {
+            path: std::env::temp_dir().join("curseen-no-such-update.zip"),
+        });
+        std::fs::remove_dir(&bat).expect("清理同名目录");
+
+        assert!(
+            !rt.update.downloading.get(),
+            "安装启动失败后必须清 downloading：About 页靠它切回「检查更新」按钮"
+        );
+        assert_eq!(
+            rt.update.progress.get(),
+            -1.0,
+            "失败后进度要收起，不能卡在 100%"
+        );
+        assert!(!rt.update.busy.get(), "失败后按钮不能继续置灰");
+        assert!(
+            rt.update.status.get().contains("启动更新脚本失败"),
+            "保留错误文案，实际：{}",
+            rt.update.status.get()
+        );
     }
 }
 

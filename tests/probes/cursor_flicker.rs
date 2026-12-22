@@ -15,12 +15,12 @@
 //!
 //! ## 怎么复现
 //!
-//! 配合 `build/cursor_blink_driver.py`：一个类光标为 IDC_IBEAM 的浅灰窗口、鼠标停在
+//! 配合 `tools/build/cursor_blink_driver.py`：一个类光标为 IDC_IBEAM 的浅灰窗口、鼠标停在
 //! 正中，插入符 2Hz 闪烁（= 打字时的桌面更新节奏）。真录 6s（30fps、显示光标），
 //! 同时 100Hz 轮询 `GetCursorInfo` 记 flags 分布；产物解 NV12，逐帧数光标区暗像素
 //! （I-beam 黑柱），统计可见率与帧间波动。
 //!
-//! 跑法：`python build/probe.py run cursor_flicker`
+//! 跑法：`python tools/build/probe.py run cursor_flicker`
 #![cfg(windows)]
 
 use curseen_ui::platform::recorder::{Hardware, RecKind, RecOptions, RecordArea, Recorder};
@@ -210,7 +210,7 @@ fn cursor_flicker() {
     unsafe {
         // ── 1. 拉起驱动窗，等 READY（拿光标绝对坐标）──
         let mut drv = std::process::Command::new("python");
-        drv.arg("build/cursor_blink_driver.py")
+        drv.arg("tools/build/cursor_blink_driver.py")
             .env("MARKER_SECS", (REC_SECS + 4).to_string())
             .env("BLINK_MS", "500")
             .stdout(std::process::Stdio::piped())

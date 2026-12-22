@@ -20,7 +20,7 @@
 //!
 //! # 资产模型（随实现更新本头注）
 //!
-//! 正式位置是**子文件夹分家**：`assets/VirtualKeyboards/layouts/<id>.layout.json`
+//! 正式位置是**子文件夹分家**：`assets/Keyboard/layouts/<id>.layout.json`
 //! （几何）与 `styles/<id>.style.json`（外观），另有把两者写死的自包含
 //! `kind:"keyboard"` bundle；扫描由 `registry::load_catalog` 递归完成（2.2 的
 //! 平铺单文件继续兼容读取，`legacy.rs` 只读转换）。**用户丢 JSON 进去、

@@ -2,7 +2,7 @@
 
 > 小而美的教学演示辅助工具 (Win10 2004+)
 
-**⬇️ 下载 2.4.0: [Gitee](https://gitee.com/qiuzongman/curseen/releases/download/2.4.0/CurSeen_2.4.0.zip) | [GitHub](https://github.com/zongmanqiu/CurSeen/releases/download/2.4.0/CurSeen_2.4.0.zip)**
+**⬇️ 下载 2.5.0: [Gitee](https://gitee.com/qiuzongman/curseen/releases/download/2.5.0/CurSeen_2.5.0.zip) | [GitHub](https://github.com/zongmanqiu/CurSeen/releases/download/2.5.0/CurSeen_2.5.0.zip)**
 
 > 仓库: [Gitee](https://gitee.com/qiuzongman/curseen) | [GitHub](https://github.com/zongmanqiu/CurSeen)
 
@@ -31,25 +31,25 @@
 在仓库根目录运行：
 
 ```bat
-build\full.bat
+tools\build\full.bat
 ```
 
 它把仓库的上一级当项目根（本仓通常放在 `<项目根>\main\`），`.3rdParty/`、`temp/target/`
 与产物 `build/` 都在仓库之外。六步流水线，任一步失败即停：
 环境体检 → 下载第三方源码 → 重放补丁 → 编译 → 测试 → 部署。
-单步用 `build\4_build.bat`（只编译）与 `build\5_test.bat`（提交前必跑的真门禁）。
+单步用 `tools\build\4_build.bat`（只编译）与 `tools\build\5_test.bat`（提交前必跑的真门禁）。
 
-> 仓库里的 `build/` 是构建脚本（源码，随仓库走）；产物在 `<项目根>\build\`。
-> **对外分发的是 `python build/pack_release.py` 产出的 zip**，不是 `build/` 整目录——
+> 仓库里的 `tools/build/` 是构建脚本（源码，随仓库走）；产物在 `<项目根>\build\`。
+> **对外分发的是 `python tools/build/pack_release.py` 产出的 zip**，不是 `build/` 整目录——
 > 那里有使用者的配置与日志。
 
 ## 设计要点
 
-- **分层**：`core → platform → scripting → modules / update → app → ui → runtime`，
+- **分层**：`core → platform → scripting → modules → update → app → ui → runtime`，
   只允许低层不知道高层，逆向依赖视为缺陷。
 - **配置即面板**：面板控件直接解析回配置，出厂默认值就是解析结果；配置写在程序目录
   `config.json`，删目录即卸载干净。
-- **目录即来源**：Lua 脚本、声音素材、虚拟键盘布局与风格都是「丢文件即出现」，扩展不重编译。
+- **目录即来源**：Lua 脚本、声音素材、键盘布局与风格都是「丢文件即出现」，扩展不重编译。
 
 技术栈：Rust（edition 2021）+ windui（本地补丁）+ Lua 5.4；CPU 软渲染，解压即用、无外部运行时。
 
@@ -57,21 +57,21 @@ build\full.bat
 
 | 想找什么 | 去哪 |
 |---|---|
-| 构建细节与常见坑 | `build/build_readme.md` |
-| 目录职责 / 分层规则 | `目录结构说明.md` |
+| 构建细节与常见坑 | `tools/build/build_readme.md` |
+| 目录职责 / 分层规则 | `docs/目录结构说明.md` |
 | 硬约束（AI 与人都看） | `AGENTS.md` |
-| 改完代码要核对什么 | `开发指南.md` + `目录结构说明.md`（§九 文档登记表） |
+| 改完代码要核对什么 | `docs/开发指南.md` + `docs/目录结构说明.md`（§九 文档登记表） |
 | 架构与取舍 | `docs/DESIGN.md` + `docs/DESIGN_ADOPTION.md` |
 | Win32 实测结论 | `docs/PLATFORM_NOTES.md` |
 | 发版流程 | `docs/RELEASE_CHECKLIST.md` |
 | 面板组件 / UI 与 Lua API | `docs/UI_COMPONENTS.md` |
 | 写 Lua 脚本 | `assets/docs/接入指南.md` + `assets/lua/API.md` |
-| 键盘桌宠 - Tee 怎么配（AI / modder） | `assets/docs/键盘桌宠.md`（+ `assets/KeyboardPet/README.md` 资产版图） |
-| 版本历史 / 踩坑与教训 | `HISTORY.md` + `docs/踩坑记录*.md` |
+| 键盘桌宠 - Tee 怎么配（AI / modder） | `assets/docs/键盘桌宠.md`（+ `assets/Keyboard/README.md` 资产版图） |
+| 版本历史 / 踩坑与教训 | `docs/HISTORY.md` + `docs/pitfalls/踩坑记录*.md` |
 
 ## License
 
 Copyright © 2026 邱宗满 <qiuzongman@foxmail.com>
 
-CurSeen 以 [GNU AGPL-3.0](LICENSE) 授权。第三方组件的许可与 CurSeen 对它们的修改说明见
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)；补丁明细见 `patches/wind-ui-rust-0.35.0/PATCHES.md`。
+CurSeen 以 [GNU AGPL-3.0](assets/licenses/LICENSE) 授权。第三方组件的许可与 CurSeen 对它们的修改说明见
+[THIRD-PARTY-NOTICES.md](assets/licenses/THIRD-PARTY-NOTICES.md)；补丁明细见 `tools/patches/wind-ui-rust-0.35.0/PATCHES.md`。

@@ -92,17 +92,11 @@ impl LiveTarget {
     /// 模块的直播内容包围盒（世界物理坐标 `(x, y, w, h)`）。
     /// 键盘取真实键帽并集；桌宠取形象+气泡的 content_bounds（与世界坐标同系）。
     pub fn content_bounds(self, rt: &Runtime) -> Option<(f32, f32, f32, f32)> {
-        match self {
-            LiveTarget::VirtualKeyboard => rt.vk.layout_world_bounds(&rt.config.virtual_keyboard),
-            LiveTarget::KeyboardPet => {
-                // 直播用**紧致**信封，不是桌面覆盖层那套 96px 粗估环：框就是观众
-                // 看到的画幅，多留的空白会直接变成"人物头顶一片空"（2026-12-13）。
-                let r = rt
-                    .keyboard_pet
-                    .live_content_bounds(&rt.config.keyboard_pet)?;
-                Some((r.x as f32, r.y as f32, r.w as f32, r.h as f32))
-            }
+        if rt.config.pet_layer_active() {
+            let r = rt.keyboard_pet.live_content_bounds(&rt.config)?;
+            return Some((r.x as f32, r.y as f32, r.w as f32, r.h as f32));
         }
+        rt.vk.layout_world_bounds(&rt.config.virtual_keyboard)
     }
 }
 

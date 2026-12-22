@@ -4,9 +4,9 @@ const fs = require('fs'), vm = require('vm');
 // 校验对象：随包的布局器 HTML。默认相对本夹具自定位；CURSEEN_VK_HTML 可指向 build 目录那份。
 // 读不到就直接失败——夹具跑不起来不等于通过。
 const HTML = process.env.CURSEEN_VK_HTML
-  || require('path').resolve(__dirname, '../../../assets/VirtualKeyboards/虚拟键鼠布局器.html');
+  || require('path').resolve(__dirname, '../../../assets/Keyboard/虚拟键鼠布局器.html');
 if (!require('fs').existsSync(HTML)) { console.log('FAIL 布局器 HTML 不存在 ' + HTML); process.exit(2); }
-const GAME_LAYOUT = require('path').resolve(__dirname, '../../../assets/VirtualKeyboards/layouts/game.layout.json');
+const GAME_LAYOUT = require('path').resolve(__dirname, '../../../assets/Keyboard/layouts/game.layout.json');
 const html = fs.readFileSync(HTML, 'utf8');
 const code = html.match(/<script>([\s\S]*)<\/script>/)[1];
 const texts = [];
@@ -45,7 +45,7 @@ let fails = 0;
 const ok = (l, c, x) => { console.log((c ? 'OK   ' : 'FAIL ') + l + (x ? ' ' + x : '')); if (!c) fails++; };
 
 // 1. 下拉只列按键类三套（鼠标件走零件库整只添加，不再占方案位）
-ok('方案下拉含 3 项且带「游戏」', R('Object.keys(PRESETS).length') === 3 && R('PRESETS.game.label') === '游戏',
+ok('方案下拉含 3 项且带「游戏·小鼠标」', R('Object.keys(PRESETS).length') === 3 && R('PRESETS.game.label') === '游戏·小鼠标',
   R('Object.entries(PRESETS).map(([k,v])=>k+":"+v.label).join(" | ")'));
 ok('PRESETS.game.doc 与官方文件同一份（逐字节）',
   R('JSON.stringify(PRESETS.game.doc)') === fs.readFileSync(GAME_LAYOUT, 'utf8').replace(/\r/g, '').trim()
@@ -53,8 +53,8 @@ ok('PRESETS.game.doc 与官方文件同一份（逐字节）',
 
 // 2. 载入「游戏」：件数、分组、线稿、校验
 R('loadPreset("game")');
-ok('载入后 20 件（18 键 + 机身 + 移动指示），鼠标 8 件编成一组',
-  R('S.items.length') === 20 && R('(()=>{const g=S.items.find(x=>x.grp);return g?groupItems(g.grp).length:0;})()') === 8,
+ok('载入后 16 件（14 键 + 机身 + 移动指示），鼠标 4 件编成一组',
+  R('S.items.length') === 16 && R('(()=>{const g=S.items.find(x=>x.grp);return g?groupItems(g.grp).length:0;})()') === 4,
   'items=' + R('S.items.length'));
 ok('载入即选中该组（右侧直接是组属性）', /id="gW"/.test(el('props').innerHTML));
 ok('组外接框 = 用户摆的尺寸（宽 2.14u 级）', R('(()=>{const g=S.items.find(x=>x.grp).grp;const b=groupBounds(g);return {w:Math.round(b.w*100)/100,h:Math.round(b.h*100)/100};})()').w < 2.5,
@@ -64,7 +64,7 @@ ok('校验无误报（官方件不该触发错误）', R('(()=>validateDoc(build
 ok('导出体积在 30KB 预算内', R('new Blob([exportJSON()]).size') < 30 * 1024, R('new Blob([exportJSON()]).size') + ' B');
 ok('导出里没有 outline 字段（废弃字段不再写）', !('outline' in JSON.parse(R('JSON.stringify(buildDoc())'))));
 ok('「游戏」原样再导出一遍 = 官方文件逐字节（工具与随包资产不再两套形状）',
-  R('exportJSON()') === fs.readFileSync(GAME_LAYOUT, 'utf8').replace(/\r/g, ''));
+  R('exportJSON()') === fs.readFileSync(GAME_LAYOUT, 'utf8').replace(/\r/g, '').trim());
 ok('导出的鼠标件不带 text', R('(()=>{const d=buildDoc();return d.rows.flatMap(r=>r.keys).filter(k=>String(k.role).startsWith("mouse.")).every(k=>!("text" in k));})()') === true);
 ok('backdrop 与 indicator 照旧导出', R('(()=>{const d=buildDoc();return !!d.backdrop&&!!d.indicator;})()') === true);
 

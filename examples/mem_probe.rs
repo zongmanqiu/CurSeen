@@ -118,10 +118,15 @@ fn main() {
     show("M0 进程裸基线", snap());
 
     let mut config = Config::default();
-    // ★ 出厂默认**开着桌宠**（2026-12-11 用户拍板）。所以"什么都不开"必须显式关——
+    // ★ 出厂全关（2026-12-12 用户拍板"所有模块默认关闭，开箱干净"）。
     // 否则 idle 档其实带着一整只桌宠在跑，测出来的是"带桌宠"的数，档位名与内容对不上。
     // 各档位因此互斥且显式：idle = 全关，active = 只开拖尾，pet = 只开桌宠。
     config.keyboard_pet.enabled = scene == "pet";
+    // ★ 2026-12-16 键盘合并：桌宠是「键盘 + Tee 桌宠」类型，依附键盘总开关。
+    // 只设 keyboard_pet.enabled 等于什么都没开——探针会静默量到 idle 的数却自称 pet。
+    if scene == "pet" {
+        config.virtual_keyboard.enabled = true;
+    }
     if active {
         config.trail.trail_enabled = true;
     }

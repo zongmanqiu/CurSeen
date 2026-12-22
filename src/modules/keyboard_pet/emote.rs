@@ -1,6 +1,6 @@
 //! 游戏官方表情精灵（emoticons）。
 //!
-//! 素材：`assets/KeyboardPet/emotes/default.png`（DDNet 客户端数据，512×512，4×4 格）。
+//! 素材：`assets/Keyboard/emotes/default.png`（DDNet 客户端数据，512×512，4×4 格）。
 //! 格位与名字逐条对照 `ddnet-master/datasrc/content.py:410-425`，行优先：
 //! row0: oop / exclamation / hearts / drop；row1: dotdot / music / sorry / ghost；
 //! row2: sushi / splattee / deviltee / zomg；row3: zzz / wtf / eyes / question。
@@ -18,10 +18,12 @@
 //! 垂直位置：中心 = `Position.y - 23 - 32·h`，配合高度 `64·h` 可得**底部固定在 -23**，
 //! 即"从头顶往上长"而不是整体上移。
 //!
-//! 引擎 `DrawCmd::Image` 无旋转字段，摆动用 `rotate_scaled_bitmap` 按帧"先缩放再旋转"
-//! 预烘（0.2 秒窗口内每帧一张，宽度恒 64 单位、高 64h；一次性临时位图，可接受）。
-//! **不能**先把整张 128² 精灵转进正方画布再按 h 压扁——那是"先旋转再缩放"，
-//! 与官方的 `QuadContainerAddSprite(64, 64h)` → `QuadsSetRotation` 顺序相反。
+//! 引擎 `DrawCmd::Image` 支持旋转（补丁 101）：平面视角下摆动走
+//! `Canvas::draw_image_rotated`，内容矩形先设为"宽 64、高 64h"再按摆动角旋转，
+//! 不再每帧预烘；3D 视角仍用 `rotate_scaled_bitmap` 预烘后再透视 warp。
+//! 两条路径都保持"先缩放、后旋转"，**不能**先把整张 128² 精灵转进正方画布再按 h
+//! 压扁——那是"先旋转再缩放"，与官方 `QuadContainerAddSprite(64, 64h)` →
+//! `QuadsSetRotation` 顺序相反。
 
 use std::path::Path;
 use std::rc::Rc;
@@ -113,6 +115,13 @@ pub(super) const EMOTE_FADE_MS: f64 = 200.0;
 pub(super) const EMOTE_WIGGLE_MS: f64 = 200.0;
 /// 头顶锚点（游戏单位，相对脚底 Pos）。
 pub(super) const EMOTE_LIFT_U: f32 = 23.0;
+/// 表情可见宽度 = `EMOTE_SIZE × base`（固定倍率，不再随皮肤 body_fill 变）。
+///
+/// 用户口径（2026-12-14）：表情大小不要随皮肤自动适配——不同皮肤的圆球占格/切割
+/// 都不一样，换肤就变大小很怪。固定为老版默认皮肤 default 的 body_fill≈0.625，
+/// 观感回到 2.4.0 的偏小而稳定的样子。注意游戏字面的固定 64 单位相当于倍率 1.0，
+/// 反而更大，故取 0.62 而非照抄字面。
+pub(super) const EMOTE_SIZE: f32 = 0.62;
 
 /// 整张表情图集切好的 16 枚精灵。
 pub(super) struct EmoteSheet {

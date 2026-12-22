@@ -17,10 +17,10 @@ fn content_bounds_covers_the_pet_and_stays_inside_the_screen() {
     m.set_screen(ScreenRect::new(0, 0, 1920, 1080));
     m.skin = Some(parts_skin_with_eyes(&["normal"]));
 
-    let dest = m.dest_rect(&cfg.keyboard_pet);
+    let dest = m.dest_rect(&cfg);
     assert!(dest.w > 0.0 && dest.h > 0.0, "夹具应给出有效目标矩形");
     let r = m
-        .content_bounds(&cfg.keyboard_pet)
+        .content_bounds(&cfg)
         .expect("有皮肤时必须给出内容矩形");
 
     let (rx, ry) = (r.x as f32, r.y as f32);
@@ -50,9 +50,9 @@ fn content_bounds_grows_upward_with_the_bubble_font() {
     m.skin = Some(parts_skin_with_eyes(&["normal"]));
 
     cfg.keyboard_pet.bubble_font = 0.0;
-    let small = m.content_bounds(&cfg.keyboard_pet).expect("小气泡");
+    let small = m.content_bounds(&cfg).expect("小气泡");
     cfg.keyboard_pet.bubble_font = 48.0;
-    let big = m.content_bounds(&cfg.keyboard_pet).expect("大气泡");
+    let big = m.content_bounds(&cfg).expect("大气泡");
 
     assert!(
         big.y < small.y,
@@ -72,7 +72,7 @@ fn content_bounds_is_none_without_a_skin() {
     m.set_screen(ScreenRect::new(0, 0, 1920, 1080));
     assert!(m.skin.is_none(), "夹具前提：没装皮肤");
     assert!(
-        m.content_bounds(&cfg.keyboard_pet).is_none(),
+        m.content_bounds(&cfg).is_none(),
         "没有皮肤就没有内容，不该给出矩形"
     );
 }

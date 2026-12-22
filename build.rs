@@ -16,7 +16,7 @@ fn main() {
             }
         }
     }
-    println!("cargo:rerun-if-changed=build/app.rc");
+    println!("cargo:rerun-if-changed=tools/build/app.rc");
     println!("cargo:rerun-if-changed=assets/icons/app.ico");
     // ★ 版本信息的值是**派生**自 Cargo.toml 的（`CARGO_PKG_*`，见
     //   `compile_version_resource`），所以这里必须盯住这几个环境变量：改了 Cargo.toml 的
@@ -45,13 +45,13 @@ fn run_rc(rc: &Path, src: &Path, res: &Path) -> bool {
     ok && res.exists()
 }
 
-/// 把 `build/app.rc` 里的图标编成 .res，返回其路径；任何一步失败都返回 `None`。
+/// 把 `tools/build/app.rc` 里的图标编成 .res，返回其路径；任何一步失败都返回 `None`。
 ///
 /// 只在 Windows + MSVC 目标上试：GNU 链的 `.res` 由 `windres` 产出，格式不通用。
 fn compile_icon_resource(rc: &Path) -> Option<PathBuf> {
     let out = PathBuf::from(std::env::var("OUT_DIR").ok()?);
     let res = out.join("curseen_icon.res");
-    if run_rc(rc, Path::new("build/app.rc"), &res) {
+    if run_rc(rc, Path::new("tools/build/app.rc"), &res) {
         Some(res)
     } else {
         println!(

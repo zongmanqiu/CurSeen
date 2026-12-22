@@ -89,7 +89,26 @@ mod tests {
         );
         assert_eq!(initial_status(None), "尚未检查更新");
 
-        let older = crate::update::version::Version::parse("0.0.1").expect("可解析");
+        // ★ 不能写死 "0.0.1" 当"更旧版本"：试验版本号就是 0.0.1 时它会等于当前版本
+        // （2026-12-16 改成 0.0.1 试更新窗时当场红）。从当前版本派生一个更小的。
+        let older = if current.patch > 0 {
+            crate::update::version::Version {
+                patch: current.patch - 1,
+                ..current
+            }
+        } else if current.minor > 0 {
+            crate::update::version::Version {
+                minor: current.minor - 1,
+                patch: current.patch,
+                ..current
+            }
+        } else {
+            crate::update::version::Version {
+                major: current.major.saturating_sub(1),
+                ..current
+            }
+        };
+        assert!(older < current, "夹具应构造成比当前版本更旧：{older} vs {current}");
         assert_eq!(initial_status(Some(older)), "尚未检查更新");
 
         let newer = crate::update::version::Version::parse("99.0.0").expect("可解析");

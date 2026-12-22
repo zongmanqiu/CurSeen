@@ -4,15 +4,28 @@ use serde_json::json;
 use serde_json::Value;
 
 use crate::core::config::{
-    Config, ParamValue, FULLSCREEN_ZOOM_MAX, FULLSCREEN_ZOOM_MIN, NOTE_ALPHA_MAX, NOTE_ALPHA_MIN,
-    NOTE_FONT_MAX, NOTE_FONT_MIN, PIP_PANEL_MAX, PIP_PANEL_MIN, PIP_ZOOM_MAX, PIP_ZOOM_MIN,
-    TIMER_DURATION_MAX, TIMER_DURATION_MIN, TIMER_FONT_MAX, TIMER_FONT_MIN, TIMER_OFFSET_MAX,
-    TIMER_OFFSET_MIN,
+    BubblePlacement, Config, KeyboardPetSettings, MouseReactionMode, ParamValue,
+    FULLSCREEN_ZOOM_MAX, FULLSCREEN_ZOOM_MIN, NOTE_ALPHA_MAX, NOTE_ALPHA_MIN, NOTE_FONT_MAX,
+    NOTE_FONT_MIN, PIP_PANEL_MAX, PIP_PANEL_MIN, PIP_ZOOM_MAX, PIP_ZOOM_MIN, TIMER_DURATION_MAX,
+    TIMER_DURATION_MIN, TIMER_FONT_MAX, TIMER_FONT_MIN, TIMER_OFFSET_MAX, TIMER_OFFSET_MIN,
 };
+use crate::modules::keyboard_pet::normalized_emote_scale;
 
 // 兄弟子模块同属本模块命名空间，glob 互引（未用不告警）。
 use super::helpers::*;
 use super::*;
+
+/// 气泡颜色落盘：沿用存量串的位数（6 / 8 位），但带 alpha 的颜色必须写 8 位。
+///
+/// 只用 `fmt_like` 会在存量 6 位时吞掉用户新选的半透明色；只用 `color_hex`
+/// 又会把 `#FFFF00FF` 改写成 `#FFFF00`，让"打开面板不动"误报改动。
+fn bubble_color_hex(existing: &str, c: Color) -> String {
+    if existing.trim_start_matches('#').len() == 8 || c.a != 255 {
+        format!("#{:02X}{:02X}{:02X}{:02X}", c.r, c.g, c.b, c.a)
+    } else {
+        format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)
+    }
+}
 
 /// 把信号 diff 回 `cfg`；返回是否有改动（有改动由调用方 bump 版本 + 落盘）。
 impl PanelModel {
@@ -804,7 +817,13 @@ impl PanelModel {
         setbool!(cfg.overlay.always_on_top, self.vk_always_on_top);
         setbool!(cfg.overlay.avoid_fullscreen, self.vk_fullscreen_avoid);
         // ── 键盘桌宠 ──
-        setbool!(cfg.keyboard_pet.enabled, self.keyboard_pet_enabled);
+        {
+            let want_pet = self.keyboard_kind.get() == 1;
+            if cfg.keyboard_pet.enabled != want_pet {
+                cfg.keyboard_pet.enabled = want_pet;
+                changed = true;
+            }
+        }
         let idx = self.keyboard_pet_skin.get();
         if let Some(name) = self.keyboard_pet_skin_names.get().get(idx) {
             if &cfg.keyboard_pet.skin != name {
@@ -814,18 +833,8 @@ impl PanelModel {
         }
         // 三类可组合资源 + 行为：下拉项就是目录里的文件名（随包默认叫 `default`），
         // 选中哪个就把哪个 id 写回配置，没有"首项写空串"的特殊口径。
-        // 桌宠布局走自己的 `KeyboardPet/layouts/`（与虚拟键盘解耦）；id 从面板
+        // 桌宠布局与虚拟键盘共用同一布局池（2026-12-14 布局池合一）；id 从面板
         // 构建时的 `pet_schemes` 快照取，不在这里重新扫盘。
-        let li = self.keyboard_pet_layout.get();
-        let layout_id = self
-            .pet_schemes
-            .get(li)
-            .map(|e| e.id.clone())
-            .unwrap_or_default();
-        if cfg.keyboard_pet.layout != layout_id {
-            cfg.keyboard_pet.layout = layout_id;
-            changed = true;
-        }
         let behavior_names = self.keyboard_pet_behavior_names.get();
         let weapon_names = self.keyboard_pet_weapon_sheet_names.get();
         let emote_names = self.keyboard_pet_emote_sheet_names.get();
@@ -866,9 +875,18 @@ impl PanelModel {
             KeyboardPetAssetKind::Particle,
             self.keyboard_pet_particle_sheet.get(),
         );
+        // 键帽配色 2026-12-14 起**完全跟随 vk 风格**（keyboard_pet::style::resolve，
+        // 在 ensure_skin 里随 vk 的风格选择 + 用户覆盖解析），桌宠卡不再有款式下拉
+        // 与键帽配色行——调色去虚拟键盘页的风格卡。桌宠专属只剩键帽大小与气泡。
         // 形象调参：信号是 0..1 比例，统一经 slider_pair_sync 还原真实量纲，
         // 并处理“拖滑条 / 输入框打字”谁是本次变化来源。
         setbool!(cfg.keyboard_pet.emotes, self.keyboard_pet_emotes);
+        // 鼠标反应档位：下拉下标 → config 枚举（越界回落出厂默认「完整反应」）。
+        let mouse_mode = MouseReactionMode::from_index(self.keyboard_pet_mouse_reaction.get());
+        if cfg.keyboard_pet.mouse_move_reaction != mouse_mode {
+            cfg.keyboard_pet.mouse_move_reaction = mouse_mode;
+            changed = true;
+        }
         // 常驻眼睛表情：下拉索引 → config 字符串（未命中回落 normal）。
         let expr = KBPET_EYE_STATES
             .get(self.keyboard_pet_expression.get())
@@ -902,105 +920,42 @@ impl PanelModel {
         set_rot(
             &self.keyboard_pet_rot_x,
             &self.keyboard_pet_rot_x_text,
-            &mut cfg.keyboard_pet.view_rot_x,
+            &mut cfg.virtual_keyboard.view_rot_x,
         );
         set_rot(
             &self.keyboard_pet_rot_y,
             &self.keyboard_pet_rot_y_text,
-            &mut cfg.keyboard_pet.view_rot_y,
+            &mut cfg.virtual_keyboard.view_rot_y,
         );
         set_rot(
             &self.keyboard_pet_rot_z,
             &self.keyboard_pet_rot_z_text,
-            &mut cfg.keyboard_pet.view_rot_z,
+            &mut cfg.virtual_keyboard.view_rot_z,
         );
-        // 键盘风格：alpha=0 表示"未设置"，写回空串让内建默认生效。
-        let mut set_color = |slot: &mut String, c: windui::geometry::Color| {
-            let next = if c.a == 0 {
+        // 气泡接管键帽文字（二值开关，见 scene 绘制端）：开 = 键帽文字隐藏、按键
+        // 一律冒气泡；不勾 = 键帽文字总是显示。气泡配色直接承接键帽风格（键帽
+        // idle 三色），没有颜色回写；三色信号与 set_color 闭包已随配色设置删除。
+        setbool!(
+            cfg.keyboard_pet.bubble_takeover,
+            self.keyboard_pet_bubble_takeover
+        );
+        // 桌布颜色（「桌布」卡颜色行）：alpha=0 表示"未设置/关闭"，写回空串让渲染端
+        // 跳过垫子——与 fromcfg 的"空串 → 全透明"严格互逆。独立开关见下一项
+        // （关开关不改颜色）。
+        setbool!(
+            cfg.keyboard_pet.deskmat_enabled,
+            self.keyboard_pet_deskmat_enabled
+        );
+        let deskmat = self.keyboard_pet_deskmat.get();
+        seti2!(
+            cfg.keyboard_pet.deskmat_fill,
+            if deskmat.a == 0 {
                 String::new()
             } else {
-                color_hex(c)
-            };
-            if !same_color(slot, &next) {
-                *slot = next;
-                changed = true;
+                color_hex(deskmat)
             }
-        };
-        set_color(
-            &mut cfg.keyboard_pet.key_fill,
-            self.keyboard_pet_key_fill.get(),
         );
-        set_color(
-            &mut cfg.keyboard_pet.key_fill_pressed,
-            self.keyboard_pet_key_pressed.get(),
-        );
-        set_color(
-            &mut cfg.keyboard_pet.key_border,
-            self.keyboard_pet_key_border.get(),
-        );
-        set_color(
-            &mut cfg.keyboard_pet.key_text,
-            self.keyboard_pet_key_text.get(),
-        );
-        set_color(
-            &mut cfg.keyboard_pet.frame_fill,
-            self.keyboard_pet_frame_fill.get(),
-        );
-        // 气泡颜色/字色也走同一个 set_color（闭包借用 changed，集中在此调用完）。
-        set_color(
-            &mut cfg.keyboard_pet.bubble_fill,
-            self.keyboard_pet_bubble_fill.get(),
-        );
-        set_color(
-            &mut cfg.keyboard_pet.bubble_text,
-            self.keyboard_pet_bubble_text.get(),
-        );
-        set_color(
-            &mut cfg.keyboard_pet.bubble_border,
-            self.keyboard_pet_bubble_border.get(),
-        );
-        // 圆角：0 = 直角（合法值必须落盘）；配置"未设置"（负数）时滑条显示的是
-        // 内建默认——只有用户真的偏离默认才写回，否则"打开面板就算改过"。
-        let radius_eff = if cfg.keyboard_pet.key_radius < 0.0 {
-            crate::core::config::KEYBOARD_PET_DEFAULT_KEY_RADIUS
-        } else {
-            cfg.keyboard_pet.key_radius
-        };
-        let radius = slider_pair_sync(
-            &self.keyboard_pet_key_radius,
-            &self.keyboard_pet_key_radius_text,
-            radius_eff,
-            0.0,
-            0.5,
-            0.01,
-            2,
-        );
-        if (radius_eff - radius).abs() > 1e-4 {
-            cfg.keyboard_pet.key_radius = radius;
-            changed = true;
-        }
-        // 按键字大小：配置 0 是"内建默认"哨兵（KEYBOARD_PET_KEY_FONT_RATIO_DEFAULT），
-        // 滑杆量程 0.2~0.8；对账用等效默认值——用户不动滑杆就不会把哨兵冲成数值。
-        let font_cur = if cfg.keyboard_pet.key_font_ratio > 0.0 {
-            cfg.keyboard_pet.key_font_ratio
-        } else {
-            crate::core::config::KEYBOARD_PET_KEY_FONT_RATIO_DEFAULT
-        };
-        let font = slider_pair_sync(
-            &self.keyboard_pet_key_font,
-            &self.keyboard_pet_key_font_text,
-            font_cur,
-            0.2,
-            0.8,
-            0.01,
-            2,
-        );
-        if (font_cur - font).abs() > 1e-4 {
-            cfg.keyboard_pet.key_font_ratio = font;
-            changed = true;
-        }
-        // 气泡字号：20 = 内建默认（落 0），其它落实际值。set_color 闭包已用完、
-        // changed 借用结束，这里可以自由写。
+        // 气泡字号：20 = 内建默认（落 0），其它落实际值。
         let bubble_font_now = if cfg.keyboard_pet.bubble_font <= 0.0 {
             20.0
         } else {
@@ -1024,13 +979,106 @@ impl PanelModel {
             cfg.keyboard_pet.bubble_font = bubble_font_store;
             changed = true;
         }
-        // Q 弹速率：0 = 关闭，1~10 速度倍率（5.0 出厂）。0 原样落盘，不再回落默认。
+        // 气泡样式（全局独立）：整体倍率 / 三色 / 边框粗细 / 圆角。
+        // 与字号一样走 slider_pair_sync（滑条 0..1 ↔ 真实量纲），越界值钳到端点。
+        let (scale_lo, scale_hi) = KeyboardPetSettings::BUBBLE_SCALE_RANGE;
+        let scale_now = cfg.keyboard_pet.bubble_scale.clamp(scale_lo, scale_hi);
+        let scale = slider_pair_sync(
+            &self.keyboard_pet_bubble_scale,
+            &self.keyboard_pet_bubble_scale_text,
+            scale_now,
+            scale_lo,
+            scale_hi,
+            0.05,
+            2,
+        );
+        if (cfg.keyboard_pet.bubble_scale - scale).abs() > 1e-4 {
+            cfg.keyboard_pet.bubble_scale = scale;
+            changed = true;
+        }
+        let (bw_lo, bw_hi) = KeyboardPetSettings::BUBBLE_BORDER_WIDTH_RANGE;
+        let bw_now = cfg.keyboard_pet.bubble_border_width.clamp(bw_lo, bw_hi);
+        let bw = slider_pair_sync(
+            &self.keyboard_pet_bubble_border_width,
+            &self.keyboard_pet_bubble_border_width_text,
+            bw_now,
+            bw_lo,
+            bw_hi,
+            0.1,
+            1,
+        );
+        if (cfg.keyboard_pet.bubble_border_width - bw).abs() > 1e-4 {
+            cfg.keyboard_pet.bubble_border_width = bw;
+            changed = true;
+        }
+        let (radius_lo, radius_hi) = KeyboardPetSettings::BUBBLE_RADIUS_RANGE;
+        let radius_now = cfg.keyboard_pet.bubble_radius.clamp(radius_lo, radius_hi);
+        let radius = slider_pair_sync(
+            &self.keyboard_pet_bubble_radius,
+            &self.keyboard_pet_bubble_radius_text,
+            radius_now,
+            radius_lo,
+            radius_hi,
+            1.0,
+            0,
+        );
+        if (cfg.keyboard_pet.bubble_radius - radius).abs() > 1e-4 {
+            cfg.keyboard_pet.bubble_radius = radius;
+            changed = true;
+        }
+        // 三色：位数按存量串保留（见 `bubble_color_hex`），带 alpha 不丢。
+        for (field, sig) in [
+            (
+                &mut cfg.keyboard_pet.bubble_fill,
+                self.keyboard_pet_bubble_fill,
+            ),
+            (
+                &mut cfg.keyboard_pet.bubble_text,
+                self.keyboard_pet_bubble_text,
+            ),
+            (
+                &mut cfg.keyboard_pet.bubble_border,
+                self.keyboard_pet_bubble_border,
+            ),
+        ] {
+            let want = bubble_color_hex(field, sig.get());
+            if *field != want {
+                *field = want;
+                changed = true;
+            }
+        }
+        // 气泡数量（同时最多几颗，1~10，出厂 5）：滑条给 f32，落盘取整并钳进范围。
+        let (bubble_lo, bubble_hi) = crate::core::config::KEYBOARD_PET_BUBBLE_MAX_RANGE;
+        let bubble_count_now = cfg.keyboard_pet.bubble_max.clamp(bubble_lo, bubble_hi) as f32;
+        let bubble_count = slider_pair_sync(
+            &self.keyboard_pet_bubble_count,
+            &self.keyboard_pet_bubble_count_text,
+            bubble_count_now,
+            bubble_lo as f32,
+            bubble_hi as f32,
+            1.0,
+            0,
+        );
+        let bubble_count_store =
+            (bubble_count.round() as i64).clamp(bubble_lo as i64, bubble_hi as i64) as u32;
+        if cfg.keyboard_pet.bubble_max != bubble_count_store {
+            cfg.keyboard_pet.bubble_max = bubble_count_store;
+            changed = true;
+        }
+        // 气泡位置（右侧竖排[默认] / 左侧竖排 / 下方横排）：下拉下标 → config 枚举。
+        let bubble_placement = BubblePlacement::from_index(self.keyboard_pet_bubble_placement.get());
+        if cfg.keyboard_pet.bubble_placement != bubble_placement {
+            cfg.keyboard_pet.bubble_placement = bubble_placement;
+            changed = true;
+        }
+        // Q 弹速率：量程取 `KEYBOARD_PET_JELLY_SPEED_RANGE`（0 = 关闭，5.0 出厂）。
+        // 0 原样落盘，不回落默认。
         let jelly_speed = slider_pair_sync(
             &self.keyboard_pet_jelly_speed,
             &self.keyboard_pet_jelly_speed_text,
             cfg.keyboard_pet.jelly_speed,
-            0.0,
-            10.0,
+            crate::core::config::KEYBOARD_PET_JELLY_SPEED_RANGE.0,
+            crate::core::config::KEYBOARD_PET_JELLY_SPEED_RANGE.1,
             0.1,
             1,
         );
@@ -1051,6 +1099,21 @@ impl PanelModel {
         );
         if (cfg.keyboard_pet.pet_scale - pet_scale).abs() > 1e-4 {
             cfg.keyboard_pet.pet_scale = pet_scale;
+            changed = true;
+        }
+        // 表情独立大小（2026-12-14 用户反馈"表情有点大"）：0.5~2.0 倍，出厂 1.0。
+        // `cur` 必须先归一化：≤0 在滑条上是"未设置=1.0"，拿原始 0 当基准会被量化成 0.5。
+        let emote_scale = slider_pair_sync(
+            &self.keyboard_pet_emote_scale,
+            &self.keyboard_pet_emote_scale_text,
+            normalized_emote_scale(cfg.keyboard_pet.emote_scale),
+            0.5,
+            2.0,
+            0.05,
+            1,
+        );
+        if (cfg.keyboard_pet.emote_scale - emote_scale).abs() > 1e-4 {
+            cfg.keyboard_pet.emote_scale = emote_scale;
             changed = true;
         }
         // 活动宽度 / 走动等待：都从面板滑条写回，范围与滑条一致。
@@ -1080,19 +1143,8 @@ impl PanelModel {
             cfg.keyboard_pet.wander_wait_sec = wander_wait;
             changed = true;
         }
-        let key_size = slider_pair_sync(
-            &self.keyboard_pet_key_size,
-            &self.keyboard_pet_key_size_text,
-            cfg.keyboard_pet.key_size,
-            6.0,
-            72.0,
-            1.0,
-            0,
-        );
-        if (cfg.keyboard_pet.key_size - key_size).abs() > 1e-4 {
-            cfg.keyboard_pet.key_size = key_size;
-            changed = true;
-        }
+        // 键帽大小已跟随 vk 风格（tokens.unit，见 keyboard_pet::style::resolve）：
+        // 桌宠侧不再有滑条，config 字段保留作风格未声明 unit 时的回落值。
         // 人物与键盘距离（人物高度 %，-50~100；负值 = 键盘叠到脚上）。
         let kb_gap = slider_pair_sync(
             &self.keyboard_pet_kb_gap,
@@ -1132,14 +1184,6 @@ impl PanelModel {
         );
         if (cfg.keyboard_pet.offset_y_pct - oy).abs() > 1e-4 {
             cfg.keyboard_pet.offset_y_pct = oy;
-            changed = true;
-        }
-        let place = crate::ui::model::PLACEMENTS
-            .get(self.keyboard_pet_placement.get())
-            .copied()
-            .unwrap_or("bottom_right");
-        if cfg.keyboard_pet.placement != place {
-            cfg.keyboard_pet.placement = place.to_string();
             changed = true;
         }
         // ── 全局 ──
@@ -1563,19 +1607,6 @@ impl PanelModel {
         let bg = [picked[0], picked[1], picked[2], 255];
         if cfg.live.bg != bg {
             cfg.live.bg = bg;
-            changed = true;
-        }
-
-        // ── 键盘桌宠 · 直播捕获（独立于虚拟键盘）──
-        let pet_mode = crate::core::config::LiveMode::from_index(self.pet_live_mode.get());
-        if cfg.pet_live.mode != pet_mode {
-            cfg.pet_live.mode = pet_mode;
-            changed = true;
-        }
-        let pet_picked = color_to_array(self.pet_live_bg.get());
-        let pet_bg = [pet_picked[0], pet_picked[1], pet_picked[2], 255];
-        if cfg.pet_live.bg != pet_bg {
-            cfg.pet_live.bg = pet_bg;
             changed = true;
         }
 

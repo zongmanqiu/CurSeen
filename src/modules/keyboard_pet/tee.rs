@@ -9,6 +9,7 @@
 //!（如切枪/握手段在 players.cpp 的 808 附近而非 846-848）。数值与语义已按两个仓库
 //! 双向核实一致——查证时以**符号/函数名**定位，别拿行号硬对。
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::core::config::Config;
@@ -20,9 +21,138 @@ use super::board;
 use super::hand3d;
 use super::paint;
 use super::props;
-use super::{rotate_bitmap, KeyboardPetAction, KeyboardPetModule, PartImage, PartsSkin};
+use super::{rotate_bitmap, FOREVER, KeyboardPetAction, KeyboardPetModule, PartImage, PartsSkin};
 
 use super::foot_angle_index;
+
+/// 空手收到攻击信号后的「邦邦两拳」总时长（ms）：右手150ms达到最大、紧接左手，收势回位。
+const PUNCH_MS: f64 = 700.0;
+
+// ── jelly 行走旋转位图缓存（默认关闭，env CURSEEN_JELLY_ROT_CACHE=1 开启）──
+//
+// 正对画面下身体/合并双眼的旋转原本交给 windui 的 `image_rotated`（每帧一次 Canvas
+// 旋转 + 预缩放）。这里按**物理目标尺寸**预先烘焙成 1:1 位图，命中后直接落物理矩形，
+// 把每帧的预滤波+旋转采样省掉。只在扁平视角启用；3D 必须走原来的逐像素 warp。
+/// 角度量化步长（圈）：0.00025 圈 ≈ 0.09°。jelly 热点 ±0.008754 圈稳定落两个桶。
+pub(super) const JELLY_ROT_QUANT: f32 = 0.00025;
+/// LRU 条数上限（body 251²≈252KB/条，眼睛更小）。
+const JELLY_ROT_MAX_ENTRIES: usize = 8;
+/// 字节上限 2 MiB（8 条 body 约 2.0–2.1 MB，超限先淘汰最久未用）。
+pub(super) const JELLY_ROT_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+fn jelly_quant_turns(angle: f32) -> f32 {
+    (angle / JELLY_ROT_QUANT).round() * JELLY_ROT_QUANT
+}
+
+/// 缓存键：烘焙世代（皮肤 id|色相）+ 源位图身份 + 对象 kind + 物理宽高 + 量化角。
+/// 任一分量变化都意味着旧位图 stale，必须重烘。
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct JellyRotKey {
+    pub(super) bake_key: String,
+    pub(super) src: usize,
+    pub(super) kind: u8,
+    pub(super) w: u32,
+    pub(super) h: u32,
+    pub(super) q: i32,
+}
+
+struct JellyRotEntry {
+    bmp: Rc<RgbaBitmap>,
+    last: u64,
+}
+
+pub(super) struct JellyRotCache {
+    entries: HashMap<JellyRotKey, JellyRotEntry>,
+    clock: u64,
+    bytes: usize,
+    hits: u64,
+    bakes: u64,
+}
+
+impl Default for JellyRotCache {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            clock: 0,
+            bytes: 0,
+            hits: 0,
+            bakes: 0,
+        }
+    }
+}
+
+impl JellyRotCache {
+    pub(super) fn get_or_bake(
+        &mut self,
+        key: JellyRotKey,
+        src: &Rc<RgbaBitmap>,
+        draw_w: f32,
+        draw_h: f32,
+        angle: f32,
+    ) -> Rc<RgbaBitmap> {
+        self.clock = self.clock.wrapping_add(1);
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.last = self.clock;
+            self.hits = self.hits.wrapping_add(1);
+            return Rc::clone(&entry.bmp);
+        }
+        self.bakes = self.bakes.wrapping_add(1);
+        let (bmp, _, _) = super::rotate_scaled_bitmap(src, angle, draw_w, draw_h);
+        let bmp = Rc::new(bmp);
+        let bytes = bmp.rgba.len();
+        // 先淘汰到既满足条数上限又满足字节上限（最久未用先走），再插入新条目。
+        while !self.entries.is_empty()
+            && (self.entries.len() >= JELLY_ROT_MAX_ENTRIES
+                || self.bytes.saturating_add(bytes) > JELLY_ROT_MAX_BYTES)
+        {
+            let victim = self
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| e.last)
+                .map(|(k, _)| k.clone());
+            match victim {
+                Some(k) => {
+                    if let Some(e) = self.entries.remove(&k) {
+                        self.bytes = self.bytes.saturating_sub(e.bmp.rgba.len());
+                    }
+                }
+                None => break,
+            }
+        }
+        // 2 MiB 是常规多条目预算；单个结果就超限时上面的淘汰已把表清空，
+        // 仍把它作为唯一项缓存，避免仅实验开启路径下每帧重烘同一张大图。
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.entries.insert(
+            key,
+            JellyRotEntry {
+                bmp: Rc::clone(&bmp),
+                last: self.clock,
+            },
+        );
+        bmp
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+        self.clock = 0;
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// 测试观测用：(命中数, 重烘数)，全程累加，clear 不清计数。
+    #[cfg(test)]
+    pub(super) fn stats(&self) -> (u64, u64) {
+        (self.hits, self.bakes)
+    }
+}
 
 /// 钩锁悬挂段的程序化摆荡：**单向**从钩点一侧荡到另一侧，不在空中回摆。
 ///
@@ -385,7 +515,136 @@ fn raw_hand(skin: &PartsSkin) -> Option<&PartImage> {
     skin.hands.get("left").or_else(|| skin.hands.get("right"))
 }
 
+/// 官方 RenderHand 的握手（20 单位四方形）：平面视角直接旋转稳定源图，
+/// 3D 视角仍先烘焙成 hypot 方图再进逐像素透视。`image_rotated` 返回 false 即 3D。
+fn draw_official_hand(
+    p: &mut paint::Painter,
+    hand: &PartImage,
+    hx: f32,
+    hy: f32,
+    angle_rad: f32,
+    anim_scale: f32,
+) {
+    let turns = angle_rad / (2.0 * std::f32::consts::PI);
+    let width = 20.0 * anim_scale;
+    let height = width * hand.bmp.h as f32 / hand.bmp.w.max(1) as f32;
+    let content = Rect::new(
+        (hx - width / 2.0).round(),
+        (hy - height / 2.0).round(),
+        width,
+        height,
+    );
+    if !p.image_rotated(&hand.bmp, content, 1.0, turns) {
+        let bmp = Rc::new(rotate_bitmap(&hand.bmp, turns));
+        // 旋转画布是 hypot(w,h) 正方形：按“内容 = 20 单位”反算绘制边长。
+        let quad = 20.0 * anim_scale * (bmp.w as f32 / hand.bmp.w.max(1) as f32);
+        p.image_live(
+            &bmp,
+            Rect::new((hx - quad / 2.0).round(), (hy - quad / 2.0).round(), quad, quad),
+            1.0,
+        );
+    }
+}
+
+/// 按鼠标左/右键时，手落点从按键帽中心向指示器中心偏移的比例（2026-12-16 用户口径：
+/// 手稍微偏向指示器一点，否则鼠标小的时候容易被手整个盖住）。只做位置偏移，
+/// 不改变按键手形态/缩小与实际命中的键帽。
+pub(super) const MOUSE_PRESS_INDICATOR_BIAS: f32 = 0.35;
+
 impl KeyboardPetModule {
+    /// 某只手静止时的基准 x（场景画布坐标）：来自皮肤 `hands` 的静置坐标。
+    /// 皮肤缺该手时退回场景中线两侧的占位（仍保证左右各一只）。
+    fn hand_rest_x(&self, side: usize) -> Option<f32> {
+        let skin = self.skin.as_ref()?;
+        let scene_w = skin.scene.0 as f32;
+        let canvas_w = skin.canvas.0.max(1) as f32;
+        let cx = scene_w / 2.0;
+        let scale = scene_w / canvas_w;
+        let key = if side == 0 { "left" } else { "right" };
+        skin.hands
+            .get(key)
+            .map(|h| cx + (h.x - canvas_w / 2.0) * scale)
+            .or(Some(if side == 0 { cx - 40.0 } else { cx + 40.0 }))
+    }
+
+    /// 可见 x 离哪只手更近（0 = 屏幕左/左手，1 = 屏幕右/右手）。
+    pub(super) fn nearer_hand_x(&self, visible_x: f32) -> usize {
+        let Some(left) = self.hand_rest_x(0) else {
+            return 1;
+        };
+        let right = self.hand_rest_x(1).unwrap_or(left + 80.0);
+        if (visible_x - left).abs() <= (visible_x - right).abs() {
+            0
+        } else {
+            1
+        }
+    }
+
+    /// 该手是否"正按住别的键"（操作不过来）：近手忙时让远手接手。
+    fn hand_busy_with(&self, side: usize, code: Option<&str>) -> bool {
+        let keys = self.hand_key.borrow();
+        let down = self.hand_key_down.get();
+        down[side] && keys[side].as_deref().is_some_and(|k| Some(k) != code)
+    }
+
+    /// 触发元素可见 x → 实际接手的手：必须用离触发物近的那只手；近手正按着
+    /// 别的键（忙）才换远手；两只手都腾不开时仍取近手（确定性）。
+    pub(super) fn pick_hand_for_x(&self, visible_x: f32, code: Option<&str>) -> usize {
+        let near = self.nearer_hand_x(visible_x);
+        if self.hand_busy_with(near, code) {
+            let far = 1 - near;
+            if !self.hand_busy_with(far, code) {
+                return far;
+            }
+        }
+        near
+    }
+
+    /// 滚轮脉冲高亮到点收走（同虚拟键盘 `sweep`）：从 `held` 里移除轮键并标脏，
+    /// 下一帧恢复 idle 色；有键按住时 `next_change_ms` 已会补帧，无需额外定时。
+    pub(super) fn expire_wheel_pulses(&mut self, now: f64) {
+        let mut until = self.wheel_pulse_until.get();
+        let mut changed = false;
+        for (i, name) in ["WheelUp", "WheelDown"].iter().enumerate() {
+            if until[i] != f64::NEG_INFINITY && now >= until[i] {
+                until[i] = f64::NEG_INFINITY;
+                if self.held.remove(*name).is_some() {
+                    changed = true;
+                }
+            }
+        }
+        self.wheel_pulse_until.set(until);
+        if changed {
+            self.dirty.set(true);
+        }
+    }
+
+    // ── 鼠标反应档位的四条判据（2026-12-20；随 gaze/hover 一起住在 tee.rs）──
+    //
+    // `mouse_reaction` 由 tick 每帧从 config 同步；纯光标移动的时刻 `mouse_move_ms`
+    // 在 set_cursor 里总记录，这里只看"这个档位要不要理它"。
+
+    /// 纯光标移动是否还在 [`super::MOUSE_HAND_LINGER_MS`] 活跃窗内（只读时间戳，不看档位）。
+    pub(super) fn mouse_move_recent(&self) -> bool {
+        self.now_ms.get() - self.mouse_move_ms.get() < super::MOUSE_HAND_LINGER_MS
+    }
+
+    /// 手的推鼠标跟随（hover）：三档都跟——只要鼠标刚动过（纯移动的减频只减眼/身/叫回）。
+    pub(super) fn mouse_hand_following(&self) -> bool {
+        self.mouse_move_recent()
+    }
+
+    /// 纯光标移动是否算"正在用鼠标"的工作态信号（叫回键盘/保持坐姿/续等待）：
+    /// 只有完整反应档为真且鼠标刚动过。
+    pub(super) fn mouse_move_recalls(&self) -> bool {
+        self.mouse_reaction.get().recall_on_move() && self.mouse_move_recent()
+    }
+
+    /// 是否"正在用鼠标"的工作态：按着鼠标键（三档都是强互动），或完整反应档下光标刚动过。
+    pub(super) fn mouse_work_active(&self) -> bool {
+        self.mouse_button_held() || self.mouse_move_recalls()
+    }
+
     /// 正在按的键 → 对应侧手要落的键帽中心（场景画布坐标）。
     ///
     /// 优先 `last_key`（最近按下、还按着的），否则取任一按着的键（排序取首个，保证
@@ -400,13 +659,37 @@ impl KeyboardPetModule {
         kb_y: f32,
         mouse_shift: (f32, f32),
     ) -> Option<(f32, f32)> {
+        self.pressed_key_anchor_filtered(kb, kb_x, kb_y, mouse_shift, true)
+    }
+
+    /// 只看**键盘键**的按下锚点：忽略鼠标件上的按键。用于「仅手部跟随」档的注视与
+    /// 倾身——按鼠标键时眼睛/身体不跟过去；同时按着键盘键时仍照常看键帽/倾过去。
+    pub(super) fn pressed_keyboard_anchor(
+        &self,
+        kb: &board::PetBoard,
+        kb_x: f32,
+        kb_y: f32,
+        mouse_shift: (f32, f32),
+    ) -> Option<(f32, f32)> {
+        self.pressed_key_anchor_filtered(kb, kb_x, kb_y, mouse_shift, false)
+    }
+
+    fn pressed_key_anchor_filtered(
+        &self,
+        kb: &board::PetBoard,
+        kb_x: f32,
+        kb_y: f32,
+        mouse_shift: (f32, f32),
+        include_mouse: bool,
+    ) -> Option<(f32, f32)> {
+        let accept = |k: &board::PetKey| include_mouse || !k.role.starts_with("mouse");
         let held = |name: &str| self.held.get(name).is_some_and(|(_, n)| *n > 0);
         let mut pick: Option<&board::PetKey> = None;
         if let Some(last) = self.last_key.as_deref() {
             pick = kb
                 .keys
                 .iter()
-                .find(|k| k.held_name.as_deref() == Some(last) && held(last));
+                .find(|k| accept(k) && k.held_name.as_deref() == Some(last) && held(last));
         }
         if pick.is_none() {
             // last_key 失效（多键同按后松开其中一个）：从仍按着的键里按名排序取首个。
@@ -418,7 +701,7 @@ impl KeyboardPetModule {
                         && kb
                             .keys
                             .iter()
-                            .any(|k| k.held_name.as_deref() == Some(n.as_str()))
+                            .any(|k| accept(k) && k.held_name.as_deref() == Some(n.as_str()))
                 })
                 .map(|(n, _)| n)
                 .collect();
@@ -426,7 +709,7 @@ impl KeyboardPetModule {
             pick = names.first().and_then(|n| {
                 kb.keys
                     .iter()
-                    .find(|k| k.held_name.as_deref() == Some(n.as_str()))
+                    .find(|k| accept(k) && k.held_name.as_deref() == Some(n.as_str()))
             });
         }
         let k = pick?;
@@ -445,9 +728,10 @@ impl KeyboardPetModule {
         Some(anchor)
     }
 
-    /// 鼠标左键件的可见中心（与 `pressed_key_anchor` 同一套 180° 翻转 + mouse_shift）。
-    /// 鼠标移动时眼睛要看"手按鼠标的地方"，而不是最近按下的键帽——鼠标只移动不按键时
-    /// `held` 无键盘键，`pressed_key_anchor` 返回 None 会让眼睛正视前方（用户报的 bug）。
+    /// 手推鼠标时的贴点 = **位置指示器中心**（2026-12-15 用户口径）：手平常推着
+    /// 指示器走、眼睛看手位——不再用左右键帽 rect 与指示器合成（鼠标样式一变
+    /// 各处计算就漂）。同一套 180° 翻转 + mouse_shift。无指示器的布局返回 None
+    /// （眼睛走停留窗、手回基准位）。
     pub(super) fn mouse_anchor(
         &self,
         kb: &board::PetBoard,
@@ -455,14 +739,26 @@ impl KeyboardPetModule {
         kb_y: f32,
         mouse_shift: (f32, f32),
     ) -> Option<(f32, f32)> {
-        let k = kb
-            .keys
-            .iter()
-            .find(|k| k.role.starts_with("mouse.button.left"))?;
+        let i = kb.indicator.as_ref()?;
         Some((
-            kb_x + kb.width - (k.rect.x + k.rect.w / 2.0) - mouse_shift.0,
-            kb_y + kb.height - (k.rect.y + k.rect.h / 2.0) - mouse_shift.1,
+            kb_x + kb.width - i.at.0 - mouse_shift.0,
+            kb_y + kb.height - i.at.1 - mouse_shift.1,
         ))
+    }
+
+    /// 推鼠标（光标移动、未按键）的跟随位：返回 (接手的手, 指示器中心)。
+    /// 手的选择与按键同一规则——离触发物（指示器中心）近的手优先，近手正按着
+    /// 别的键时换远手；无指示器的布局返回 None（眼睛走停留窗、手回基准位）。
+    pub(super) fn mouse_hover(
+        &self,
+        kb: &board::PetBoard,
+        kb_x: f32,
+        kb_y: f32,
+        mouse_shift: (f32, f32),
+    ) -> Option<(usize, (f32, f32))> {
+        let anchor = self.mouse_anchor(kb, kb_x, kb_y, mouse_shift)?;
+        let side = self.pick_hand_for_x(anchor.0, None);
+        Some((side, anchor))
     }
 
     /// ★ 打字态眼睛注视目标：鼠标活跃时看鼠标件（跟手一致），否则看最近按下的键帽。
@@ -474,11 +770,35 @@ impl KeyboardPetModule {
         kb_y: f32,
         mouse_shift: (f32, f32),
     ) -> Option<(f32, f32)> {
-        let direct = if self.mouse_hand_active() {
-            self.mouse_anchor(kb, kb_x, kb_y, mouse_shift)
-                .or_else(|| self.pressed_key_anchor(kb, kb_x, kb_y, mouse_shift))
-        } else {
+        // ★ 优先级（用户口径 2026-12-15）："最近按了什么，哪边有信号看哪边"。
+        // 键盘键是比"鼠标刚移动过(linger 1.2s)"更强的信号——移动鼠标马上停下再敲键，
+        // 不该还盯着鼠标件。故：先看最近按下的**键盘键**（pressed_key_anchor，只认 held
+        // 里仍按着的键帽）；只有真按着鼠标键、或压根没有键盘键信号时，才看鼠标件。
+        //
+        // ★ 鼠标反应档位（2026-12-20 三档定稿：仅手部跟随 / 按键时注视 / 完整反应）：
+        // - 纯移动看鼠标：只有「完整反应」档；另两档鼠标怎么动都不追。
+        // - 按鼠标键看鼠标：完整按键反应（按键时注视 / 完整反应）才看；
+        //   仅手部跟随档按键只落手（不看不倾），但按键仍是强互动——叫回/唤醒照常走 held 其它路径。
+        // - 键盘键的注视在三档都不变。
+        let mode = self.mouse_reaction.get();
+        let key_anchor = if mode.full_button_react() {
             self.pressed_key_anchor(kb, kb_x, kb_y, mouse_shift)
+        } else {
+            self.pressed_keyboard_anchor(kb, kb_x, kb_y, mouse_shift)
+        };
+        let mouse_pressed = self
+            .held
+            .iter()
+            .any(|(n, (_, c))| *c > 0 && (n.starts_with("Mouse") || n == "LMB" || n == "RMB"));
+        let mouse_anchor = self.mouse_anchor(kb, kb_x, kb_y, mouse_shift);
+        let direct = if mouse_pressed && mode.full_button_react() {
+            mouse_anchor.or(key_anchor)
+        } else if key_anchor.is_some() {
+            key_anchor // 键盘键信号优先（用户 2026-12-15 口径）
+        } else if mode.gaze_on_move() && self.mouse_move_recent() {
+            mouse_anchor // 只有完整反应档：纯移动（linger 活跃）才看鼠标件
+        } else {
+            None // 都没信号 → 走下面的 gaze_last 停留窗，不硬看鼠标
         };
         // ★ 目标短暂消失时（慢节奏打字间隙、鼠标瞬时静默）沿用上次目标一小段，
         // 避免眼睛回正又立刻移回、看起来眼神飘忽。窗口与手的停留窗同口径。
@@ -526,6 +846,10 @@ impl KeyboardPetModule {
     /// ★ 双手各自落点（读事件驱动写入的持久状态，KuroCat activeForKey 口径）。
     /// 返回 [左, 右]，None=回基准位。每只手记住最近键，松开后仍停留 [`HAND_KEY_LINGER_MS`]——
     /// 交替打字时 held 常只有一颗键，只读 held 就永远只有一只手动（病根）。
+    ///
+    /// 鼠标键与键盘键走同一条路：MouseDown 把归属锁到离它近的手（近手忙则远手），
+    /// 这里按该手记住的键名找到鼠标键帽并给落点（翻转手型 + 缩小）；推鼠标（无按键）
+    /// 时无落点，手贴指示器中心的跟随位由 [`Self::mouse_hover`] 提供，不进本返回值。
     pub(super) fn hand_targets(
         &self,
         kb: &board::PetBoard,
@@ -542,29 +866,24 @@ impl KeyboardPetModule {
                 a.0 -= mouse_shift.0;
                 a.1 -= mouse_shift.1;
             }
+            // ★ 鼠标左/右键按下时手位稍向指示器中心偏：小鼠件被手一盖就看不见了。
+            let click_key = matches!(
+                k.code,
+                crate::core::events::KeyCode::MouseLeft
+                    | crate::core::events::KeyCode::MouseRight
+            );
+            if click_key && k.role.starts_with("mouse") {
+                if let Some(ind) = kb.indicator.as_ref() {
+                    let ind_pos = (
+                        kb_x + kb.width - ind.at.0 - mouse_shift.0,
+                        kb_y + kb.height - ind.at.1 - mouse_shift.1,
+                    );
+                    a.0 += (ind_pos.0 - a.0) * MOUSE_PRESS_INDICATOR_BIAS;
+                    a.1 += (ind_pos.1 - a.1) * MOUSE_PRESS_INDICATOR_BIAS;
+                }
+            }
             a
         };
-        // ★ 鼠标移动时手落在**鼠标本体**（指示器中心）而不是左键：左键只有半颗键帽大，
-        // 圆手压在上面像"手点在角落"；指示器正好画在本体中央，也是官方统一的鼠标锚点。
-        // 没有 indicator 的布局退回机身（backdrop）中心，再退才用左键。
-        let mouse_anchor = kb
-            .indicator
-            .as_ref()
-            .map(|i| (i.at.0, i.at.1))
-            .or_else(|| {
-                kb.backdrop.as_ref().map(|b| {
-                    (
-                        b.rect.x + b.rect.w / 2.0,
-                        b.rect.y + b.rect.h / 2.0,
-                    )
-                })
-            })
-            .map(|a| {
-                (
-                    kb_x + kb.width - a.0 - mouse_shift.0,
-                    kb_y + kb.height - a.1 - mouse_shift.1,
-                )
-            });
         let find = |name: &str| {
             kb.keys
                 .iter()
@@ -581,25 +900,10 @@ impl KeyboardPetModule {
                 .is_some_and(|_n| down[side] || now - t0[side] < super::HAND_KEY_LINGER_MS)
         };
         let mut result: [Option<(f32, f32)>; 2] = [None, None];
-        if self.mouse_hand_active() {
-            // 左手 → 鼠标本体（指示器中心）；右手 → 它记住的那颗键（停留窗内）。
-            result[0] = mouse_anchor.or_else(|| {
-                kb.keys
-                    .iter()
-                    .find(|k| k.role.starts_with("mouse.button.left"))
-                    .map(anchor_of)
-            });
-            if active(1) {
-                if let Some(k) = keys[1].as_deref().and_then(find) {
-                    result[1] = Some(anchor_of(k));
-                }
-            }
-        } else {
-            for side in 0..2 {
-                if active(side) {
-                    if let Some(k) = keys[side].as_deref().and_then(find) {
-                        result[side] = Some(anchor_of(k));
-                    }
+        for side in 0..2 {
+            if active(side) {
+                if let Some(k) = keys[side].as_deref().and_then(find) {
+                    result[side] = Some(anchor_of(k));
                 }
             }
         }
@@ -696,6 +1000,7 @@ impl KeyboardPetModule {
         // Dir = normalize(HookPos - Pos)（人→钩），AngleOffset = -π/2；朝左取
         // `Angle - Offset`、朝右取 `Angle + Offset`。quad 20×20 单位。
         // 早先直接贴静止手图（那张已预烘 -75°）：既不跟钩向旋转、角度也不是官方握手角。
+        // 平面视角改为直接旋转稳定源图（E2.2），3D 仍由 `draw_official_hand` 预烘。
         let hand_at = props::HAND_REACH_U + 1.0; // 官方 Dir(1) + Dir*PostRotOffset.x(20)
         let hpx = grip_x + dir.0 * hand_at * anim_scale;
         let hpy = grip_y + dir.1 * hand_at * anim_scale;
@@ -706,17 +1011,7 @@ impl KeyboardPetModule {
             } else {
                 angle_rad - std::f32::consts::PI / 2.0
             };
-            let bmp = Rc::new(rotate_bitmap(
-                &hand.bmp,
-                hand_angle / (2.0 * std::f32::consts::PI),
-            ));
-            // 旋转画布是 hypot(w,h) 正方形：按"内容 = 20 单位"反算绘制边长。
-            let quad = 20.0 * anim_scale * (bmp.w as f32 / hand.bmp.w as f32);
-            p.image_live(
-                &bmp,
-                Rect::new(hpx - quad / 2.0, hpy - quad / 2.0, quad, quad),
-                1.0,
-            );
+            draw_official_hand(p, hand, hpx, hpy, hand_angle, anim_scale);
         }
         Some(dir)
     }
@@ -742,8 +1037,9 @@ impl KeyboardPetModule {
     ///   相反侧），贴身。左右镜像随朝向。
     /// - 持握（Hold）：**不在这里画**——由 `carrying` 路径走官方 `draw_weapon`（DDNet
     ///   游戏原版持握、人坐着手里拿着武器），见 mod.rs 的 carrying 判定。
-    /// 位图缓存：武器图集进程内固定，(方案, 武器, 朝向) 相同即复用同一张烘焙位图。
-    /// off 单位=anim_scale；具体数值见下方常量（用户给的参考值经贴身微调）。
+    ///   位图缓存：(方案, 武器, 朝向) 相同即复用同一张烘焙位图；换武器图集时由
+    ///   ensure_skin / reload_assets 连同 game_sheet 一起作废（key 不含图集 id）。
+    ///   off 单位=anim_scale；具体数值见下方常量（用户给的参考值经贴身微调）。
     pub(super) fn draw_sleep_weapon(
         &self,
         p: &mut paint::Painter,
@@ -812,7 +1108,7 @@ impl KeyboardPetModule {
 
     /// 侧靠（Back）睡眠武器位图：统一竖直、枪口朝上（恒 -0.25 圈，不分左右）；
     /// 左右镜像完全交给 flip_v，角度不取反（取反会让朝左的武器倒立，实测确认）。
-    /// 武器图集固定 → 同键烘一次复用。持握(Hold)不走这里（用官方 draw_weapon）。
+    /// 同键烘一次复用，换图集时随 game_sheet 一起作废。持握(Hold)不走这里（用官方 draw_weapon）。
     fn bake_sleep_weapon(
         &self,
         sheet: &props::GameSheet,
@@ -859,6 +1155,7 @@ impl KeyboardPetModule {
     /// `Position + Dir*offsetx - Dir*Recoil*10`，y 再加 `offsety`；锤子单独用 attach。
     /// 这套口径下，所有武器的比例与相对位置与原版一致，不存在二次拉伸。
     /// 桌宠专属的"手落键帽"只在打字态由 `draw_tee_hands` 负责，与本函数完全隔离。
+    #[allow(clippy::too_many_arguments)] // 官方 draw_weapon 口径的入参面，打包反而晦涩
     fn draw_weapon(
         &self,
         p: &mut paint::Painter,
@@ -963,15 +1260,15 @@ impl KeyboardPetModule {
         };
 
         // 武器 quad（官方 players.cpp:1096-1101）：对角线 = VisualSize，等比不拉伸。
-        // rotate_bitmap 把 body 烘进 hypot(w,h) 正方形，故画成 VisualSize 正方形即可得到
-        // 官方 quad（内容占 (w,h)/hypot × VisualSize）。**不做任何额外缩放**。
+        // 平面视角直接把原始 body 交给 Canvas 旋转（补丁 101）：绘制矩形取内容比
+        // (w,h)/hypot × VisualSize，其对角线正好是 VisualSize，不再每帧先烘一张
+        // hypot 正方形。3D 视角仍要先烘方图再进逐像素透视 warp，单位口径不变。
         let body_src = sheet.body(weapon);
         // 官方 dir<0 用**垂直翻转**的第二个精灵变体（players.cpp:1098 `QuadsSetSubset(0,1,1,0)`；
         // teeview `getWeapon(weapon, facingLeft)` → `Canvas.flipY`）。不是水平镜像。
-        let flipped_body;
-        let body: &crate::core::image::RgbaBitmap = if facing_left {
-            flipped_body = body_src.flip_v();
-            &flipped_body
+        // 翻转体在 GameSheet 里懒缓存，避免左向时每帧重新 flip_v（新指针也会让预缩放缓存 miss）。
+        let body = if facing_left {
+            sheet.body_flipped(weapon)
         } else {
             body_src
         };
@@ -1001,14 +1298,23 @@ impl KeyboardPetModule {
         };
         // ★ 切枪动画增量角（QmClient WeaponSwitchAngle）：随缓动归零，叠加在官方角度上。
         let angle_turns = angle_turns + switch.map(|(a, _, _)| a).unwrap_or(0.0);
-        let weapon_bmp = Rc::new(rotate_bitmap(body, angle_turns));
         let quad = weapon.visual_size() * anim_scale;
-        // 每帧新烘的旋转位图 → 不走透视缓存（见 `Painter::image_live` 的说明）。
-        p.image_live(
-            &weapon_bmp,
-            Rect::new(wx - quad / 2.0, wy - quad / 2.0, quad, quad),
-            1.0,
+        let side = (body.w as f32).hypot(body.h as f32);
+        let content = Rect::new(
+            wx - quad * body.w as f32 / side / 2.0,
+            wy - quad * body.h as f32 / side / 2.0,
+            quad * body.w as f32 / side,
+            quad * body.h as f32 / side,
         );
+        // 平面视角成功；3D 视角返回 false，走下面原有的逐帧预烘 + image_live。
+        if !p.image_rotated(body, content, 1.0, angle_turns) {
+            let weapon_bmp = Rc::new(rotate_bitmap(body, angle_turns));
+            p.image_live(
+                &weapon_bmp,
+                Rect::new(wx - quad / 2.0, wy - quad / 2.0, quad, quad),
+                1.0,
+            );
+        }
 
         // 枪口闪光（仅 gun/shotgun）：官方时长 `muzzleduration`（content.py:101 默认
         // 5 tick = 100 ms）；位置 = 武器中心 + Dir×muzzleoffsetx，垂直方向再上抬
@@ -1110,8 +1416,8 @@ impl KeyboardPetModule {
         // ★ 官方 RenderHand（players.cpp:53-68 + 846-848）：
         // `Angle = angle(Dir) + AngleOffset`；`HandPos = WeaponPosition + Dir
         // + Dir*PostRotOffset.x + DirY*PostRotOffset.y`；quad 20×20 单位。
-        // **手必须按 Angle 旋转**（握把姿态全靠这个），且用未预烘的原始手图；
-        // hammer/laser 官方无握手（hand_pose = None）。
+        // **手必须按 Angle 旋转**（握把姿态全靠这个）；平面视角直接旋转稳定源图
+        // （E2.2），3D 由 `draw_official_hand` 预烘；hammer/laser 官方无握手（hand_pose = None）。
         if let Some((angle_off, (post_x, post_y))) = weapon.hand_pose() {
             if let Some(hand) = raw_hand(skin) {
                 let dir_y_sign = if aim_x < 0.0 { -1.0 } else { 1.0 };
@@ -1126,29 +1432,16 @@ impl KeyboardPetModule {
                 } else {
                     aim_angle + angle_off
                 };
-                let bmp = Rc::new(rotate_bitmap(
-                    &hand.bmp,
-                    hand_angle / (2.0 * std::f32::consts::PI),
-                ));
-                // 旋转画布是 hypot(w,h) 正方形：按"内容 = 20 单位"反算绘制边长。
-                let quad = 20.0 * anim_scale * (bmp.w as f32 / hand.bmp.w as f32);
                 // 与武器同一口径：攻击收尾不淡出（见 `draw_weapon` 顶部注释），
                 // 否则武器灭了、手还悬在握把位置。
-                p.image_live(
-                    &bmp,
-                    Rect::new(
-                        (hx - quad / 2.0).round(),
-                        (hy - quad / 2.0).round(),
-                        quad,
-                        quad,
-                    ),
-                    1.0,
-                );
+                draw_official_hand(p, hand, hx, hy, hand_angle, anim_scale);
             }
         }
     }
 
-    /// 第二大类（键盘桌宠）的**坐姿双手**：双手都在身前，各自独立跟随自己的目标。
+    /// 键盘桌宠的**双手**：打字态时双手都在身前，各自独立跟随自己的目标；待机时只有
+    /// 正在播放带 hand_left/hand_right 轨道的动作（挥挥手/伸伸懒腰）才由 scene 的
+    /// gesture_hands 路径调用本函数，并用 `hand_alpha` 淡入淡出（平时不画自定义爪）。
     ///
     /// ★ 移植 KuroCat（`catEngine3d.ts`）的双手逻辑：每只手有独立落点，纯打字时
     /// 按屏幕左右半区分给两只手（**双手能同时按不同键**），鼠标活跃时左手被鼠标
@@ -1157,6 +1450,7 @@ impl KeyboardPetModule {
     ///
     /// 手在落点之间用**弹簧平滑**移动（KuroCat 的 per-paw Spring），不瞬移。
     /// 第一大类（游戏风格）不调用本函数——手由 `RenderHand` 官方口径表现。
+    #[allow(clippy::too_many_arguments)] // 双手姿态输入面一一对应调用点，打包反而晦涩
     pub(super) fn draw_tee_hands(
         &self,
         p: &mut paint::Painter,
@@ -1164,7 +1458,14 @@ impl KeyboardPetModule {
         tee: Rect,
         press_left: Option<(f32, f32)>,
         press_right: Option<(f32, f32)>,
+        // 推鼠标跟随位（按手分派：离指示器近的手优先、近手忙则远手）：
+        // 用**翻转手型**（与按键手同源、上下镜像手尖朝下）跟随、**不缩小**——
+        // 形态固定为翻转手，只有 press_target 才触发 hand_press_flatten 缩小。
+        hover: [Option<(f32, f32)>; 2],
         show: bool,
+        press_flatten: f32,
+        // 待机手势用的整体透明度包络（打字态恒 1）：手势前后淡入淡出，避免双手突兀弹出/消失。
+        hand_alpha: f32,
     ) {
         if !show {
             return;
@@ -1192,18 +1493,26 @@ impl KeyboardPetModule {
             )
         };
         // JSON 动作的手部轨道（left/right 是 json 的手名，不是屏幕左右）。
-        let hand_fx = self.actions.pose(self.now_ms.get());
+        let mut hand_fx = self.actions.pose(self.now_ms.get());
+        if let Some(punch) = self.punch_fx() {
+            hand_fx.hand_left = punch[0];
+            hand_fx.hand_right = punch[1];
+        }
         // 统一落手：动作的位移/缩放/旋转/透明度都作用在这张手上；默认中性 = 原样。
         let put = |p: &mut paint::Painter,
                    bmp: &Rc<RgbaBitmap>,
                    (cx, cy): (f32, f32),
-                   quad: f32,
-                   f: actions::PartFx| {
+                    quad: f32,
+                    f: actions::PartFx,
+                    press_scale: f32| {
             let cx = cx + f.x;
             let cy = cy + f.y;
-            let side = quad * f.scale;
+            // 按键/推鼠标时手掌**等比缩小**（用户口径 2026-12-15：按住即小且不变大，
+            // 让出键帽高亮、看清按哪）。宽高同缩，不是压扁。平常静止手 press_scale=1。
+            let w = quad * f.scale * press_scale.clamp(0.3, 1.0);
+            let h = w;
             if f.rot.abs() > 0.01 {
-                let (rb, rw, rh) = super::rotate_scaled_bitmap(bmp, f.rot / 360.0, side, side);
+                let (rb, rw, rh) = super::rotate_scaled_bitmap(bmp, f.rot / 360.0, w, h);
                 p.image_live(
                     &Rc::new(rb),
                     Rect::new(
@@ -1212,18 +1521,18 @@ impl KeyboardPetModule {
                         rw.round(),
                         rh.round(),
                     ),
-                    f.alpha,
+                    f.alpha.clamp(0.0, 1.0) * hand_alpha.clamp(0.0, 1.0),
                 );
             } else {
                 p.image(
                     bmp,
                     Rect::new(
-                        (cx - side / 2.0).round(),
-                        (cy - side / 2.0).round(),
-                        side.round(),
-                        side.round(),
+                        (cx - w / 2.0).round(),
+                        (cy - h / 2.0).round(),
+                        w.round(),
+                        h.round(),
                     ),
-                    f.alpha,
+                    f.alpha.clamp(0.0, 1.0) * hand_alpha.clamp(0.0, 1.0),
                 );
             }
         };
@@ -1235,11 +1544,13 @@ impl KeyboardPetModule {
         let draw_one = |p: &mut paint::Painter,
                         side: usize,
                         press_target: Option<(f32, f32)>,
+                        hover_target: Option<(f32, f32)>,
                         rest: &hand3d::RestHand,
                         press_img: &Rc<RgbaBitmap>,
                         fx: actions::PartFx| {
             let home = rest_center(rest);
-            let target = press_target.unwrap_or(home);
+            // 按键目标优先；无按键目标时用推鼠标跟随位（静止形态贴指示器）。
+            let target = press_target.or(hover_target).unwrap_or(home);
             let mut pos = self.hand_pos.borrow()[side];
             let mut vel = self.hand_vel.borrow()[side];
             // ★ 显式首次标志，不用 pos==(0,0) 猜——目标恰在原点时后者会每帧误判。
@@ -1272,13 +1583,16 @@ impl KeyboardPetModule {
             }
             self.hand_pos.borrow_mut()[side] = pos;
             self.hand_vel.borrow_mut()[side] = vel;
-            // 有落点 → 按键手（手尖朝下贴键帽/鼠标）；无落点 → 静止手（竖着在基准位）。
+            // 有落点 → 按键/鼠标手（静止手上下镜像、手尖朝下）；无落点 → 静止手（竖着在基准位）。
+            // ★ 推鼠标跟随也走这张翻转手（2026-12-16 用户口径：移动鼠标时手要翻过来，
+            // 用通用的上下镜像手型）；只缩不缩由 press_flatten 管——悬停不缩，按下才缩。
             // ★ quad 用 canonical 基准（32px/格）× **这张手源图自身**的分辨率归一比例：
             // 不能用固定 HAND_BAKE——twintri 源图烘到 160px，tee-default 只有 32px/格，
             // 固定按 160 归一会把它缩到 1/5（用户报的"tee-default 手特别小"）。
             let bake_norm = super::modular::HAND_CANONICAL / rest.src_w.max(1.0);
             // quad × pet_k：手随人物比例缩放（见函数头部的 pet_k 推导）。
-            let (bmp, quad) = if press_target.is_some() {
+            let flipped_pose = press_target.is_some() || hover_target.is_some();
+            let (bmp, quad) = if flipped_pose {
                 (
                     press_img,
                     press_img.w as f32 * bake_norm * scale_px * rest.scale * pet_k,
@@ -1289,14 +1603,27 @@ impl KeyboardPetModule {
                     rest.baked.w as f32 * bake_norm * scale_px * rest.scale * pet_k,
                 )
             };
-            put(p, bmp, pos, quad, fx);
+            let flatten = if press_target.is_some() { press_flatten } else { 1.0 };
+            put(p, bmp, pos, quad, fx, flatten);
         };
         let rests = [&cache.left_rest, &cache.right_rest];
         let presses = [&cache.left_press, &cache.right_press];
+        // Q 弹已移除（用户口径 2026-12-15：按住即等比缩小、不变大，不再有按下回弹）。
+        // 按住的缩小由 put 的 press_scale 持续表达，松开回自然尺寸。
         let fx = [hand_fx.hand_left, hand_fx.hand_right];
         for side in 0..2 {
             let target = if side == 0 { press_left } else { press_right };
-            draw_one(p, side, target, rests[side], presses[side], fx[side]);
+            // 推鼠标跟随位按手传入：按键目标优先，无按键目标时静止形态跟随指示器。
+            let hover_target = hover[side];
+            draw_one(
+                p,
+                side,
+                target,
+                hover_target,
+                rests[side],
+                presses[side],
+                fx[side],
+            );
         }
     }
 
@@ -1348,6 +1675,225 @@ impl KeyboardPetModule {
         out
     }
 
+    /// 实验路径（`CURSEEN_JELLY_ROT_CACHE=1`）：扁平视角下把 jelly 行走的身体/合并双眼
+    /// 旋转预烘成按**物理目标尺寸**的 1:1 位图，命中后直接落物理矩形，省掉每帧的
+    /// `Canvas::draw_image_rotated` 预缩放 + 旋转采样。默认关闭，未处理返回 false，
+    /// 调用方逐字节走原 `image_rotated` 路径。
+    fn draw_jelly_rot_cached(
+        &self,
+        p: &mut paint::Painter,
+        src: &Rc<RgbaBitmap>,
+        r: Rect,
+        alpha: f32,
+        angle: f32,
+        kind: u8,
+    ) -> bool {
+        if !self.jelly_rot_on.get() || !p.is_flat() || angle.abs() <= 0.001 {
+            return false;
+        }
+        let mapped = p.map_rect(r);
+        let q = jelly_quant_turns(angle);
+        let key = JellyRotKey {
+            bake_key: self.bake_key(),
+            src: Rc::as_ptr(src) as usize,
+            kind,
+            w: mapped.w.round() as u32,
+            h: mapped.h.round() as u32,
+            q: (q / JELLY_ROT_QUANT).round() as i32,
+        };
+        let bmp = self
+            .jelly_rot
+            .borrow_mut()
+            .get_or_bake(key, src, mapped.w, mapped.h, q);
+        let (cx, cy) = (mapped.x + mapped.w / 2.0, mapped.y + mapped.h / 2.0);
+        p.image_physical(
+            &bmp,
+            Rect::new(
+                cx - bmp.w as f32 / 2.0,
+                cy - bmp.h as f32 / 2.0,
+                bmp.w as f32,
+                bmp.h as f32,
+            ),
+            alpha,
+        );
+        true
+    }
+
+    /// 是否处于「正面坐着」活动状态（`sit_front` 前置姿态）；只看时钟，不改状态。
+    pub(super) fn front_sitting_at(&self, now: f64) -> bool {
+        let until = self.front_sit_until.get();
+        until > 0.0 && now < until
+    }
+
+    pub(super) fn front_sitting(&self) -> bool {
+        self.front_sitting_at(self.now_ms.get())
+    }
+
+    /// 结束一次“动作会话”：空手只能靠 `switch_weapon` 解除，若新方案里没有这条
+    /// 动作就会永久卡在空手；出拳/切枪动画起点与自动轮换锁同属会话态，一并归零。
+    /// 由换方案、配方内容变化（资产重载）和桌宠停用调用。
+    pub(super) fn reset_action_session(&self) {
+        self.unarmed.set(false);
+        self.front_sit_until.set(0.0);
+        self.punch_start.set(f64::NEG_INFINITY);
+        self.weapon_switch_start.set(f64::NEG_INFINITY);
+        self.weapon_rot_lock_until.set(0.0);
+        self.dirty.set(true);
+    }
+
+    /// 空手连环拳是否正在播放（纯 tick 也能判过期，无需依赖 draw）。
+    pub(super) fn punch_active(&self) -> bool {
+        let age = self.now_ms.get() - self.punch_start.get();
+        age.is_finite() && (0.0..PUNCH_MS).contains(&age)
+    }
+
+    /// 空手出拳时双手的程序化关键帧（非 JSON 轨道）：
+    /// 右手先出拳、左手随即接力；出拳手向屏幕前放大到约2.2倍并向本侧前上方探出，
+    /// 另一只手同步缩小到约0.85倍稍向内收，形成“近大远小”的邦邦两拳。
+    pub(super) fn punch_fx(&self) -> Option<[actions::PartFx; 2]> {
+        if !self.punch_active() {
+            return None;
+        }
+        let age = self.now_ms.get() - self.punch_start.get();
+        let pulse = |start: f64, dur: f64| -> f32 {
+            let u = (age - start) / dur;
+            if (0.0..1.0).contains(&u) { (std::f32::consts::PI * u as f32).sin() } else { 0.0 }
+        };
+        let qr = pulse(0.0, 300.0);
+        let ql = pulse(300.0, 310.0);
+        let mk = |q_near: f32, q_far: f32, side: f32| {
+            let scale = if q_near > 0.0 { 1.0 + 1.2 * q_near } else { 1.0 - 0.15 * q_far };
+            actions::PartFx {
+                x: (-24.0 * q_near + 4.0 * q_far) * side,
+                y: -10.0 * q_near + 2.0 * q_far,
+                rot: 0.0,
+                scale,
+                alpha: 1.0,
+            }
+        };
+        // 放大的一拳沿本侧向外探出（左拳向 -x、右拳向 +x），另一只缩小的手略向中心收。
+        Some([mk(ql, qr, 1.0), mk(qr, ql, -1.0)])
+    }
+
+    /// 执行一条 JSON 动作的语义部分（关键帧部分已由 `actions` 激活）。
+    /// 从 mod.rs 迁来（保持父文件 <3000 行），并承载 `SitFront` 前置坐姿与手势续时。
+    pub(super) fn apply_fired(&self, now: f64, f: &actions::Fired) {
+        match &f.op {
+            // ★ 攻击/钩锁是"离开键盘去活动"的动作：从这一刻起键盘就收起
+            // （钩锁会把人带到天花板、落地还留在那边，忍者突进会真跑出去——
+            // 键盘这时候留在原地纯属穿帮）。见 `free_roam` / `keyboard_visible`。
+            Some(actions::Op::Attack { weapon: _ }) => {
+                // ★ 开火一律用当前手上武器（2026-12-12 用户口径）：动作表里 attack
+                // 条目虽带 weapon 字段（老配置兼容），但忽略它——否则抽中"attack+laser"
+                // 会让拿着刀的人物瞬间变激光开火，还跳过切枪旋转。当前是什么武器就
+                // 开什么火（刀突进/榴弹爆炸/激光射线），start_attack(None) 取 held_weapon。
+                self.front_sit_until.set(0.0);
+                if self.unarmed.get() {
+                    // 空手收到“使用武器”信号：不出武器、不突进，原地正对屏幕邦邦两拳。
+                    self.punch_start.set(now);
+                    self.free_roam.set(false);
+                } else {
+                    self.start_attack(None);
+                    self.free_roam.set(true);
+                }
+            }
+            Some(actions::Op::Hook) => {
+                self.front_sit_until.set(0.0);
+                self.start_hook();
+                self.free_roam.set(true);
+            }
+            Some(actions::Op::SwitchWeapon { weapon }) => {
+                // 手动切枪：指定目标或有循环意义地拿下一把；立即生效并起播既有 weapon_switch 动画。
+                // 锁定自动轮换一整轮（15s），否则下一 tick auto_weapon 就会把手动选择覆盖回去。
+                if self.attack.borrow().is_none() && self.hook.borrow().is_none() {
+                    let target = (*weapon).unwrap_or_else(|| self.held_weapon.get().next());
+                    self.unarmed.set(false);
+                    self.punch_start.set(f64::NEG_INFINITY);
+                    self.held_weapon.set(target);
+                    if self.weapon_visible_now() && self.behavior.get().weapon_switch_ms > 0.0 {
+                        self.weapon_switch_start.set(now);
+                    }
+                    self.weapon_rot_lock_until
+                        .set(now + props::WEAPON_ROTATE_MS as f64);
+                    self.front_sit_until.set(0.0);
+                    self.dirty.set(true);
+                }
+            }
+            Some(actions::Op::Unarmed) => {
+                // 放下武器并保持空手：停掉切枪动画、抑制自动轮换；直到 switch_weapon 重新拿起武器。
+                if self.attack.borrow().is_none() && self.hook.borrow().is_none() {
+                    self.unarmed.set(true);
+                    self.punch_start.set(f64::NEG_INFINITY);
+                    self.weapon_switch_start.set(f64::NEG_INFINITY);
+                    self.front_sit_until.set(0.0);
+                    self.dirty.set(true);
+                }
+            }
+            Some(actions::Op::Emote(e)) => self.play_emote(*e),
+            Some(actions::Op::Eyes { state }) => {
+                let until = if f.duration_ms > 0.0 {
+                    now + f.duration_ms
+                } else {
+                    FOREVER
+                };
+                *self.eye_override.borrow_mut() = Some((state.clone(), until));
+            }
+            Some(actions::Op::Sit) => {
+                let until = if f.duration_ms > 0.0 {
+                    now + f.duration_ms
+                } else {
+                    FOREVER
+                };
+                self.front_sit_until.set(0.0);
+                self.force_sit_until.set(until);
+                self.recover_until.set(0.0);
+                self.stood_for_decision.set(false);
+                self.action.set(KeyboardPetAction::Idle);
+            }
+            Some(actions::Op::SitFront) => {
+                // 正面坐着是挥挥手/伸懒腰的前置活动（像入睡后续睡的概率门槛一样）：
+                // duration_ms>0 有明确坐多久，0=FOREVER 直到输入/别的动作打断。
+                let until = if f.duration_ms > 0.0 {
+                    now + f.duration_ms
+                } else {
+                    FOREVER
+                };
+                self.front_sit_until.set(until);
+                self.force_sit_until.set(0.0);
+                self.recover_until.set(0.0);
+                self.stood_for_decision.set(false);
+                self.approach.set(false);
+                self.jump_start.set(0.0);
+                self.free_roam.set(false);
+                self.action.set(KeyboardPetAction::Idle);
+            }
+            Some(actions::Op::Sleep) => {
+                let until = if f.duration_ms > 0.0 {
+                    now + f.duration_ms
+                } else {
+                    FOREVER
+                };
+                self.front_sit_until.set(0.0);
+                let beh = self.behavior.get();
+                self.enter_sleep(now, beh);
+                self.force_sleep_until.set(until);
+            }
+            None => {
+                // 正面坐着时触发的纯关键帧手势：把手势完整播完，别坐到一半到点站起把动作截断。
+                if f.duration_ms > 0.0 && self.front_sitting_at(now) {
+                    let need = now + f.duration_ms + super::STAND_MS;
+                    if self.front_sit_until.get() < need {
+                        self.front_sit_until.set(need);
+                    }
+                }
+            }
+        }
+        if let Some(e) = f.emote {
+            self.play_emote(e);
+        }
+        self.dirty.set(true);
+    }
+
     pub(super) fn draw_tee(
         &self,
         p: &mut paint::Painter,
@@ -1358,6 +1904,24 @@ impl KeyboardPetModule {
         let base = dest.h; // BaseSize（画布 px；由 Painter 负责缩放）
         let anim_scale = base / 64.0;
         let sleeping = self.sleeping.get();
+        // ★ 纯关键帧待机手势（挥挥手 / 伸伸懒腰）的专用呈现（2026-12-21 用户口径）：
+        // 必须像"坐着、正对前方、身上不带武器"时做的动作。不能借用官方 resting_sit
+        // （那是朝一侧、脚并在一侧、闭眼打盹的 AFK 姿态，还背着常驻武器）或站姿——
+        // 否则叠出来的爪子悬空、背后插着锤子，非常诡异。
+        // 这里改用第二大类键盘坐姿的几何：身体居中、双脚用 skin.feet_rest 轴对称放在身前、
+        // 不持武器（scene 的 carrying 同步让路）、眼神看正前方（eye_dir=0）、不因 resting_sit
+        // 强制闭眼；动作轨道照常叠在身体/爪子上，手势结束立刻回到正常待机。
+        let gesture_sit = !sleeping
+            && self.hook_now().is_none()
+            && self.attack_now().is_none()
+            && (self.front_sitting()
+                || self.actions.active_hand_tracks().iter().any(|&on| on));
+        // 空手站立/连环拳：正对屏幕、目光回中、不眯眼，仍用正常站立 Idle 身体与官方脚（不是盘腿坐姿）。
+        let unarmed_front = !sleeping
+            && self.unarmed.get()
+            && self.action.get() == KeyboardPetAction::Idle
+            && self.hook_now().is_none()
+            && self.attack_now().is_none();
         // ★ 休息（睡眠/挂机）与游戏完全一致：官方 Inactive 走 `ANIM_SIT_*坐下 +
         // `m_FeetFlipped` + `EMOTE_BLINK`（players.cpp 的 Stationary&&Inactive 分支，
         // 眼睛压扁 0.15×BaseSize，render.cpp:554）。坐姿由 `resting_sit()` 判定，
@@ -1376,6 +1940,10 @@ impl KeyboardPetModule {
         // 旁观坐姿（第一大类）：无交互够久就坐下，脚都在同一侧（teeview PoseType.Sit）。
         let pose = if self.hook_now().is_some() {
             tee_pose_in_air()
+        } else if gesture_sit {
+            tee_pose(KeyboardPetAction::Type, 0.0, 1.0)
+        } else if unarmed_front {
+            tee_pose(KeyboardPetAction::Idle, 0.0, 1.0)
         } else if self.resting_sit() {
             sit_pose(dir)
         } else {
@@ -1387,7 +1955,11 @@ impl KeyboardPetModule {
         // 坐姿 = 游戏 AFK：官方用 `EMOTE_BLINK` 闭眼（players.cpp:1044 /
         // menus_browser.cpp:1349），闭眼是把**普通眼睛压扁到 15%**（render.cpp:554），
         // 不是换 happy 之类另一张表情图——表情仍走 `expression_now` 的配置/轮换。
-        let blink = self.eyes_closed();
+        let blink = if gesture_sit || unarmed_front {
+            self.sleeping.get() || self.now_ms.get() < self.blink_until.get()
+        } else {
+            self.eyes_closed()
+        };
         // QQ 弹形变快照（tick_tee 推进）：身体 / 眼睛 / 脚共享同一次缩放与旋转，
         // 眼睛用合并图单 quad 与身体一起变换，从结构上杜绝"变形时两眼裂开"。
         let jelly = self.jelly_deform.get();
@@ -1512,7 +2084,7 @@ impl KeyboardPetModule {
         // 第二大类 = 键盘桌宠：**只有坐姿**，双脚轴对称在前（`skin.feet_rest`，±x/±角度），
         // 双手轴对称在前落键帽。只有打字/鼠标联动（Type）时才属于这一类。
         // 所以 `feet_rest` 只给 Type 用——Idle 用它是把游戏姿态错当成桌宠坐姿。
-        let sitting = matches!(action, KeyboardPetAction::Type);
+        let sitting = matches!(action, KeyboardPetAction::Type) || gesture_sit;
         // 游戏 z 序：后脚画在身体之前（会被身体压住一部分）；坐姿两只脚都在身体之后。
         if !sitting {
             if let Some(img) = back_img {
@@ -1530,38 +2102,48 @@ impl KeyboardPetModule {
         // `GetRenderTeeOffsetToRenderedTee`（相机/名字偏移，render.cpp:225）。
         // teeview `_renderBody` 也是整幅 96×96 × 2/3。按 alpha 边界改 quad 反而偏离官方。
         // JSON 动作的 body 轨道：位移叠在官方关键帧上，缩放/旋转绕身体中心。
-        // 旋转只在写了 rot 时才逐帧烘一张（默认 0 走原图，零额外开销）。
+        // 旋转：平面视角由补丁 101 的 Canvas 旋转直接转源图；仅 3D 回退逐帧预烘。
         let bf = fx.body;
-        let body_cx = pos_x + pose.body.0 * anim_scale + bf.x;
+        // 侧身跟随手（用户口径 2026-12-15）：打字时把手偏移映射成身体小角度侧倾 +
+        // 轻微水平位移，身体中心随之前倾。旋转符号：场景 x 增大（视觉右）→ 身体右倾。
+        let lean = if gesture_sit || unarmed_front { 0.0 } else { self.body_lean_deg.get() };
+        let lean_turns = lean / 360.0;
+        // 圆球 tee 旋转看不出侧身，主要靠整体水平位移表达"朝手的方向探"（用户口径）；
+        // 旋转作为装裱叠加。位移系数 1.2：lean 22° → 约 26px，肉眼可见。
+        // body_cx_base = 不含侧身位移的脸部基准（身体几何基准，不再直接用作眼位）；
+        // body_cx = 加了侧身位移的身体中心；眼睛跟随头部侧身也用它（2026-12-21 口径）。
+        let body_cx_base = pos_x + pose.body.0 * anim_scale + bf.x;
+        let body_cx = body_cx_base + lean * 1.2;
         let body_cy = pos_y + pose.body.1 * anim_scale + bf.y;
-        // QQ 弹：身体非等比缩放（x/y 各乘 body_scale），旋转叠加 body_angle。
+        // QQ 弹：身体非等比缩放（x/y 各乘 body_scale），旋转叠加 body_angle + 侧身。
         let body_w = base * bf.scale * body_scale.0;
         let body_h = base * bf.scale * body_scale.1;
-        let body_rot = bf.rot / 360.0 + body_angle_turns;
+        let body_rot = bf.rot / 360.0 + body_angle_turns + lean_turns;
+        let body_rect = Rect::new(
+            (body_cx - body_w / 2.0).round(),
+            (body_cy - body_h / 2.0).round(),
+            body_w.round(),
+            body_h.round(),
+        );
         if body_rot.abs() > 0.001 {
-            let (rb, rw, rh) =
-                super::rotate_scaled_bitmap(&skin.body.bmp, body_rot, body_w, body_h);
-            p.image_live(
-                &Rc::new(rb),
-                Rect::new(
-                    (body_cx - rw / 2.0).round(),
-                    (body_cy - rh / 2.0).round(),
-                    rw.round(),
-                    rh.round(),
-                ),
-                bf.alpha,
-            );
+            if !self.draw_jelly_rot_cached(p, &skin.body.bmp, body_rect, bf.alpha, body_rot, 0)
+                && !p.image_rotated(&skin.body.bmp, body_rect, bf.alpha, body_rot)
+            {
+                let (rb, rw, rh) =
+                    super::rotate_scaled_bitmap(&skin.body.bmp, body_rot, body_w, body_h);
+                p.image_live(
+                    &Rc::new(rb),
+                    Rect::new(
+                        (body_cx - rw / 2.0).round(),
+                        (body_cy - rh / 2.0).round(),
+                        rw.round(),
+                        rh.round(),
+                    ),
+                    bf.alpha,
+                );
+            }
         } else {
-            p.image(
-                &skin.body.bmp,
-                Rect::new(
-                    (body_cx - body_w / 2.0).round(),
-                    (body_cy - body_h / 2.0).round(),
-                    body_w.round(),
-                    body_h.round(),
-                ),
-                bf.alpha,
-            );
+            p.image(&skin.body.bmp, body_rect, bf.alpha);
         }
         // 眼睛（RenderTee6 pass1 逐行对照）：单眼格 32×32 → 0.40*BaseSize 见方 quad，
         // 中心 = BodyPos ± EyeSeparation + Offset；右眼镜像（_m 贴图）；眨眼高度压 0.15*BaseSize。
@@ -1586,7 +2168,10 @@ impl KeyboardPetModule {
         // ★ 注视是**指数平滑**趋近（`EYE_LOOK_TAU_MS`），不是瞬发——用户口径
         // "眼睛要移动过去"。状态存在模块里（`eye_look`），跨帧累积；dt 取 draw
         // 间隔并封顶（`EYE_LOOK_STEP_CAP_MS`），防止长静置后的首帧一步跳到位。
-        let (eye_dir, eye_dir_y) = if matches!(action, KeyboardPetAction::Type) {
+        let (eye_dir, eye_dir_y) = if gesture_sit || unarmed_front {
+            // 坐姿手势/空手出拳看向正前方（不沿用走动的朝向偏移）。
+            (0.0, 0.0)
+        } else if matches!(action, KeyboardPetAction::Type) {
             let target = skin.kb_layout.as_ref().and_then(|kb| {
                 let scene = (skin.scene.0 as f32, skin.scene.1 as f32);
                 let kb_x = (scene.0 - kb.width) / 2.0;
@@ -1625,6 +2210,14 @@ impl KeyboardPetModule {
         // Dir 纯水平（Direction.y=0，第二项不参与）；打字注视时 eye_dir_y 才喂进第二项
         // ——键帽在身体下方，往下看时眼睛沿脸下移（最大 0.05×BaseSize，官方幅度）。
         let off_y = (-0.05 + eye_dir_y * 0.10) * base;
+        // ★ 眼睛与头同步（2026-12-15 用户拍板，推翻"眼睛不跟 lean"旧口径）：lean 时
+        // 头部倾斜，DDNet 官方渲染里眼睛本就随整只 tee 一起转——眼睛转同一角度、
+        // 随身体侧移，gaze 偏移也旋转到头部局部坐标系（否则会出现"头歪眼正"）。
+        let lean_rad = lean.to_radians();
+        let (off_x, off_y) = (
+            off_x * lean_rad.cos() - off_y * lean_rad.sin(),
+            off_x * lean_rad.sin() + off_y * lean_rad.cos(),
+        );
 
         // ★ QQ 弹优先路径：皮肤烘好了合并双眼图 → 画**一个** quad，与身体共享
         // body_scale / body_angle。两眼的相对间距与朝向被烘死在同一张图里，任何
@@ -1638,39 +2231,21 @@ impl KeyboardPetModule {
             } * body_scale.1;
             let cx = body_cx + off_x * body_scale.0 + ef.x;
             let cy = body_cy + off_y * body_scale.1 + ef.y;
-            let rot = ef.rot / 360.0 + body_angle_turns;
+            // 眼睛转 lean 同款角度（与 body_rot 的 lean_turns 分量对齐）：
+            // 头歪眼也歪，不再出现"头已侧过去、眼睛还端平"的分裂。
+            let rot = ef.rot / 360.0 + body_angle_turns + lean_turns;
+            let pair_rect = Rect::new(
+                (cx - quad_w / 2.0).round(),
+                (cy - quad_h / 2.0).round(),
+                quad_w.round(),
+                quad_h.round(),
+            );
             if rot.abs() > 0.001 {
-                let (rb, rw, rh) =
-                    super::rotate_scaled_bitmap(&pair.bmp, rot, quad_w, quad_h);
-                p.image_live(
-                    &Rc::new(rb),
-                    Rect::new((cx - rw / 2.0).round(), (cy - rh / 2.0).round(), rw.round(), rh.round()),
-                    eye_alpha,
-                );
-            } else {
-                p.image(
-                    &pair.bmp,
-                    Rect::new((cx - quad_w / 2.0).round(), (cy - quad_h / 2.0).round(), quad_w.round(), quad_h.round()),
-                    eye_alpha,
-                );
-            }
-        } else if let (Some(eye), Some(eye_m)) = (
-            skin.eyes.get(eye_state.as_str()).or_else(|| skin.eyes.get("normal")),
-            skin.eyes
-                .get(&format!("{}_m", eye_state))
-                .or_else(|| skin.eyes.get("normal_m"))
-                .or_else(|| skin.eyes.get("normal")),
-        ) {
-            // 回退路径（测试夹具 / 无合并图皮肤）：两只独立眼 quad，保持旧像素口径。
-            let quad = base * 0.40 * ef.scale;
-            let eh = if blink { base * 0.15 * ef.scale } else { quad };
-            let sep = (0.075 - 0.010 * eye_dir.abs()) * base;
-            for (sgn, img) in [(-1.0f32, eye), (1.0f32, eye_m)] {
-                let cx = body_cx + sgn * sep + off_x + ef.x;
-                let cy = body_cy + off_y + ef.y;
-                if ef.rot.abs() > 0.01 {
+                if !self.draw_jelly_rot_cached(p, &pair.bmp, pair_rect, eye_alpha, rot, 1)
+                    && !p.image_rotated(&pair.bmp, pair_rect, eye_alpha, rot)
+                {
                     let (rb, rw, rh) =
-                        super::rotate_scaled_bitmap(&img.bmp, ef.rot / 360.0, quad, eh);
+                        super::rotate_scaled_bitmap(&pair.bmp, rot, quad_w, quad_h);
                     p.image_live(
                         &Rc::new(rb),
                         Rect::new(
@@ -1681,17 +2256,55 @@ impl KeyboardPetModule {
                         ),
                         eye_alpha,
                     );
+                }
+            } else {
+                p.image(&pair.bmp, pair_rect, eye_alpha);
+            }
+        } else if let (Some(eye), Some(eye_m)) = (
+            skin.eyes.get(eye_state.as_str()).or_else(|| skin.eyes.get("normal")),
+            skin.eyes
+                .get(&format!("{}_m", eye_state))
+                .or_else(|| skin.eyes.get("normal_m"))
+                .or_else(|| skin.eyes.get("normal")),
+        ) {
+            // 回退路径（测试夹具 / 无合并图皮肤）：两只独立眼 quad。
+            // ★ 与合并眼路径同口径吃 QQ 弹的 body_scale：尺寸、眼距、注视偏移都按
+            // 身体的非等比形变走，否则身体被压扁时眼睛浮在外面、眼距不跟着收放。
+            let quad = base * 0.40 * ef.scale * body_scale.0;
+            let eh_base = if blink {
+                base * 0.15 * ef.scale
+            } else {
+                base * 0.40 * ef.scale
+            };
+            let eh = eh_base * body_scale.1;
+            let sep = (0.075 - 0.010 * eye_dir.abs()) * base * body_scale.0;
+            for (sgn, img) in [(-1.0f32, eye), (1.0f32, eye_m)] {
+                let cx = body_cx + sgn * sep + off_x * body_scale.0 + ef.x;
+                let cy = body_cy + off_y * body_scale.1 + ef.y;
+                let rot = ef.rot / 360.0 + body_angle_turns + lean_turns;
+                let eye_rect = Rect::new(
+                    (cx - quad / 2.0).round(),
+                    (cy - eh / 2.0).round(),
+                    quad.round(),
+                    eh.round(),
+                );
+                if rot.abs() > 0.001 {
+                    if !p.image_rotated(&img.bmp, eye_rect, eye_alpha, rot) {
+                        let (rb, rw, rh) =
+                            super::rotate_scaled_bitmap(&img.bmp, rot, quad, eh);
+                        p.image_live(
+                            &Rc::new(rb),
+                            Rect::new(
+                                (cx - rw / 2.0).round(),
+                                (cy - rh / 2.0).round(),
+                                rw.round(),
+                                rh.round(),
+                            ),
+                            eye_alpha,
+                        );
+                    }
                 } else {
-                    p.image(
-                        &img.bmp,
-                        Rect::new(
-                            (cx - quad / 2.0).round(),
-                            (cy - eh / 2.0).round(),
-                            quad.round(),
-                            eh.round(),
-                        ),
-                        eye_alpha,
-                    );
+                    p.image(&img.bmp, eye_rect, eye_alpha);
                 }
             }
         }

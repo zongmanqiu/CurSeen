@@ -15,6 +15,12 @@ use crate::core::color::Argb;
 use crate::core::draw::{Blend, DrawCmd, DrawList, GradStop, Paint, Shape};
 use crate::core::image::RgbaBitmap;
 
+/// 小于该角度（单位：圈）的贴图旋转按 0 处理：避免微抖动走双线性旋转路径。
+/// 0.0005 圈约 0.18°。曾试 0.012 圈（约 0.69°）把 idle 的 ±0.009~0.011 圈
+/// 小倾角也吸附，active CPU 约 43.65→41.78%，但 idle 只从 38.43→37.50%，
+/// 离 V1 目标仍远且未做过视觉回归，故保留保守值。
+const IMAGE_ROTATION_EPS: f32 = 5.0e-4;
+
 /// `DrawCmd::Image` 的位图资源缓存。
 ///
 /// # 为什么必须有
@@ -303,6 +309,19 @@ struct View {
     dx: f32,
     dy: f32,
     scale: f32,
+    /// 画布自身的设备缩放（浏览器源 `make_canvas(.., frame_scale)`）。
+    ///
+    /// 图片预缩放的缓存键与 `needs_prescale` 必须以**设备目标像素**为准；
+    /// 只按 `scale`（世界→逻辑）算会得到逻辑尺寸的 WImage，随后 Canvas 再乘一次
+    /// 设备倍率，`draw_image_with` 里的 `sx == 1` 快速路径永远不命中。
+    /// 只有浏览器源的 1:1 帧需要它；其它调用方传 1.0 保持原语义。
+    image_scale: f32,
+    /// 平滑图像（`nearest == false`）的预缩放倍率。
+    ///
+    /// 浏览器源空闲时允许像素画继续用逻辑尺寸以省缓存，但大底图仍是平滑图；
+    /// 让它单独按设备尺寸预缩放，空闲帧才能命中 1:1 fast blit，而不会为了
+    /// 大量像素画把整份缩放缓存顶到 12MiB。
+    smooth_image_scale: f32,
 }
 
 impl View {
@@ -317,6 +336,17 @@ impl View {
     /// 长度/半径/线宽的换算（只有缩放，没有平移）。
     fn len(&self, w: f32) -> f32 {
         w * self.scale
+    }
+}
+
+/// `windui::geometry::Rect::scaled` 的同口径取整；快速 blit 要求图像源尺寸与
+/// `pdst` 逐像素相等，若这里用 `f32::round`，边缘负坐标会差 1 像素而再次退到慢路径。
+fn image_round_half_up(v: f32) -> i32 {
+    let r = v.round();
+    if r - v == -0.5 {
+        (r + 1.0) as i32
+    } else {
+        r as i32
     }
 }
 
@@ -707,7 +737,43 @@ fn stroke_shape(
 /// `dx/dy` 是把**虚拟桌面物理坐标**搬到窗口本地坐标的平移量（= 负的虚拟屏原点 × scale）。
 /// 副屏放在主屏左侧时虚拟屏原点 x 为负，没有这个平移，副屏上的特效会整体错位。
 pub fn translate_offset(draw: &DrawList, canvas: &mut dyn Canvas, scale: f32, dx: f32, dy: f32) {
-    let v = View { dx, dy, scale };
+    translate_offset_with_image_scales(draw, canvas, scale, dx, dy, 1.0, 1.0);
+}
+
+/// 与 [`translate_offset`] 相同，但允许调用方声明画布自身的设备缩放。
+///
+/// 浏览器源把世界坐标保持 1:1，同时让 `DibTarget::make_canvas(.., frame_scale)` 做
+/// 物理放大；图片若仍按 View 的逻辑尺寸预缩放，就永远做不到源/目标 1:1，
+/// fast_blit 的 `sx == 1` 条件不成立，整条 CPU 图片路径都在做重采样。
+pub fn translate_offset_with_image_scale(
+    draw: &DrawList,
+    canvas: &mut dyn Canvas,
+    scale: f32,
+    dx: f32,
+    dy: f32,
+    image_scale: f32,
+) {
+    translate_offset_with_image_scales(draw, canvas, scale, dx, dy, image_scale, image_scale);
+}
+
+/// 与 [`translate_offset_with_image_scale`] 相同，但把最近邻与平滑图像的预缩放
+/// 倍率分开传：浏览器源空闲时像素画可继续走逻辑缓存，大底图仍按设备像素预缩放。
+pub fn translate_offset_with_image_scales(
+    draw: &DrawList,
+    canvas: &mut dyn Canvas,
+    scale: f32,
+    dx: f32,
+    dy: f32,
+    image_scale: f32,
+    smooth_image_scale: f32,
+) {
+    let v = View {
+        dx,
+        dy,
+        scale,
+        image_scale,
+        smooth_image_scale,
+    };
     // ── alpha 栈：`PushAlpha` / `PopAlpha` 的语义 ──
     //
     // ★ 这两条指令长期是空实现（`PushAlpha(_) => {}`）。后果是"整块键盘的不透明度"
@@ -788,37 +854,65 @@ pub fn translate_offset(draw: &DrawList, canvas: &mut dyn Canvas, scale: f32, dx
                 // 位图像素在 DrawList::images[idx]（非预乘 RGBA8，与本模块货币一致）。
                 // 先按 View 把目标矩形从世界坐标变换到画布本地逻辑像素，再 blit。
                 //
-                // ★ 走 `cached_image` 而不是直接 `WImage::from_rgba`：叠层底图会让这条
+                    // ★ 走 `cached_image` 而不是直接 `WImage::from_rgba`：叠层底图会让这条
                 // 指令**每帧**出现，而 `from_rgba` 是"整屏拷贝 + 逐像素预乘"，
                 // 不缓存就是每帧重建一张屏幕大小的位图。
                 if let Some(bmp) = draw.images().get(*idx) {
+                    let angle = if angle.abs() < IMAGE_ROTATION_EPS {
+                        0.0
+                    } else {
+                        *angle
+                    };
                     let x = v.x(dest.x).round() as i32;
                     let y = v.y(dest.y).round() as i32;
                     let w = v.len(dest.w).max(1.0).round() as i32;
                     let h = v.len(dest.h).max(1.0).round() as i32;
+                    // 画布目标尺寸（`Rect::scaled` 口径）。先在设备像素空间定尺寸，
+                    // 再交给 `scaled_image`，这样 Canvas 的 `pdst` 与 WImage 完全相等。
+                    let image_scale = if *nearest {
+                        v.image_scale
+                    } else {
+                        v.smooth_image_scale
+                    };
+                    let px0 = image_round_half_up(x as f32 * image_scale);
+                    let px1 = image_round_half_up((x + w) as f32 * image_scale);
+                    let py0 = image_round_half_up(y as f32 * image_scale);
+                    let py1 = image_round_half_up((y + h) as f32 * image_scale);
+                    let img_w = (px1 - px0).max(1) as u32;
+                    let img_h = (py1 - py0).max(1) as u32;
                     // 像素画先按目标设备像素预滤波（Lanczos3）再 1:1 贴出：
                     // 非整数倍最近邻放大 = 1px/2px 交替的阶梯，最近邻/双线性缩小又都只采
                     // 2×2 纹素（UHD 皮肤 360px/格 压到显示尺寸会把描边打散成噪点）。
                     // 这一步是"换尺寸才付一次"的（结果进 `SCALE_CACHE`），静止时每帧只是 blit。
-                    let prescaled = if *nearest && needs_prescale(bmp, w, h) {
-                        scaled_image(bmp, w as u32, h as u32)
+                    // 平滑图同样先预滤波再 1:1 贴：键盘大底图每帧做双线性缩放，
+                    // 在 1920 宽直播帧里约 845×278，是 active 路径最大的单张图。
+                    // 预缩放结果进 SCALE_CACHE（换尺寸才付一次）；旋转图沿用原
+                    // 旋转路径，避免在旋转前先缩小而丢失边缘采样。
+                    // 最近邻图（即使有小角度）仍先预缩放到目标尺寸；平滑/旋转图
+                    // 只有直角时才预缩放，否则交给旋转路径按原图采样。
+                    let prescaled = if (*nearest || angle == 0.0)
+                        && needs_prescale(bmp, img_w as i32, img_h as i32)
+                    {
+                        scaled_image(bmp, img_w, img_h)
                     } else {
                         None
                     };
-                    if let Some(img) = prescaled.or_else(|| cached_image(bmp)) {
+                    let using_prescaled = prescaled.is_some();
+                    let img = prescaled.or_else(|| cached_image(bmp));
+                    if let Some(img) = img {
                         let target = Rect::new(x, y, w, h);
-                        if angle.abs() >= 1e-6 {
+                        if angle != 0.0 {
                             // 旋转贴图（补丁 101）：DDNet 脚部那种"一张纹理按角度转 quad"。
-                            // 走 Nearest 保持像素画硬边；非像素画的旋转需求目前没有。
+                            // 必须双线性：Nearest 旋转会让跑步脚描边锯齿（已按用户反馈修过）。
                             canvas.draw_image_rotated(
                                 &img,
                                 target,
                                 Fit::Fill,
                                 0.0,
                                 *alpha * alpha_now,
-                                *angle,
+                                angle,
                             );
-                        } else if *nearest {
+                        } else if *nearest || using_prescaled {
                             // 预滤波后是 1:1；未预滤波（贴着 1:1）时最近邻正是想要的硬边
                             // （见 `DrawList::pixel_image`）。
                             canvas.draw_image_nearest(
@@ -829,7 +923,13 @@ pub fn translate_offset(draw: &DrawList, canvas: &mut dyn Canvas, scale: f32, dx
                                 *alpha * alpha_now,
                             );
                         } else {
-                            canvas.draw_image(&img, target, Fit::Fill, 0.0, *alpha * alpha_now);
+                            canvas.draw_image(
+                                &img,
+                                target,
+                                Fit::Fill,
+                                0.0,
+                                *alpha * alpha_now,
+                            );
                         }
                     }
                 }
@@ -1481,6 +1581,8 @@ mod tests {
             dx: 0.0,
             dy: 0.0,
             scale: 1.0,
+            image_scale: 1.0,
+            smooth_image_scale: 1.0,
         }
     }
 
@@ -1905,6 +2007,9 @@ mod tests {
         let mut cfg = crate::core::config::Config::default();
         cfg.virtual_keyboard.enabled = true;
         cfg.virtual_keyboard.layout = "mouse_1".to_string();
+        // 本用例按键帽矩形内 alpha>0 像素取形心；桌布会在矩形圆角/缝外也产生像素，
+        // 先关掉桌布隔离键盘本体。
+        cfg.keyboard_pet.deskmat_enabled = false;
         let mut m = crate::modules::virtual_keyboard::VirtualKeyboardModule::new(&cfg);
         use crate::modules::Module;
         let screen = crate::core::geometry::ScreenRect::FALLBACK;
@@ -2063,6 +2168,7 @@ mod dpi_offset_tests {
             "actual>system 时应向右下偏（正偏移），实得 {ox:.2}"
         );
     }
+
 }
 
 /// `DrawCmd::Image.nearest` 的接线判据（补丁 100）。
@@ -2124,4 +2230,5 @@ mod image_sampling_tests {
         assert!(!needs_prescale(&bmp, 64, 64), "1:1 不重采样");
         assert!(needs_prescale(&bmp, 128, 96), "纵横倍率不一致时仍需预滤波");
     }
+
 }

@@ -32,6 +32,9 @@ pub(crate) struct VkBase {
     highlight: bool,
     scale: f32,
     press_sink: f32,
+    /// 键帽描边粗细（逻辑像素）：`settings.border_width`，params `defaults.borderWidth`
+    /// 覆盖（values 命中优先）。vk 渲染与桌宠解析链同吃这一个值。
+    border_width: f32,
     hue_shift: f32,
 }
 
@@ -46,7 +49,7 @@ pub struct VkConfig {
 
 impl VkConfig {
     pub fn load(settings: &VirtualKeyboardSettings) -> Self {
-        let root = crate::core::paths::asset_dir("VirtualKeyboards");
+        let root = crate::core::paths::keyboard_asset_dir();
         let catalog = load_catalog_cached(&root);
         Self::load_with_catalog(settings, &catalog)
     }
@@ -61,6 +64,7 @@ impl VkConfig {
             highlight: settings.highlight,
             scale: settings.scale,
             press_sink: settings.press_sink,
+            border_width: settings.border_width,
             hue_shift: settings.hue_shift,
         };
         let values = saved_values(settings, &composition);
@@ -93,6 +97,13 @@ impl VkConfig {
 
     pub fn layout(&self) -> &Layout {
         &self.composition.layout
+    }
+
+    /// 风格解析器（用户覆盖 + 已保存参数并合并后的**最终查表**）。
+    /// 键盘桌宠的键帽配色解析（`keyboard_pet::style`）复用它——与 vk 渲染同一条链，
+    /// vk 页调什么（风格 / 覆盖 / 键帽大小滑条）桌宠就看到什么。
+    pub fn resolver(&self) -> &StyleResolver {
+        &self.resolver
     }
 
     pub fn composition(&self) -> &VkComposition {
@@ -144,6 +155,7 @@ impl VkConfig {
             // 按下下沉：同样是全局设置（settings.press_sink），跟随真实按压、
             // 与「按键高亮」开关解耦。面板值经 `defaults.pressSink` 进 values，命中即返回。
             Bind::PressSink => self.base.press_sink,
+            Bind::BorderWidth => self.base.border_width,
             Bind::StyleRadius(role) => self.resolver.resolve(role, StyleState::Idle).radius,
             Bind::StyleDepth(role) => self.resolver.resolve(role, StyleState::Idle).depth,
             Bind::BaseDepth => self.resolver.resolve("key", StyleState::Idle).depth,
@@ -330,7 +342,7 @@ impl VkConfig {
     ///
     /// 起下沉与高亮拆成两个独立反馈：
     /// - 本函数只回答"沉多深"，**何时沉**由调用方按真实按住状态（`KeyOverlay::held`/
-    /// 脉冲窗口）判定 —— 按住即沉、松开即弹，不受「按键高亮」开关影响。
+    ///   脉冲窗口）判定 —— 按住即沉、松开即弹，不受「按键高亮」开关影响。
     /// - 高亮（按下色/发光/按下图切换）走 `glow`：按住亮、松开灭。
     /// - 鼠标 poly 零件恒 0：异形轮廓不吃皮肤/不写 side depth，只靠变色反馈。
     pub fn press_sink_for(&self, role: &str) -> f32 {
@@ -694,6 +706,14 @@ pub(crate) fn controls_of(
         let default = control_default(&bind, &composition.style, defaults, base);
         out.push(ControlDef::new(bind, String::new(), default));
     }
+    // ★ 键帽描边粗细（2026-12-15 用户拍板全局化）：无条件出现在「整体」组卡
+    // （owner 推断兜底 Overall），不随风格 overall 声明增减——它是 vk 矢量键帽与
+    // 键盘桌宠同吃的一个全局值，不是风格 tokens 的一部分。
+    out.push(ControlDef::new(
+        Bind::BorderWidth,
+        String::new(),
+        ParamValue::Float(base.border_width),
+    ));
 
     // ★ 图片：style 级 `tokens.map_image` —— 一张整图当虚拟画布，
     // 每颗键按自己在**最终几何**里的位置从图上切一块当底面（键与键之间留空、透明）。
@@ -954,6 +974,7 @@ pub(crate) fn control_default(
                 .unwrap_or_else(|| resolver.resolve("key", StyleState::Idle).depth),
         ),
         Bind::PressSink => ParamValue::Float(base.press_sink),
+        Bind::BorderWidth => ParamValue::Float(base.border_width),
         // 按下色相偏移：整体卡显示 tokens 原始声明值（不被角色覆盖带偏）。
         Bind::PressHue => ParamValue::Float(body.tokens.press_hue.unwrap_or(0.0)),
         Bind::CornerRadius => ParamValue::Float(
@@ -1018,32 +1039,15 @@ pub(crate) fn color_of(resolver: &StyleResolver, bind: &Bind) -> Argb {
     }
 }
 
-/// 键盘桌宠自己的布局下拉数据源（2026-12-09 与虚拟键盘解耦）。
-///
-/// 只列 `assets/KeyboardPet/layouts/` 里**真实存在的磁盘文件**——`load_catalog`
-/// 会补内置布局，那些不在文件夹里的项必须滤掉，否则"文件夹里有什么就列什么"的
-/// 契约就被内置兜底破坏（用户往文件夹丢文件才出现新项）。
-pub fn pet_scheme_list() -> Vec<SchemeEntry> {
-    let root = crate::core::paths::keyboard_pet_dir().join("layouts");
-    let v: Vec<SchemeEntry> = load_catalog_cached(&root)
-        .layouts
-        .into_iter()
-        .filter(|e| matches!(e.source, crate::modules::virtual_keyboard::registry::AssetSource::Disk(_)))
-        .map(|e| SchemeEntry {
-            id: e.id,
-            label: e.name,
-        })
-        .collect();
-    disambiguate(v)
-}
-
 /// 当前目录下所有可用布局（下拉数据源）。
 ///
 /// ★ 纯鼠标布局（`mouse_*`）不进下拉：没有用户会单独展示一只鼠标，鼠标造型由布局器
 /// 零件库「＋ 整只鼠标」拼进键盘布局，磁盘只留 `mouse_1` 作渲染夹具。过滤只作用于
 /// 下拉列表；`VkConfig::load` 仍按 id 直取 catalog，旧配置里的 `mouse_1` 照常可用。
+/// 2026-12-14 起键盘桌宠的布局下拉**同源本函数**（布局池合一，桌宠不再有自己的
+/// layouts 目录）。
 pub fn scheme_list() -> Vec<SchemeEntry> {
-    let root = crate::core::paths::asset_dir("VirtualKeyboards");
+    let root = crate::core::paths::keyboard_asset_dir();
     let v: Vec<SchemeEntry> = load_catalog_cached(&root)
         .layouts
         .into_iter()
@@ -1058,7 +1062,7 @@ pub fn scheme_list() -> Vec<SchemeEntry> {
 
 /// 当前目录下所有可用风格（下拉数据源）。
 pub fn style_list() -> Vec<SchemeEntry> {
-    let root = crate::core::paths::asset_dir("VirtualKeyboards");
+    let root = crate::core::paths::keyboard_asset_dir();
     let v: Vec<SchemeEntry> = load_catalog_cached(&root)
         .styles
         .into_iter()
@@ -1095,6 +1099,8 @@ mod skin_tint_tests {
         let mut c = crate::core::config::Config::default();
         c.virtual_keyboard.enabled = true;
         c.virtual_keyboard.click_through = false;
+        // 色相/位图集合用例按纯键盘比较；桌布位图不参与（关闭）。
+        c.keyboard_pet.deskmat_enabled = false;
         c
     }
 

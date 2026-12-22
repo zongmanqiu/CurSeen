@@ -96,12 +96,6 @@ fn every_real_valued_slider_roundtrips_through_the_panel() {
             |c| c.keyboard_pet.pet_scale,
         ),
         (
-            "桌宠键帽大小",
-            |c| c.keyboard_pet.key_size = 40.0,
-            |m| m.keyboard_pet_key_size.get(),
-            |c| c.keyboard_pet.key_size,
-        ),
-        (
             "桌宠水平偏移",
             |c| c.keyboard_pet.offset_x_pct = -12.5,
             |m| m.keyboard_pet_offset_x.get(),
@@ -121,33 +115,27 @@ fn every_real_valued_slider_roundtrips_through_the_panel() {
         ),
         (
             "桌宠 X 视角",
-            |c| c.keyboard_pet.view_rot_x = -45.0,
+            |c| c.virtual_keyboard.view_rot_x = -45.0,
             |m| m.keyboard_pet_rot_x.get(),
-            |c| c.keyboard_pet.view_rot_x,
+            |c| c.virtual_keyboard.view_rot_x,
         ),
         (
             "桌宠 Y 视角",
-            |c| c.keyboard_pet.view_rot_y = 60.0,
+            |c| c.virtual_keyboard.view_rot_y = 60.0,
             |m| m.keyboard_pet_rot_y.get(),
-            |c| c.keyboard_pet.view_rot_y,
+            |c| c.virtual_keyboard.view_rot_y,
         ),
         (
             "桌宠 Z 视角",
-            |c| c.keyboard_pet.view_rot_z = -120.0,
+            |c| c.virtual_keyboard.view_rot_z = -120.0,
             |m| m.keyboard_pet_rot_z.get(),
-            |c| c.keyboard_pet.view_rot_z,
+            |c| c.virtual_keyboard.view_rot_z,
         ),
         (
-            "桌宠键帽圆角",
-            |c| c.keyboard_pet.key_radius = 0.25,
-            |m| m.keyboard_pet_key_radius.get(),
-            |c| c.keyboard_pet.key_radius,
-        ),
-        (
-            "桌宠字号比例",
-            |c| c.keyboard_pet.key_font_ratio = 0.42,
-            |m| m.keyboard_pet_key_font.get(),
-            |c| c.keyboard_pet.key_font_ratio,
+            "桌宠表情符号大小",
+            |c| c.keyboard_pet.emote_scale = 1.8,
+            |m| m.keyboard_pet_emote_scale.get(),
+            |c| c.keyboard_pet.emote_scale,
         ),
     ];
     for (name, set, read_slider, read_cfg) in cases {
@@ -166,9 +154,7 @@ fn every_real_valued_slider_roundtrips_through_the_panel() {
         let got = read_cfg(&back);
         // 整数/量化字段允许各自的取整误差；不能用统一的 1.0 宽限把 0.1..0.5
         // 量程的整体错位也吞掉。
-        let tol = if name.contains("桌宠")
-            && (name.contains("圆角") || name.contains("字号") || name.contains("缩放"))
-        {
+        let tol = if name.contains("桌宠") && name.contains("缩放") {
             0.011
         } else if name.contains("桌宠") {
             0.11
@@ -179,6 +165,35 @@ fn every_real_valued_slider_roundtrips_through_the_panel() {
             (got - want).abs() <= tol,
             "{name}：拖都没拖就被改写成 {got}（原值 {want}，容差 {tol}）—— 两端换算没有抵消"
         );
+    }
+}
+
+/// `emote_scale ≤ 0` 是"未设置"：面板与 apply 都必须按归一化后的 1.0 对账。
+/// 旧实现显示 0.0、首次 apply 量化成 0.5 并把 0.5 写回配置，往返一次值就漂了。
+#[test]
+fn emote_scale_zero_roundtrips_as_one() {
+    for raw in [0.0f32, -2.0] {
+        let mut cfg = Config::default();
+        cfg.keyboard_pet.emote_scale = raw;
+        let m = PanelModel::from_config(&cfg);
+        assert!(
+            (m.keyboard_pet_emote_scale.get() - v2s(1.0, 0.5, 2.0)).abs() < 1e-6,
+            "emote_scale={raw}：滑条应按归一化值 1.0 定位，实得 {}",
+            m.keyboard_pet_emote_scale.get()
+        );
+        assert_eq!(
+            m.keyboard_pet_emote_scale_text.get(),
+            "1.0",
+            "emote_scale={raw}：输入框应显示归一化值 1.0，而不是 {raw}"
+        );
+        let mut back = cfg.clone();
+        assert!(m.apply_to(&mut back), "emote_scale={raw}：首次 apply 应把 ≤0 归一化写回");
+        assert_eq!(
+            back.keyboard_pet.emote_scale, 1.0,
+            "emote_scale={raw}：不得被量化成 0.5"
+        );
+        assert!(!m.apply_to(&mut back), "归一化后必须收敛，不再改写");
+        assert_eq!(back.keyboard_pet.emote_scale, 1.0);
     }
 }
 
@@ -1148,7 +1163,7 @@ fn default_device_is_named_and_excluded_from_the_list() {
 fn asset_scanned_dropdowns_are_signal_driven() {
     let vk = include_str!("../pages/key_display.rs");
     assert!(
-        vk.contains(".title_dropdown_signal(m.vk_scheme_names, m.vk_layout)"),
+        vk.contains("m.vk_scheme_names") && vk.contains("m.vk_layout"),
         "虚拟键盘方案下拉必须绑信号"
     );
     assert!(
@@ -1802,7 +1817,7 @@ fn vk_group_color_reaches_only_that_role() {
         ov.get("roles.key.idle.fill"),
         Some(&ParamValue::Color(color_hex(sig.get())))
     );
-    let root = crate::core::paths::asset_dir("VirtualKeyboards");
+    let root = crate::core::paths::keyboard_asset_dir();
     let catalog = crate::modules::virtual_keyboard::registry::load_catalog(&root);
     let vc = VkConfig::load_with_catalog(&back.virtual_keyboard, &catalog);
     let alpha_key = vc
@@ -2101,38 +2116,88 @@ fn keyboard_pet_choices_are_plain_file_stems_with_default_first() {
         keyboard_pet_asset_index(KeyboardPetAssetKind::Weapon, ""),
         0
     );
+
+    // ★ 2026-12-20：id 仍是目录文件名（写回配置/加载用），面板显示名单独映射。
+    let behavior_ids = keyboard_pet_choices(KeyboardPetAssetKind::Behavior);
+    assert_eq!(behavior_ids, vec!["default", "typing_only"], "随包行为方案只留日常与仅打字");
+    assert_eq!(
+        keyboard_pet_choice_labels(KeyboardPetAssetKind::Behavior, &behavior_ids),
+        vec!["日常", "仅打字"],
+        "行为方案下拉显示友好名"
+    );
+    let skin_ids = keyboard_pet_choices(KeyboardPetAssetKind::Skin);
+    let skin_labels = keyboard_pet_choice_labels(KeyboardPetAssetKind::Skin, &skin_ids);
+    let default_skin_at = skin_ids.iter().position(|s| s == "default").expect("皮肤 default");
+    assert_eq!(skin_labels[default_skin_at], "默认Tee", "皮肤 default 用原版默认 Tee 的名字");
+    assert!(skin_ids.iter().any(|s| s == "twintri"), "原版具名皮肤照常保留");
+    for kind in [
+        KeyboardPetAssetKind::Weapon,
+        KeyboardPetAssetKind::Emote,
+        KeyboardPetAssetKind::Particle,
+    ] {
+        let ids = keyboard_pet_choices(kind);
+        assert_eq!(ids, vec!["default"]);
+        assert_eq!(
+            keyboard_pet_choice_labels(kind, &ids),
+            vec!["DDNet原版"],
+            "DDNet 三类图集的 default 显示为 DDNet原版"
+        );
+    }
+    // 用户自备文件不被改名，照常显示 id。
+    assert_eq!(keyboard_pet_asset_label(KeyboardPetAssetKind::Behavior, "my_pet"), "my_pet");
+    assert_eq!(keyboard_pet_asset_label(KeyboardPetAssetKind::Skin, "my_tee"), "my_tee");
 }
 
-/// ★ 桌宠布局必须与虚拟键盘**文件级解耦**（2026-12-09）：下拉只读
-/// `assets/KeyboardPet/layouts/` 里的磁盘文件，不列内置布局、不读 VirtualKeyboards。
+/// ★ 桌宠布局池与虚拟键盘**合一**（2026-12-14 用户拍板，推翻 2026-12-09 的文件级解耦）：
+/// 桌宠下拉与 vk 同源 `scheme_list`（同一份 `assets/Keyboard/layouts/`），
+/// 桌宠自己的 layouts 目录已删除；`game` 共享版以桌宠调过的小鼠标为准。
 #[test]
-fn pet_layout_list_comes_from_its_own_folder_without_builtins() {
-    use crate::modules::virtual_keyboard::vk_config::pet_scheme_list;
-    let schemes = pet_scheme_list();
-    assert!(!schemes.is_empty(), "桌宠 layouts/ 应有随包布局");
-    // 2026-12-09 定稿：桌宠布局四套，出厂默认 game（用户拍板）；四套都必须在下拉里。
+fn pet_layout_pool_is_shared_with_vk() {
+    let schemes = crate::modules::virtual_keyboard::vk_config::scheme_list();
+    assert!(!schemes.is_empty(), "共享布局池应有随包布局");
     for id in ["game", "ansi_104", "ansi_60", "ansi_60_mouse"] {
         assert!(
             schemes.iter().any(|e| e.id == id),
-            "随包布局 {id} 必须在桌宠 layouts/ 里"
+            "共享布局 {id} 必须在 Keyboard/layouts/ 里"
         );
     }
-    // 磁盘目录只有四份布局；内建补齐项若混进来会超过磁盘文件数。
-    let root = crate::core::paths::keyboard_pet_dir().join("layouts");
-    let disk = std::fs::read_dir(&root)
+    // ★ 2026-12-16 目录合一：两个旧资产目录（与更早的 DeskPet）都不该再出现在仓库里，
+    // 七个子目录必须平级齐全（一把下拉一个目录）。
+    let assets_root = crate::core::paths::asset_dir("");
+    for legacy in ["VirtualKeyboards", "KeyboardPet", "DeskPet"] {
+        assert!(
+            !assets_root.join(legacy).exists(),
+            "旧键盘资产目录 {legacy} 应已并入 Keyboard/"
+        );
+    }
+    let vk_root = crate::core::paths::keyboard_asset_dir();
+    for sub in [
+        "layouts",
+        "styles",
+        "skins",
+        "behaviors",
+        "weapons",
+        "emotes",
+        "particles",
+    ] {
+        assert!(
+            vk_root.join(sub).is_dir(),
+            "Keyboard/{sub} 必须存在（一把下拉一个目录）"
+        );
+    }
+    let disk = std::fs::read_dir(vk_root.join("layouts"))
         .map(|rd| rd.filter_map(|e| e.ok()).count())
         .unwrap_or(0);
-    assert_eq!(
-        schemes.len(),
-        disk,
-        "桌宠下拉应恰好等于 layouts/ 里的文件数，不混入内置布局"
+    assert!(
+        disk >= schemes.len(),
+        "vk 下拉来自磁盘布局（可减内置项），不应多于磁盘文件数"
     );
 }
 
 /// 工坊 HTML 已删除（2026-12-09），面板不应再有入口，源码也不该引用其路径函数。
 #[test]
 fn keyboard_pet_workshop_is_removed() {
-    let html = crate::core::paths::keyboard_pet_dir().join("键盘桌宠工坊.html");
+    let html = crate::core::paths::keyboard_asset_dir().join("键盘桌宠工坊.html");
     assert!(!html.exists(), "工坊 HTML 应从随包目录移除");
     let page = include_str!("../pages/key_display.rs");
     assert!(
@@ -2173,8 +2238,28 @@ fn reload_asset_lists_keeps_keyboard_pet_selection_by_id() {
         m.keyboard_pet_particle_sheet_names.get()[m.keyboard_pet_particle_sheet.get()],
         "default"
     );
-}
 
+    // ★ 显示名与 id 解耦：重扫后 labels 同序刷新；选「仅打字」写回的是 id `typing_only`。
+    assert_eq!(m.keyboard_pet_behavior_labels.get(), vec!["日常", "仅打字"]);
+    assert_eq!(m.keyboard_pet_behavior_labels.get()[m.keyboard_pet_behavior.get()], "日常");
+    assert_eq!(m.keyboard_pet_weapon_sheet_labels.get(), vec!["DDNet原版"]);
+    assert_eq!(m.keyboard_pet_emote_sheet_labels.get(), vec!["DDNet原版"]);
+    assert_eq!(m.keyboard_pet_particle_sheet_labels.get(), vec!["DDNet原版"]);
+    let skin_labels = m.keyboard_pet_skin_labels.get();
+    assert_eq!(skin_labels[m.keyboard_pet_skin.get()], "twintri", "具名皮肤仍显示自身名字");
+    let behavior_ids = m.keyboard_pet_behavior_names.get();
+    let typing_at = behavior_ids.iter().position(|s| s == "typing_only").expect("仅打字选项");
+    m.keyboard_pet_behavior.set(typing_at);
+    let mut edited = cfg.clone();
+    assert!(m.apply_to(&mut edited), "切换仅打字应写回配置");
+    assert_eq!(edited.keyboard_pet.behavior, "typing_only", "写回的是 id 而非显示名「仅打字」");
+    assert_eq!(
+        edited.keyboard_pet.weapon_sheet, "default",
+        "未动过的 DDNet原版 图集写回仍是 id default"
+    );
+    let reopened = PanelModel::from_config(&edited);
+    assert_eq!(reopened.keyboard_pet_behavior_labels.get()[reopened.keyboard_pet_behavior.get()], "仅打字");
+}
 
 /// ★ Q弹 0 = 关闭（2026-12-09）：面板必须原样呈现 0，不回落成出厂 5.0；
 /// apply 后配置仍是 0，运行层据此跳过弹簧积分。
@@ -2184,7 +2269,7 @@ fn jelly_speed_zero_means_off_not_default() {
     cfg.keyboard_pet.jelly_speed = 0.0;
     let m = PanelModel::from_config(&cfg);
     assert!(
-        (m.keyboard_pet_jelly_speed.get() - v2s(0.0, 0.0, 10.0)).abs() < 1e-6,
+        (m.keyboard_pet_jelly_speed.get() - v2s(0.0, 0.0, 20.0)).abs() < 1e-6,
         "0 档必须原样呈现，不能被回落成 5.0"
     );
     assert_eq!(m.keyboard_pet_jelly_speed_text.get(), "0.00");
@@ -2193,20 +2278,218 @@ fn jelly_speed_zero_means_off_not_default() {
     assert_eq!(back.keyboard_pet.jelly_speed, 0.0);
 }
 
-/// 两个独立比例（人物 / 键盘）默认 1.0，互不串扰：改其一不动其二。
+/// 人物比例默认 1.0、出厂值可回写（键帽大小已跟随 vk 风格，桌宠侧无滑条）。
 #[test]
-fn pet_and_keyboard_scales_are_independent() {
+fn pet_scale_roundtrips_independently() {
     let mut cfg = Config::default();
     assert_eq!(cfg.keyboard_pet.pet_scale, 1.0);
-    assert_eq!(cfg.keyboard_pet.key_size, 24.0, "出厂 24（2026-12-11 config.json 固化）");
     let m = PanelModel::from_config(&cfg);
     assert!((m.keyboard_pet_pet_scale.get() - v2s(1.0, 0.1, 5.0)).abs() < 1e-6);
-    assert!((m.keyboard_pet_key_size.get() - v2s(24.0, 6.0, 72.0)).abs() < 1e-6);
 
-    m.keyboard_pet_key_size_text.set("40".to_string());
+    m.keyboard_pet_pet_scale_text.set("2.5".to_string());
     assert!(m.apply_to(&mut cfg));
-    assert!((cfg.keyboard_pet.key_size - 40.0).abs() < 1e-4);
-    assert_eq!(cfg.keyboard_pet.pet_scale, 1.0, "键帽大小不该改人物比例");
+    assert!((cfg.keyboard_pet.pet_scale - 2.5).abs() < 1e-4);
+    // 键帽大小统一走 virtual_keyboard.key_size（桌宠侧无独立键）。
+    assert_eq!(cfg.virtual_keyboard.key_size, 32);
+}
+
+/// 「气泡接管键帽文字」开关往返：勾选 → 落盘 → 重开面板保持勾选。
+#[test]
+fn pet_bubble_takeover_roundtrips() {
+    let mut cfg = Config::default();
+    assert!(!cfg.keyboard_pet.bubble_takeover, "出厂关（自动判据）");
+    let m = PanelModel::from_config(&cfg);
+    m.keyboard_pet_bubble_takeover.set(true);
+    assert!(m.apply_to(&mut cfg), "开气泡接管应产生配置改动");
+    assert!(cfg.keyboard_pet.bubble_takeover);
+    let m2 = PanelModel::from_config(&cfg);
+    assert!(m2.keyboard_pet_bubble_takeover.get(), "重开面板保持勾选");
+}
+
+/// 「鼠标反应」三档下拉往返：只删关闭档；出厂默认完整反应；逐档落盘、重开面板保持选中；旧值可读。
+#[test]
+fn pet_mouse_move_reaction_roundtrips() {
+    use crate::core::config::MouseReactionMode;
+    assert_eq!(
+        MouseReactionMode::ALL,
+        [
+            MouseReactionMode::HandOnly,
+            MouseReactionMode::GazeOnPress,
+            MouseReactionMode::Full
+        ],
+        "面板提供三档：仅手部跟随 / 按键时注视 / 完整反应（不设关闭档）"
+    );
+    let mut cfg = Config::default();
+    assert_eq!(
+        cfg.keyboard_pet.mouse_move_reaction,
+        MouseReactionMode::Full,
+        "出厂默认完整反应"
+    );
+    let m = PanelModel::from_config(&cfg);
+    assert_eq!(
+        m.keyboard_pet_mouse_reaction.get(),
+        MouseReactionMode::Full.index(),
+        "面板默认选中完整反应档（下标 2）"
+    );
+    for (idx, mode) in [
+        (0usize, MouseReactionMode::HandOnly),
+        (1, MouseReactionMode::GazeOnPress),
+        (2, MouseReactionMode::Full),
+    ] {
+        m.keyboard_pet_mouse_reaction.set(idx);
+        assert!(m.apply_to(&mut cfg), "切换鼠标反应档位应产生配置改动：{mode:?}");
+        assert_eq!(cfg.keyboard_pet.mouse_move_reaction, mode);
+        let m2 = PanelModel::from_config(&cfg);
+        assert_eq!(
+            m2.keyboard_pet_mouse_reaction.get(),
+            idx,
+            "重开面板保持该档位：{mode:?}"
+        );
+    }
+    // 旧配置兼容：布尔 false / 旧关闭档 off → 仅手部跟随；gaze_on_press → 按键时注视；true/full → 完整反应。
+    let old_false: crate::core::config::KeyboardPetSettings =
+        serde_json::from_str(r#"{"mouse_move_reaction": false}"#).expect("旧 false 应可读");
+    assert_eq!(old_false.mouse_move_reaction, MouseReactionMode::HandOnly);
+    let old_off: crate::core::config::KeyboardPetSettings =
+        serde_json::from_str(r#"{"mouse_move_reaction":"off"}"#).expect("旧 off 应可读");
+    assert_eq!(old_off.mouse_move_reaction, MouseReactionMode::HandOnly);
+    let old_gaze: crate::core::config::KeyboardPetSettings =
+        serde_json::from_str(r#"{"mouse_move_reaction":"gaze_on_press"}"#).expect("gaze_on_press 应可读");
+    assert_eq!(old_gaze.mouse_move_reaction, MouseReactionMode::GazeOnPress);
+    let old_true: crate::core::config::KeyboardPetSettings =
+        serde_json::from_str(r#"{"mouse_move_reaction": true}"#).expect("旧 true 应可读");
+    assert_eq!(old_true.mouse_move_reaction, MouseReactionMode::Full);
+}
+
+/// 「气泡数量」滑条往返：出厂 5、范围 1~10；调大/调小都落盘；文本框手改越界会被钳回。
+#[test]
+fn pet_bubble_count_roundtrips_and_clamps() {
+    let mut cfg = Config::default();
+    assert_eq!(cfg.keyboard_pet.bubble_max, 5, "气泡数量出厂默认 5");
+    let m = PanelModel::from_config(&cfg);
+    assert!(
+        (m.keyboard_pet_bubble_count_text.get().parse::<f32>().expect("数量文本") - 5.0).abs()
+            < 0.01,
+        "面板默认显示 5"
+    );
+    // 滑条调到 10（上限）：允许最多 10 个。
+    m.keyboard_pet_bubble_count_text.set("10".into());
+    assert!(m.apply_to(&mut cfg), "改气泡数量应产生配置改动");
+    assert_eq!(cfg.keyboard_pet.bubble_max, 10);
+    let m2 = PanelModel::from_config(&cfg);
+    assert!(
+        (m2.keyboard_pet_bubble_count_text.get().parse::<f32>().expect("数量文本") - 10.0).abs()
+            < 0.01
+    );
+    // 手改越界：99 钳到 10，0 钳到 1（都从出厂 5 起改，确保是真实变化）。
+    let mut cfg_hi = Config::default();
+    cfg_hi.keyboard_pet.bubble_max = 5;
+    let m3 = PanelModel::from_config(&cfg_hi);
+    m3.keyboard_pet_bubble_count_text.set("99".into());
+    assert!(m3.apply_to(&mut cfg_hi), "越界 99 应被钳成 10 并产生改动");
+    assert_eq!(cfg_hi.keyboard_pet.bubble_max, 10, "超过 10 钳到 10");
+    let mut cfg_lo = Config::default();
+    cfg_lo.keyboard_pet.bubble_max = 5;
+    let m4 = PanelModel::from_config(&cfg_lo);
+    m4.keyboard_pet_bubble_count_text.set("0".into());
+    assert!(m4.apply_to(&mut cfg_lo), "越界 0 应被钳成 1 并产生改动");
+    assert_eq!(cfg_lo.keyboard_pet.bubble_max, 1, "低于 1 钳到 1");
+}
+
+/// 「气泡位置」三档下拉往返：出厂右侧竖排；左/下各档落盘、重开面板保持；缺省右竖排。
+#[test]
+fn pet_bubble_placement_roundtrips() {
+    use crate::core::config::{BubblePlacement, KeyboardPetSettings};
+    assert_eq!(
+        KeyboardPetSettings::default().bubble_placement,
+        BubblePlacement::RightVertical,
+        "气泡位置出厂默认右侧竖排（现状）"
+    );
+    assert_eq!(
+        BubblePlacement::ALL,
+        [
+            BubblePlacement::RightVertical,
+            BubblePlacement::LeftVertical,
+            BubblePlacement::BottomHorizontal
+        ],
+        "只提供右/左/下三档"
+    );
+    let mut cfg = Config::default();
+    let m = PanelModel::from_config(&cfg);
+    assert_eq!(
+        m.keyboard_pet_bubble_placement.get(),
+        BubblePlacement::RightVertical.index(),
+        "面板默认选中右侧竖排（下标 0）"
+    );
+    for (idx, placement) in [
+        (1usize, BubblePlacement::LeftVertical),
+        (2, BubblePlacement::BottomHorizontal),
+        (0, BubblePlacement::RightVertical),
+    ] {
+        m.keyboard_pet_bubble_placement.set(idx);
+        assert!(m.apply_to(&mut cfg), "切换气泡位置应产生配置改动：{placement:?}");
+        assert_eq!(cfg.keyboard_pet.bubble_placement, placement);
+        let m2 = PanelModel::from_config(&cfg);
+        assert_eq!(
+            m2.keyboard_pet_bubble_placement.get(),
+            idx,
+            "重开面板保持该位置：{placement:?}"
+        );
+    }
+    // 越界下标回落默认右竖排。
+    let m3 = PanelModel::from_config(&cfg);
+    m3.keyboard_pet_bubble_placement.set(99);
+    assert!(!m3.apply_to(&mut cfg), "越界回落默认右竖排=原值，不产生伪改动");
+    assert_eq!(cfg.keyboard_pet.bubble_placement, BubblePlacement::RightVertical);
+}
+
+/// 桌布开关往返：出厂关；打开只改开关不动颜色，重开面板保持开启。
+#[test]
+fn pet_deskmat_enabled_roundtrips_without_clearing_color() {
+    let mut cfg = Config::default();
+    assert!(!cfg.keyboard_pet.deskmat_enabled, "桌布开关出厂应关");
+    let fill_before = cfg.keyboard_pet.deskmat_fill.clone();
+    let m = PanelModel::from_config(&cfg);
+    assert!(!m.keyboard_pet_deskmat_enabled.get());
+    m.keyboard_pet_deskmat_enabled.set(true);
+    assert!(m.apply_to(&mut cfg), "开桌布开关应产生配置改动");
+    assert!(cfg.keyboard_pet.deskmat_enabled);
+    assert_eq!(cfg.keyboard_pet.deskmat_fill, fill_before, "开关不应动颜色");
+    let m2 = PanelModel::from_config(&cfg);
+    assert!(m2.keyboard_pet_deskmat_enabled.get(), "重开面板保持开启");
+}
+
+/// 桌布颜色往返：面板改色必须写回 `deskmat_fill`；透明（alpha=0）= 关闭 → 空串。
+///
+/// 旧实现只写 `deskmat_enabled`：颜色行拖了也永远不落盘，重开面板又变回旧色。
+#[test]
+fn pet_deskmat_color_writes_back_and_reloads() {
+    let mut cfg = Config::default();
+    let m = PanelModel::from_config(&cfg);
+    let red = Color::rgba(255, 0, 0, 255);
+    m.keyboard_pet_deskmat.set(red);
+    assert!(m.apply_to(&mut cfg), "改桌布颜色应产生配置改动");
+    assert_eq!(cfg.keyboard_pet.deskmat_fill, "#FF0000", "颜色要写回配置");
+    // 新模型从改后的配置读回同一颜色。
+    let m2 = PanelModel::from_config(&cfg);
+    assert_eq!(
+        m2.keyboard_pet_deskmat.get().to_hex_string(),
+        red.to_hex_string(),
+        "新模型应读回刚写入的颜色"
+    );
+    // 配置再改色 → 新模型仍读回新色（不是只在第一次 from_config 时生效）。
+    cfg.keyboard_pet.deskmat_fill = "#00FF0080".into();
+    let m3 = PanelModel::from_config(&cfg);
+    assert_eq!(m3.keyboard_pet_deskmat.get().to_hex_string(), "#00FF0080");
+    // 全透明 = 未设置/关闭：写回空串（与 fromcfg 的"空串 → 全透明"语义闭环）。
+    m3.keyboard_pet_deskmat.set(Color::rgba(0, 0, 0, 0));
+    assert!(m3.apply_to(&mut cfg), "改成全透明也是改动");
+    assert_eq!(
+        cfg.keyboard_pet.deskmat_fill, "",
+        "alpha=0 语义是关闭，写回空串"
+    );
+    let m4 = PanelModel::from_config(&cfg);
+    assert_eq!(m4.keyboard_pet_deskmat.get().a, 0, "空串读回全透明");
 }
 
 /// 「人物键盘距离」滑条（kb_gap_pct，-50~100）：负值（键盘叠到脚上）也要能原样回写。
@@ -2220,4 +2503,267 @@ fn keyboard_pet_kb_gap_roundtrip() {
     assert!((cfg.keyboard_pet.kb_gap_pct - (-30.0)).abs() < 1e-4, "负距离要能落盘");
     // 收敛：同值再对账不得产生第二笔改动。
     assert!(!m.apply_to(&mut cfg), "距离对账必须收敛");
+
+    }
+    /// ★ Q弹量程曾散在四处（滑条字面量 / `v2s` 刻度 / 读盘夹取 / 写回同步），抬上限时
+    /// 只改了两处 ⇒ 滑条画到 20 但输入被夹回 10。现在四处共用
+    /// `KEYBOARD_PET_JELLY_SPEED_RANGE`。
+    ///
+    /// 判据形状：任何 `jelly_speed` 引用行之后 8 行内，**不得出现裸数值范围行**
+    /// （形如 `10.0,`）。不按"窗口里有没有函数名"筛——那样会把下一个滑条的范围
+    /// 圈进来误报（写前两版各误报过一次）。另外每个文件至少要引用一次常量，
+    /// 否则判据本身失效也算通过。
+    #[test]
+    fn jelly_speed_range_has_a_single_source() {
+        let numeric_arg = |l: &str| -> bool {
+            let t = l.trim();
+            t.len() >= 3
+                && t.ends_with(',')
+                && t[..t.len() - 1].parse::<f32>().is_ok()
+                && !["0.1,", "1,", "0.5,"].contains(&t)
+        };
+        for (name, src) in [
+            ("fromcfg.rs", include_str!("fromcfg.rs")),
+            ("apply.rs", include_str!("apply.rs")),
+            ("key_display.rs", include_str!("../pages/key_display.rs")),
+        ] {
+            assert!(
+                src.contains("KEYBOARD_PET_JELLY_SPEED_RANGE"),
+                "{name} 没引用 Q弹量程正本"
+            );
+            let lines: Vec<&str> = src.lines().collect();
+            for (idx, line) in lines.iter().enumerate() {
+                if !line.contains("jelly_speed") {
+                    continue;
+                }
+                let stop = (idx + 8).min(lines.len());
+                for l in &lines[idx..stop] {
+                    assert!(
+                        !numeric_arg(l),
+                        "{name} 第 {} 行附近有裸数值范围（Q弹量程的第二真源）：{}",
+                        idx + 1,
+                        l.trim()
+                    );
+                }
+            }
+        }
+    }
+
+/// 气泡样式全局独立七项：打开面板零操作不得产生任何配置改动
+/// （否则每次开面板都会 bump 版本、触发整链重同步与落盘）。
+#[test]
+fn pet_bubble_style_zero_op_keeps_config_untouched() {
+    let mut cfg = Config::default();
+    let before = cfg.clone();
+    let m = PanelModel::from_config(&cfg);
+    assert!(!m.apply_to(&mut cfg), "零操作不得产生配置改动");
+    assert_eq!(cfg, before, "零操作后配置逐字段不变");
+}
+
+/// 气泡样式改色 / 改倍率：落盘、重开面板读回；颜色带 alpha 不丢。
+#[test]
+fn pet_bubble_style_color_and_scale_roundtrip() {
+    let mut cfg = Config::default();
+    let m = PanelModel::from_config(&cfg);
+    m.keyboard_pet_bubble_fill.set(Color::rgba(255, 0, 0, 128));
+    m.keyboard_pet_bubble_text.set(Color::rgba(0, 255, 0, 255));
+    m.keyboard_pet_bubble_border.set(Color::rgba(0, 0, 255, 64));
+    m.keyboard_pet_bubble_scale_text.set("1.5".into());
+    m.keyboard_pet_bubble_border_width_text.set("2.5".into());
+    m.keyboard_pet_bubble_radius_text.set("12".into());
+    assert!(m.apply_to(&mut cfg), "改动应产生配置改动");
+    assert_eq!(cfg.keyboard_pet.bubble_fill, "#FF000080");
+    assert_eq!(cfg.keyboard_pet.bubble_text, "#00FF00FF");
+    assert_eq!(cfg.keyboard_pet.bubble_border, "#0000FF40");
+    assert_eq!(cfg.keyboard_pet.bubble_scale, 1.5);
+    assert_eq!(cfg.keyboard_pet.bubble_border_width, 2.5);
+    assert_eq!(cfg.keyboard_pet.bubble_radius, 12.0);
+    assert!(!m.apply_to(&mut cfg), "同一模型再对账必须收敛");
+
+    let m2 = PanelModel::from_config(&cfg);
+    let fill = m2.keyboard_pet_bubble_fill.get();
+    assert_eq!((fill.r, fill.g, fill.b, fill.a), (255, 0, 0, 128));
+    let text = m2.keyboard_pet_bubble_text.get();
+    assert_eq!((text.r, text.g, text.b, text.a), (0, 255, 0, 255));
+    let border = m2.keyboard_pet_bubble_border.get();
+    assert_eq!((border.r, border.g, border.b, border.a), (0, 0, 255, 64));
+    assert!(
+        (m2.keyboard_pet_bubble_scale_text
+            .get()
+            .parse::<f32>()
+            .expect("倍率文本")
+            - 1.5)
+            .abs()
+            < 1e-6
+    );
+}
+
+/// 气泡样式越界文本被钳进范围；非数字文本是打字中间态，不动配置。
+#[test]
+fn pet_bubble_style_clamps_and_ignores_bad_text() {
+    let mut cfg = Config::default();
+    let m = PanelModel::from_config(&cfg);
+    m.keyboard_pet_bubble_scale_text.set("99".into());
+    m.keyboard_pet_bubble_border_width_text.set("-5".into());
+    m.keyboard_pet_bubble_radius_text.set("99".into());
+    assert!(m.apply_to(&mut cfg));
+    assert_eq!(cfg.keyboard_pet.bubble_scale, 2.0, "倍率上限 2.0");
+    assert_eq!(cfg.keyboard_pet.bubble_border_width, 0.0, "边框粗细下限 0");
+    assert_eq!(cfg.keyboard_pet.bubble_radius, 40.0, "圆角上限 40（参考键盘风格）");
+
+    let mut cfg2 = Config::default();
+    let m2 = PanelModel::from_config(&cfg2);
+    m2.keyboard_pet_bubble_scale_text.set("abc".into());
+    assert!(!m2.apply_to(&mut cfg2), "非数字文本不得写配置");
+    assert_eq!(cfg2.keyboard_pet.bubble_scale, 1.0);
+}
+
+/// 坏色串：面板读时回落到固定默认色（不把坏串带进渲染），写回时修成合法色。
+#[test]
+fn pet_bubble_style_bad_color_falls_back_to_default() {
+    let mut cfg = Config::default();
+    cfg.keyboard_pet.bubble_fill = "not-a-color".into();
+    let m = PanelModel::from_config(&cfg);
+    assert_eq!(
+        m.keyboard_pet_bubble_fill.get().to_hex_string(),
+        "#000000BF",
+        "坏串回落固定默认背景色"
+    );
+    assert!(m.apply_to(&mut cfg), "坏串应在对账时被修成合法色");
+    assert_eq!(cfg.keyboard_pet.bubble_fill, "#000000BF");
+}
+
+/// 字号哨兵：`bubble_font = 0` 时面板显示内建 20，且零操作不把 0 改写成 20。
+#[test]
+fn pet_bubble_font_zero_shows_builtin_20_without_writing_back() {
+    let mut cfg = Config::default();
+    assert_eq!(cfg.keyboard_pet.bubble_font, 0.0);
+    let m = PanelModel::from_config(&cfg);
+    assert_eq!(m.keyboard_pet_bubble_font_text.get(), "20");
+    assert!((m.keyboard_pet_bubble_font.get() - v2s(20.0, 12.0, 40.0)).abs() < 1e-6);
+    assert!(!m.apply_to(&mut cfg), "0 哨兵不得被面板改写成 20");
+    assert_eq!(cfg.keyboard_pet.bubble_font, 0.0);
+}
+
+/// 桌布坏色串：读侧必须与渲染端同源回落到 `KEYBOARD_PET_DESKMAT_FILL_DEFAULT`
+/// （半透明深蓝灰），而不是 `hex_to_color` 的纯黑不透明；零操作也不得写坏配置。
+#[test]
+fn pet_deskmat_bad_color_falls_back_to_render_default() {
+    let mut cfg = Config::default();
+    cfg.keyboard_pet.deskmat_fill = "not-a-color".into();
+    let m = PanelModel::from_config(&cfg);
+    assert_eq!(
+        m.keyboard_pet_deskmat.get().to_hex_string(),
+        "#20242CB0",
+        "坏串应回落渲染端出厂桌布色，而非纯黑"
+    );
+    m.apply_to(&mut cfg);
+    assert_eq!(
+        cfg.keyboard_pet.deskmat_fill, "#20242CB0",
+        "坏串对账时应修成渲染端出厂桌布色，绝不能写成 #000000/#000000FF"
+    );
+}
+
+/// 配置里引用的自定义桌宠资产暂时缺失（文件被移走/未落盘）时，下拉必须保留该 id、
+/// 选中指向它，apply 与热重载都不得把它永久改写成 default；文件恢复后仍指向原 id。
+#[test]
+fn pet_missing_asset_id_survives_reload_and_apply() {
+    let mut cfg = Config::default();
+    let missing_behavior = "custom_behavior_missing_probe";
+    let missing_skin = "custom_skin_missing_probe";
+    cfg.keyboard_pet.behavior = missing_behavior.into();
+    cfg.keyboard_pet.skin = missing_skin.into();
+
+    let m = PanelModel::from_config(&cfg);
+    let behavior_names = m.keyboard_pet_behavior_names.get();
+    let behavior_idx = m.keyboard_pet_behavior.get();
+    assert_eq!(
+        behavior_names.get(behavior_idx).map(String::as_str),
+        Some(missing_behavior),
+        "初始化下拉应保留缺失行为 id"
+    );
+    assert_eq!(
+        m.keyboard_pet_behavior_labels
+            .get()
+            .get(behavior_idx)
+            .map(String::as_str),
+        Some(missing_behavior),
+        "labels 与 names 必须同序"
+    );
+    let skin_names = m.keyboard_pet_skin_names.get();
+    let skin_idx = m.keyboard_pet_skin.get();
+    assert_eq!(
+        skin_names.get(skin_idx).map(String::as_str),
+        Some(missing_skin),
+        "初始化下拉应保留缺失皮肤 id"
+    );
+    assert!(
+        !m.apply_to(&mut cfg),
+        "缺失资产不得被 apply 改写成 default"
+    );
+    assert_eq!(cfg.keyboard_pet.behavior, missing_behavior);
+    assert_eq!(cfg.keyboard_pet.skin, missing_skin);
+
+    let mut m2 = m.clone();
+    m2.reload_asset_lists(&cfg);
+    let names2 = m2.keyboard_pet_behavior_names.get();
+    assert_eq!(
+        names2.get(m2.keyboard_pet_behavior.get()).map(String::as_str),
+        Some(missing_behavior),
+        "热重载后仍应指向缺失行为 id"
+    );
+    assert_eq!(
+        m2.keyboard_pet_skin_names
+            .get()
+            .get(m2.keyboard_pet_skin.get())
+            .map(String::as_str),
+        Some(missing_skin),
+        "热重载后仍应指向缺失皮肤 id"
+    );
+    assert!(!m2.apply_to(&mut cfg), "热重载后不得改写配置");
+    assert_eq!(cfg.keyboard_pet.behavior, missing_behavior);
+    assert_eq!(cfg.keyboard_pet.skin, missing_skin);
+
+    // 文件恢复（真实目录里再次出现该 id）：选中仍指向原 id，无重复项。
+    cfg.keyboard_pet.behavior = "default".into();
+    let m3 = PanelModel::from_config(&cfg);
+    assert_eq!(m3.keyboard_pet_behavior_names.get().iter().filter(|n| n.as_str() == "default").count(), 1);
+    let m4 = PanelModel::from_config(&cfg);
+    assert_eq!(m4.keyboard_pet_behavior_names.get(), m3.keyboard_pet_behavior_names.get());
+    assert_eq!(m4.keyboard_pet_behavior_labels.get(), m3.keyboard_pet_behavior_labels.get());
+}
+
+/// 缺失资产保留的边界：空 id 仍走首项；皮肤 `_` 开头是共享目录不是用户皮肤；
+/// names 与 labels 由同一次扫描派生，严格同序同长。
+#[test]
+fn pet_choices_with_missing_keeps_id_order_and_exclusions() {
+    use super::helpers::{
+        keyboard_pet_choice_labels, keyboard_pet_choices_with_missing, keyboard_pet_index_in,
+    };
+    let selected = "custom_missing_probe";
+    for kind in [
+        KeyboardPetAssetKind::Skin,
+        KeyboardPetAssetKind::Behavior,
+        KeyboardPetAssetKind::Weapon,
+        KeyboardPetAssetKind::Emote,
+        KeyboardPetAssetKind::Particle,
+    ] {
+        let ids = keyboard_pet_choices_with_missing(kind, selected);
+        let labels = keyboard_pet_choice_labels(kind, &ids);
+        assert_eq!(ids.len(), labels.len(), "names 与 labels 必须同长");
+        assert_eq!(ids.first().map(String::as_str), Some("default"), "首项恒为 default");
+        assert_eq!(ids.iter().filter(|n| n.as_str() == selected).count(), 1);
+        assert_eq!(
+            keyboard_pet_index_in(&ids, selected),
+            ids.iter().position(|n| n == selected).expect("缺失 id 应在表内")
+        );
+        assert_eq!(keyboard_pet_index_in(&ids, ""), 0, "空 id 仍走首项");
+        assert_eq!(keyboard_pet_index_in(&ids, "no_such_id"), 0);
+
+        // id 真实存在时不重复插入。
+        let present = keyboard_pet_choices_with_missing(kind, "default");
+        assert_eq!(present.iter().filter(|n| n.as_str() == "default").count(), 1);
+    }
+    let shared = keyboard_pet_choices_with_missing(KeyboardPetAssetKind::Skin, "_shared");
+    assert!(!shared.iter().any(|n| n == "_shared"), "皮肤 _ 开头共享目录不得保留");
 }

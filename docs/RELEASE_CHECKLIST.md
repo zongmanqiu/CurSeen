@@ -1,6 +1,6 @@
 # 版本发行流程清单（RELEASE_CHECKLIST.md）
 
-> 发版时按顺序逐条打勾。改了流程就改本文件（见 `目录结构说明.md` §九）。
+> 发版时按顺序逐条打勾。改了流程就改本文件（见 `docs/目录结构说明.md` §九）。
 
 ## 一、版本号与文案同步
 
@@ -9,67 +9,67 @@
 - [ ] `Cargo.toml` → `description`（标语口径：与 README 主标题、托盘 tooltip、
       关于页副标题同源——2026-10-08 定稿「键鼠所至 · 屏幕所书 · 不止所见」）
 - [ ] `README.md` → 下载链接文字里的版本号（"下载最新版 x.y.z"，此处是手写字面量）
-- [ ] `HISTORY.md` → 顶部把 `（开发中）` 小节定为正式版本号（**不压缩、不删减已写要点**；
+- [ ] `docs/HISTORY.md` → 顶部把 `（开发中）` 小节定为正式版本号（**不压缩、不删减已写要点**；
       版本历史不限制大小，旧内容只增不改）
-- [ ] 用**唯一打包器**生成上传 zip：`python build/pack_release.py --version <版本>`。
+- [ ] 用**唯一打包器**生成上传 zip：`python tools/build/pack_release.py --version <版本>`。
       用 7-Zip 以 `-mcu=on` 写 UTF-8 文件名；同时再产出一个**包外**清单
       `temp/release/CurSeen_<版本>.manifest.txt`（逐文件字节数 / 路径，**不记哈希**，
       打包者自己核对用，**不进 zip、不上传**）。
-      **包内容清单的正本见《开发指南.md》§十**（必须有的四项 / 禁止的运行期文件）。
+      **包内容清单的正本见《docs/开发指南.md》§十**（必须有的四项 / 禁止的运行期文件）。
       ★ 禁止手工压缩 `build/`：会带入 `assets/cache/update.json`（运行期缓存），且文件名编码
       不受控（Windows 压缩工具可能写成 GBK）；打包器用源码树 `main/assets` 并以 UTF-8 写包名。
-- [ ] 生成 `update.json`：`python build/gen_update_json.py --version <版本> --zip <刚打出的 zip>`；
+- [ ] 生成 `docs/update.json`：`python tools/build/gen_update_json.py --version <版本> --zip <刚打出的 zip>`；
       再用 `--out assets/cache/update.json` 生成脱机兜底清单（不进发行包）。**两次的 --zip 必须是同一个文件**
-- [ ] 上传前先核对本地包：`python build/check_update_asset.py --local <zip>` → `本地核对通过`
-- [ ] 上传 release 资产后，运行 `python build/check_update_asset.py`：Gitee / GitHub 两个镜像
+- [ ] 上传前先核对本地包：`python tools/build/check_update_asset.py --local <zip>` → `本地核对通过`
+- [ ] 上传 release 资产后，运行 `python tools/build/check_update_asset.py`：Gitee / GitHub 两个镜像
       都必须 `[ok]`（地址通 + 返回 zip + 文件名与版本一致）；不通过不得宣布发布
 - [ ] 下载源默认是 **Gitee**（`StoreSettings::default().source == 0`，有配置单测钉住）；
       `update.json` / `scripts.json` 两条地址都属于官方仓库，不允许第三方镜像
 
 ## 二、质量门禁（按顺序，全绿才继续）
 
-- [ ] `main\build\1_check_env.bat` —— 工具链体检（只读）
-- [ ] `main\build\2_download.bat` —— 按 `deps.txt` 下载第三方源码到 `.3rdParty/`
-- [ ] `main\build\3_patch.bat` —— 把 `patches/` 单向覆盖到 `.3rdParty/`（重放补丁）
-- [ ] `main\build\4_build.bat` —— `cargo build --release`
-- [ ] `main\build\5_test.bat` —— **真门禁**：集成测试 + 单元测试；失败即停
-- [ ] `main\build\6_deploy.bat` —— 拷 exe + 同步 assets + 同步许可（`MD5_MATCH=True` `SIZE_MATCH=True`）
+- [ ] `main\tools\build\1_check_env.bat` —— 工具链体检（只读）
+- [ ] `main\tools\build\2_download.bat` —— 按 `deps.txt` 下载第三方源码到 `.3rdParty/`
+- [ ] `main\tools\build\3_patch.bat` —— 把 `tools/patches/` 单向覆盖到 `.3rdParty/`（重放补丁）
+- [ ] `main\tools\build\4_build.bat` —— `cargo build --release`
+- [ ] `main\tools\build\5_test.bat` —— **真门禁**：集成测试 + 单元测试；失败即停
+- [ ] `main\tools\build\6_deploy.bat` —— 拷 exe + 同步 assets + 同步许可（`MD5_MATCH=True` `SIZE_MATCH=True`）
 
-等价的一键命令：`main\build\full.bat`。
+等价的一键命令：`main\tools\build\full.bat`。
 
-★ 本版本若动过 `deps.txt` / `patches/`，必须再跑一次**从零构建**：
+★ 本版本若动过 `deps.txt` / `tools/patches/`，必须再跑一次**从零构建**：
 把 `.3rdParty/` 改名腾空 → `full.bat` → 六步全过，且重建的 `.3rdParty/` 与腾空前的树
 逐文件一致（否则"从零重建"只是纸面能力）。
 
-补充检查（发版前手动过一遍，脚本在 `main/build/` 下）：
+补充检查（发版前手动过一遍，脚本在 `main/tools/build/` 下）：
 
-- [ ] 分层体检：`python build/layering_scan.py`（在 `main/` 下）→ 「违规 0 处」
-- [ ] 静态异味：`python build/hygiene_scan.py`（在 `main/` 下）→ 「违规 0 处」
-- [ ] 启动冒烟：`python main/build/boot_check.py` → 日志里无 `[FATAL]`
+- [ ] 分层体检：`python tools/build/layering_scan.py`（在 `main/` 下）→ 「违规 0 处」
+- [ ] 静态异味：`python tools/build/hygiene_scan.py`（在 `main/` 下）→ 「违规 0 处」
+- [ ] 启动冒烟：`python main/tools/build/boot_check.py` → 日志里无 `[FATAL]`
 - [ ] 文档一致性：含于第 5 项（`tests/docs_consistency.rs`）
 
 ## 三、文档同步
 
-- [ ] `目录结构说明.md` §九 —— 逐项核对（改了源码就有对应的文档要改）
-- [ ] `目录结构说明.md` —— 增删文件/目录、改职责、分层变动都要登记
-- [ ] `开发指南.md` —— 流程 / 清单 / 检查项变化时（修改流程唯一正本）
+- [ ] `docs/目录结构说明.md` §九 —— 逐项核对（改了源码就有对应的文档要改）
+- [ ] `docs/目录结构说明.md` —— 增删文件/目录、改职责、分层变动都要登记
+- [ ] `docs/开发指南.md` —— 流程 / 清单 / 检查项变化时（修改流程唯一正本）
 - [ ] `README.md` —— 顶层目录树 / 构建方式 / 技术栈
-- [ ] `THIRD-PARTY-NOTICES.md` —— 依赖版本变化（下载地址同步 `build/deps.txt`）
-- [ ] `HISTORY.md` —— 顶部追加本版本小节
+- [ ] `assets/licenses/THIRD-PARTY-NOTICES.md` —— 依赖版本变化（下载地址同步 `tools/build/deps.txt`）
+- [ ] `docs/HISTORY.md` —— 顶部追加本版本小节
 - [ ] Lua 文档 —— 改了脚本 API / 包格式：同步 `assets/lua/API.md`、`assets/docs/Lua开发指南.md`
       与主题文档里的挂载点 / 热重载 / v2 包规则
 - [ ] 操作手册 —— 改了固定键 / 页面版图 / 产物位置：同步 `assets/docs/操作手册.html`（唯一一份人读手册）
-- [ ] `patches/wind-ui-rust-0.35.0/PATCHES.md` —— 本版本动过 windui 就补章节（同步归档改后完整文件）
+- [ ] `tools/patches/wind-ui-rust-0.35.0/PATCHES.md` —— 本版本动过 windui 就补章节（同步归档改后完整文件）
 
 ## 四、打包
 
-- [ ] 产物用 `python build/pack_release.py --version <版本>` 生成（输出在仓库外
+- [ ] 产物用 `python tools/build/pack_release.py --version <版本>` 生成（输出在仓库外
       `temp/release/CurSeen_<版本>.zip`）。它取 `build/curseen.exe` + `main/assets/` +
       `LICENSE` + `build/licenses/`，**排除 `assets/cache/update.json`**，
       并在**包外**写 `CurSeen_<版本>.manifest.txt`（逐文件字节数 / 路径，不记哈希）
 - [ ] 清单**只管打包的人看**，不是发行内容：`zip` 里不许有 `MANIFEST.txt`
       （打包器回读时按禁名拦；上传 release 只传 zip，清单留在本地）
-- [ ] **包内容清单的正本是《开发指南.md》§十**：必须有的四项、禁止入包的运行期文件
+- [ ] **包内容清单的正本是《docs/开发指南.md》§十**：必须有的四项、禁止入包的运行期文件
       （`config.json` / `log/` / `temp/` / `data/` / `drafts/` / `*.pdb` / 任何 `update.json`
       / 任何 `MANIFEST.txt`）都在那里；打包器打完会**回读核对**（文件集合完全相等 +
       无禁用项 + 中文名 UTF-8），任一项不符即失败
@@ -79,13 +79,13 @@
       且 Windows 工具可能用 ANSI/GBK 写中文文件名、还会把运行期的 `update.json` 带进去。
       统一走打包器，包内文件集合才只有那一份"官方定义"。
 - [ ] **许可文件随包分发已自动化**：步骤 ⑥ 先 `gen_direct_dep_licenses.py --check`（每个直接依赖
-      都要有与上游逐字相同的原文），再同步 `LICENSE` / `THIRD-PARTY-NOTICES.md` / `licenses/` 全目录
+      都要有与上游逐字相同的原文），再同步 `assets/licenses/LICENSE` / `assets/licenses/THIRD-PARTY-NOTICES.md` / `assets/licenses/` 全目录
       进 `build/`，缺一即失败。**不要**从 `main/` 手工复制、也不要手工编辑 `build/` 里的副本；
       发行物只取打包器产出的 zip（`build/` 里的 `config.json` / `log/` / `temp/` 是运行期数据）。
-      口径与理由见《开发指南.md》§八；机制见 `build/build_readme.md` §四
+      口径与理由见《docs/开发指南.md》§八；机制见 `tools/build/build_readme.md` §四
 - [ ] `LICENSE` 为官方逐字全文、UTF-8、**一个字都不许多**（门禁
       `tests/docs_consistency.rs::test_license_is_verbatim_agpl3_and_utf8` 已校验编码 + 官方锚点
-      + `build/LICENSE` 与 `main/LICENSE` 逐字一致）
+      + `build/LICENSE` 与 `main/assets/licenses/LICENSE` 逐字一致）
 - [ ] 确认 `build/config.json`、`build/log/` 是**运行期数据**，不进发布包
       （便携版把它们留在程序目录，用户删目录即卸载干净）
 - [ ] 体积复核（`opt-level = "z"` 是刻意的；渲染内核单独提到 3，见 `Cargo.toml` 注释。
@@ -148,14 +148,14 @@
 
 - [ ] 仓库只提交 `main/`（`.3rdParty/` `temp/` `build/` 都在仓库外）
 - [ ] **源码只推 Gitee**（`origin`）；GitHub 不作为源码提交目标
-- [ ] 在 `HISTORY.md` 当版本小节已定稿的前提下，直接用它作 Release 正文：
+- [ ] 在 `docs/HISTORY.md` 当版本小节已定稿的前提下，直接用它作 Release 正文：
       标题 = 版本号，正文 = `## <版本>（日期）` 到下一节之前的原文（不另写摘要）
 - [ ] 发行附件 `CurSeen_<版本>.zip` 同时上传 **Gitee 与 GitHub** 的 Release
       （只传 zip；包外清单与源码压缩包不上传）
 - [ ] tag 用裸版本号（与附件文件名一致）
-- [ ] **`update.json` 随源码一起进 commit**（2026-11-28 用户拍板：下载地址按 tag 推理预写），
+- [ ] **`docs/update.json` 随源码一起进 commit**（2026-11-28 用户拍板：下载地址按 tag 推理预写），
       **不单独作为 release 资产上传**；包外清单只留在仓库里给客户端拉取
-- [ ] **上传后必须跑 `python build/check_update_asset.py`**：两个镜像都 `[ok]` 才算发布完成；
+- [ ] **上传后必须跑 `python tools/build/check_update_asset.py`**：两个镜像都 `[ok]` 才算发布完成；
       手工包 / 传错文件 / 镜像未同步都会被它当场拦下
 - [ ] 自动更新地址与实际下载地址一致
 

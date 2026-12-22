@@ -13,7 +13,7 @@
 //! **放图位置（与风格分家后的目录约定一致，"都在一个位置"）**：
 //!
 //! ```text
-//! assets/VirtualKeyboards/
+//! assets/Keyboard/
 //! styles/<id>.style.json ← 风格声明
 //! styles/<id>/key.png ← 该风格的皮肤图（同名文件夹，推荐）
 //! styles/key.png ← 与 style 并排也认（回退）
@@ -1910,7 +1910,7 @@ mod tests {
     fn shipped_skin_svgs_still_render_after_metadata() {
         let styles = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("assets")
-            .join("VirtualKeyboards")
+            .join("Keyboard")
             .join("styles");
         let mut checked = 0usize;
         for style in std::fs::read_dir(&styles).into_iter().flatten().flatten() {

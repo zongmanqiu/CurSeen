@@ -202,7 +202,12 @@ pub fn migrate_style(settings: &mut VirtualKeyboardSettings, catalog: &VkCatalog
     if !already_migrated {
         new_params.remove(&old_layout);
         if !kept_window.is_empty() {
-            new_params.insert(new_layout.clone(), kept_window);
+            // ★ 只补缺、不覆盖：新布局桶可能已有用户调过的值（面板写的是新布局 id），
+            // 整桶替换会把它们悄悄换回旧布局的旧值。
+            let bucket = new_params.entry(new_layout.clone()).or_default();
+            for (id, value) in kept_window {
+                bucket.entry(id).or_insert(value);
+            }
         }
     }
     if settings.params != new_params {
@@ -501,6 +506,8 @@ pub(crate) fn is_window_bind(bind: &Bind) -> bool {
     // 与透明度/高亮/缩放同通道。 审查 BUG-9：原漏了 PressSink →
     // 全新配置（style_overrides 空）只调下沉时，重启触发 !already_migrated 的
     // params 重建，pressSink 落 dropped 被丢弃、值回默认。补进来走 kept_window 保留。
+    // 描边粗细同通道（`migrate_path` 对它返回 None）：只调全局描边、没有 style_overrides
+    // 的用户，重启迁移会把 `defaults.borderWidth` 当旧键删掉，值回默认。
     matches!(
         bind,
         Bind::Opacity
@@ -508,6 +515,7 @@ pub(crate) fn is_window_bind(bind: &Bind) -> bool {
             | Bind::Scale
             | Bind::HueShift
             | Bind::PressSink
+            | Bind::BorderWidth
             | Bind::KeyRadius(_)
     )
 }
@@ -555,6 +563,7 @@ pub(crate) fn migrate_path(bind: &Bind, official: bool) -> Option<String> {
         Bind::Opacity
         | Bind::Highlight
         | Bind::Scale
+        | Bind::BorderWidth
         | Bind::HueShift
         | Bind::PressSink
         | Bind::KeyRadius(_) => return None,
@@ -563,4 +572,87 @@ pub(crate) fn migrate_path(bind: &Bind, official: bool) -> Option<String> {
 
 pub(crate) fn hex_of(c: [u8; 4]) -> String {
     format!("#{:02X}{:02X}{:02X}{:02X}", c[0], c[1], c[2], c[3])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::config::ParamValue;
+    use crate::modules::virtual_keyboard::registry::load_catalog;
+    use std::fs;
+
+    fn temp_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "curseen-vk-migrate-{}-{label}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("临时目录");
+        dir
+    }
+
+    /// ★ 旧布局的“窗口类”参数只能补新布局桶的缺口，不得覆盖用户已经存进新桶的值。
+    /// 旧实现 `new_params.insert(new_layout, kept_window)` 整桶替换，
+    /// 用户在目标布局上调的透明度/缩放会被旧布局的值悄悄盖掉。
+    #[test]
+    fn kept_window_params_fill_gaps_without_overwriting_the_new_bucket() {
+        let dir = temp_dir("kept_window_merge");
+        fs::write(
+            dir.join("ansi_104.layout.json"),
+            r##"{"schema":1,"kind":"layout","id":"ansi_104","name":"ANSI 104","rows":[{"keys":[{"code":"A","role":"key.input.alpha"}]}]}"##,
+        )
+        .expect("写布局");
+        fs::write(
+            dir.join("ansi_dual.style.json"),
+            r##"{"schema":1,"kind":"style","id":"ansi_dual","name":"双色","tokens":{"fill":"#000000FF"}}"##,
+        )
+        .expect("写风格");
+        let catalog = load_catalog(&dir);
+        let mut s = VirtualKeyboardSettings {
+            layout: "ansi_104_dark".into(),
+            style: "ansi_dual".into(),
+            ..Default::default()
+        };
+        s.params.insert(
+            "ansi_104_dark".into(),
+            [
+                ("defaults.opacity".to_string(), ParamValue::Float(0.5)),
+                ("defaults.highlight".to_string(), ParamValue::Bool(false)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        s.params.insert(
+            "ansi_104".into(),
+            [
+                ("defaults.opacity".to_string(), ParamValue::Float(0.9)),
+                ("defaults.scale".to_string(), ParamValue::Float(1.5)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+
+        assert!(migrate_style(&mut s, &catalog));
+        let bucket = s.params.get("ansi_104").expect("新布局桶应存在");
+        assert_eq!(
+            bucket.get("defaults.opacity"),
+            Some(&ParamValue::Float(0.9)),
+            "新桶已有值不得被旧布局覆盖"
+        );
+        assert_eq!(
+            bucket.get("defaults.scale"),
+            Some(&ParamValue::Float(1.5)),
+            "新桶独有值必须保留"
+        );
+        assert_eq!(
+            bucket.get("defaults.highlight"),
+            Some(&ParamValue::Bool(false)),
+            "新桶缺的窗口项应由旧布局补入"
+        );
+        assert!(
+            !s.params.contains_key("ansi_104_dark"),
+            "旧布局桶迁移后应移除"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

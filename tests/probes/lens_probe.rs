@@ -16,7 +16,7 @@
 //! 4. 走真实 Lua `ctx:backdrop_circle`，断言返回 true、DrawList 出现一张圆形蒙版位图、
 //!    位图里没有洋红、圆外 α=0。
 //!
-//! 跑法：`python build/probe.py run lens_probe -- --nocapture --test-threads=1`
+//! 跑法：`python tools/build/probe.py run lens_probe -- --nocapture --test-threads=1`
 //! （会短暂弹出一个洋红方块，结束自动销毁；不影响 CurSeen 主实例——按标题找到的窗口
 //!   会先校验 PID 属于本进程。）
 

@@ -119,6 +119,8 @@ pub fn key_code_name(key: &KeyCode) -> Option<String> {
         KeyCode::MouseMiddle => "MouseMiddle".into(),
         KeyCode::MouseX1 => "MouseX1".into(),
         KeyCode::MouseX2 => "MouseX2".into(),
+        KeyCode::WheelUp => "WheelUp".into(),
+        KeyCode::WheelDown => "WheelDown".into(),
         _ => return None,
     };
     Some(name)

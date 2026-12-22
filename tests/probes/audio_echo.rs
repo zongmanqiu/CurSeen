@@ -26,7 +26,7 @@
 //! ## 跑法
 //!
 //! ```text
-//! python build/probe.py run audio_echo -- --nocapture
+//! python tools/build/probe.py run audio_echo -- --nocapture
 //! ECHO_MIC=1 ...                     # 同时开麦克风（对照：扬声器外放被麦拾到）
 //! ECHO_PULSES=6 ...                  # 脉冲个数（默认 8，总时长 ≈ 脉冲数 + 1 秒）
 //! ```

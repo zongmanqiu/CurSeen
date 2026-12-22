@@ -15,10 +15,10 @@ pub const DEFAULT_STORE_GITHUB_URL: &str =
 
 /// 本体更新清单的默认地址（Gitee raw CDN）。
 pub const DEFAULT_UPDATE_GITEE_URL: &str =
-    "https://raw.giteeusercontent.com/qiuzongman/curseen/raw/main/update.json";
+    "https://raw.giteeusercontent.com/qiuzongman/curseen/raw/main/docs/update.json";
 /// 本体更新清单的默认地址（GitHub raw）。
 pub const DEFAULT_UPDATE_GITHUB_URL: &str =
-    "https://raw.githubusercontent.com/zongmanqiu/CurSeen/refs/heads/main/update.json";
+    "https://raw.githubusercontent.com/zongmanqiu/CurSeen/refs/heads/main/docs/update.json";
 
 /// 在线脚本库（设置页「官方资源下载」）。
 ///

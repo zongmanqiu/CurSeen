@@ -168,52 +168,201 @@ pub fn keynames_ini_path() -> PathBuf {
     asset_dir("KeyDisplay").join("keynames.ini")
 }
 
-/// 虚拟键盘的**可视化布局器**（纯前端 HTML，随包发行，面板用默认浏览器打开）：
-/// `assets/VirtualKeyboards/虚拟键鼠布局器.html`。
+/// 两块键盘共用的**唯一资产根目录**：`assets/Keyboard/`。
 ///
-/// 它跟方案/风格放同一个功能文件夹（一个功能一个文件夹）；registry 只扫 `*.json`，
-/// 对这里的 `.html` 视而不见 —— 不进下拉、不产生诊断。源码曾住 `main/tools/`，
-/// 起随包走 assets（键盘页「可视化布局」卡一键打开）。
-pub fn vk_layout_studio_html() -> PathBuf {
-    asset_dir("VirtualKeyboards").join("虚拟键鼠布局器.html")
+/// 2026-12-16 起 `assets/VirtualKeyboards/` 与 `assets/KeyboardPet/` 合并到这里——
+/// 键盘已经是一块（类型二选一），资产不该再按"哪块键盘的"分家。根目录放两把随包
+/// HTML 工具，七个子目录**平级**（一把下拉一个目录）：
+/// `layouts/ styles/ skins/ behaviors/ weapons/ emotes/ particles/`。
+/// 不做完全平铺：`skins/default.png` 与 `weapons/emotes/particles` 的 `default.png`
+/// 同名，只能靠目录区分。老安装的旧目录由 [`migrate_keyboard_assets`] 在启动时搬进来，
+/// 代码侧不留只读回退（两个入口读资产 = 迟早漂）。
+pub fn keyboard_asset_dir() -> PathBuf {
+    asset_dir("Keyboard")
 }
 
-/// 虚拟键盘的 **皮肤-ddnet** 工具（纯前端 HTML，随包发行）：
-/// `assets/VirtualKeyboards/皮肤-ddnet.html`（DDNet 官方皮肤库在线索引/预览/裁切）。
+/// 老安装里可能存在的键盘资产目录名（仅供一次性迁移识别，代码不再从这里读资产）。
+const LEGACY_KEYBOARD_ASSET_DIRS: [&str; 3] = ["VirtualKeyboards", "KeyboardPet", "DeskPet"];
+/// 旧目录里按原样搬进新目录的子目录；其余文件搬到新目录根。
+const LEGACY_KEYBOARD_SUBDIRS: [&str; 7] = [
+    "layouts",
+    "styles",
+    "skins",
+    "behaviors",
+    "weapons",
+    "emotes",
+    "particles",
+];
+
+/// 一次性把老安装的键盘资产搬进 `assets/Keyboard/`（见 [`keyboard_asset_dir`]）。
 ///
-/// 与布局器同款约定：registry 只扫 `*.json`，对 `.html` 视而不见；
-/// 键盘页「工具」卡一键打开（由「皮肤裁切器」改名 `皮肤-ddnet`，为后续
-/// 「地图-ddnet」让出命名空间），导出的键帽 PNG 存进 `styles/skin-ddnet/` 同名文件夹即被「皮肤图」下拉列出。
-pub fn vk_skin_ddnet_html() -> PathBuf {
-    asset_dir("VirtualKeyboards").join("皮肤-ddnet.html")
+/// 更新器只覆盖不清理 ⇒ 老用户用「桌宠资源下载」存进 `KeyboardPet/skins/` 的自定义
+/// 形象会留在原地，只认新目录等于升级后「Tee 形象」下拉突然空了。
+///
+/// 两条硬规则：① 目标已有同名文件**跳过**（随包出厂那份胜出，旧文件留在原地，绝不
+/// 静默覆盖用户外观）；② 旧目录搬空即删，没搬空则改名 `<旧名>.migrated` 留底并写日志
+/// （对齐"读不动就改名保留"的既定纪律）。幂等判据 = 旧目录不存在，不新增配置标记。
+/// 返回搬动的文件数（0 = 无需迁移）。
+pub fn migrate_keyboard_assets() -> usize {
+    migrate_keyboard_assets_in(&asset_dir(""))
 }
 
-/// 键盘桌宠资产根目录：优先 `assets/KeyboardPet/`，老安装回退 `assets/DeskPet/`。
-///
-/// ★ 命名空间收敛：旧目录名 `DeskPet` 是泛称"桌宠"，会让未来的自有桌宠
-/// 无处安放，故功能改名 `KeyboardPet`。但老用户的自定义皮肤还在 `assets/DeskPet/`
-/// 里——只认新目录等于升级后「形象」下拉突然空了，所以这里保留只读回退。
-pub fn keyboard_pet_dir() -> PathBuf {
-    pick_keyboard_pet_dir(asset_dir("KeyboardPet"), asset_dir("DeskPet"))
+/// 落点参数化的迁移主体（`assets` 根由调用方给）：真实入口传 `asset_dir("")`，
+/// 单测传临时目录——不这么切就只能测到 `move_into` 两个零件，测不到"旧目录留底/幂等"。
+pub(crate) fn migrate_keyboard_assets_in(assets_root: &std::path::Path) -> usize {
+    let dst_root = assets_root.join("Keyboard");
+    let mut moved = 0usize;
+    for legacy in LEGACY_KEYBOARD_ASSET_DIRS {
+        let src_root = assets_root.join(legacy);
+        if !src_root.is_dir() {
+            continue;
+        }
+        let mut skipped = 0usize;
+        // ① 七个资产子目录（含 styles 下的 skin-ddnet / map-ddnet 子文件夹）。
+        for sub in LEGACY_KEYBOARD_SUBDIRS {
+            let from = src_root.join(sub);
+            if !from.is_dir() {
+                continue;
+            }
+            moved += move_tree(&from, &dst_root.join(sub), &mut skipped);
+        }
+        // ② 根目录散文件（两把 HTML 工具 + README）。
+        if let Ok(rd) = std::fs::read_dir(&src_root) {
+            for entry in rd.flatten() {
+                if entry.path().is_file() {
+                    moved += move_into(&entry.path(), &dst_root, &mut skipped);
+                }
+            }
+        }
+        // ③ 收尾。★ 判据是"目录里还有没有文件"，不是 `remove_dir_all` 成不成功——
+        // 后者对非空目录同样成功，会把①②里跳过的用户文件一起删掉（单测当场翻红抓到的）。
+        if has_files(&src_root) {
+            // ★ 既有留底是上一次冲突时保护下来的用户文件，绝不能删。首次用
+            // `<旧名>.migrated`，被占用就顺延 `.1` / `.2`…（序号而非时间戳：可复现、
+            // 不依赖时钟）。rename 失败时源目录原样还在，日志给出目标路径。
+            let mut kept = src_root.with_file_name(format!("{legacy}.migrated"));
+            let mut seq = 0u32;
+            while kept.exists() {
+                seq += 1;
+                kept = src_root.with_file_name(format!("{legacy}.migrated.{seq}"));
+            }
+            match std::fs::rename(&src_root, &kept) {
+                Ok(()) => log::warn!(
+                    "键盘资产迁移：{legacy} 仍有 {skipped} 个同名冲突文件，整目录改名保留为 {}",
+                    kept.display()
+                ),
+                Err(e) => log::warn!("键盘资产迁移：{legacy} 保留改名失败 {e}"),
+            }
+        } else {
+            let _ = std::fs::remove_dir_all(&src_root);
+        }
+    }
+    if moved > 0 {
+        log::info!("键盘资产已合并到 assets\\Keyboard（搬动 {moved} 个文件）");
+    }
+    moved
 }
 
-fn pick_keyboard_pet_dir(current: PathBuf, legacy: PathBuf) -> PathBuf {
-    if current.is_dir() {
-        current
-    } else if legacy.is_dir() {
-        legacy
-    } else {
-        current
+/// 递归搬移（只搬文件，不搬空目录）。
+fn move_tree(from: &std::path::Path, to: &std::path::Path, skipped: &mut usize) -> usize {
+    let mut n = 0usize;
+    let Ok(rd) = std::fs::read_dir(from) else {
+        return 0;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            let sub = to.join(entry.file_name());
+            let _ = std::fs::create_dir_all(&sub);
+            n += move_tree(&p, &sub, skipped);
+            let _ = std::fs::remove_dir(&p);
+        } else {
+            n += move_into(&p, to, skipped);
+        }
+    }
+    n
+}
+
+/// 目录（含子目录）里是否还有文件——决定旧目录是删除还是改名留底。
+fn has_files(dir: &std::path::Path) -> bool {
+    has_files_after_read(dir, std::fs::read_dir(dir))
+}
+
+/// `read_dir` 的结果判定，抽成纯 helper 以便单测注入失败。
+fn has_files_after_read(
+    dir: &std::path::Path,
+    rd: std::io::Result<std::fs::ReadDir>,
+) -> bool {
+    let Ok(rd) = rd else {
+        // ★ 审查项 8：读失败必须保守当作“还有文件”。调用方据此把旧目录改名留底；
+        // 返回 false 会让它 remove_dir_all 删掉读不到的用户数据。
+        log::warn!("键盘资产迁移：读取 {dir:?} 失败，按仍有文件处理（改名留底，不删除）");
+        return true;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if has_files(&p) {
+                return true;
+            }
+        } else {
+            return true;
+        }
+    }
+    false
+}
+
+/// 单文件搬移：目标同名就跳过（返回 0），否则移动。
+fn move_into(from: &std::path::Path, to_dir: &std::path::Path, skipped: &mut usize) -> usize {
+    let Some(name) = from.file_name() else {
+        return 0;
+    };
+    let to = to_dir.join(name);
+    if to.exists() {
+        *skipped += 1;
+        return 0;
+    }
+    if let Err(e) = std::fs::create_dir_all(to_dir) {
+        log::warn!("键盘资产迁移：建 {to_dir:?} 失败 {e}");
+        return 0;
+    }
+    match std::fs::rename(from, &to) {
+        Ok(()) => 1,
+        // 跨卷（老安装在另一块盘）时 rename 会失败，退回复制 + 删源。
+        Err(_) => match std::fs::copy(from, &to) {
+            Ok(_) => match std::fs::remove_file(from) {
+                Ok(()) => 1,
+                Err(e) => {
+                    log::warn!("键盘资产迁移：{from:?} 已复制但删源失败 {e}");
+                    1
+                }
+            },
+            Err(e) => {
+                log::warn!("键盘资产迁移：{from:?} → {to:?} 失败 {e}");
+                0
+            }
+        },
     }
 }
 
-/// 虚拟键盘的 **地图-ddnet** 工具（纯前端 HTML，随包发行）：
-/// `assets/VirtualKeyboards/地图-ddnet.html`（DDNet 官网 `.map` 在线解析/整图渲染/选区导出）。
+/// 虚拟键盘的**可视化布局器**（纯前端 HTML，随包发行，面板用默认浏览器打开）：
+/// `assets/Keyboard/虚拟键鼠布局器.html`。
 ///
-/// 与皮肤工具同款约定：registry 只扫 `*.json`，对 `.html` 视而不见；键盘页「工具」卡
-/// 一键打开。导出的 PNG 存进 `styles/map-ddnet/` 即被「图片」下拉列出。
-pub fn vk_map_ddnet_html() -> PathBuf {
-    asset_dir("VirtualKeyboards").join("地图-ddnet.html")
+/// 它与方案/风格/形象同一个功能文件夹（一个功能一个文件夹）；registry 只扫 `*.json`，
+/// 对这里的 `.html` 视而不见 —— 不进下拉、不产生诊断。
+pub fn vk_layout_studio_html() -> PathBuf {
+    keyboard_asset_dir().join("虚拟键鼠布局器.html")
+}
+
+/// DDNet 资源工具（地图 + 五分类资源，纯前端 HTML，随包发行）：
+/// `assets/Keyboard/DDNet.html`（顶层 5 个平级分类：地图 / 武器 / 粒子 / 表情 / 皮肤）。
+/// 地图用内嵌 WebGL 引擎渲染完整 `.map` 后**烘焙成单张不透明 PNG**，再与皮肤/武器共用
+/// 同一套滚轮缩放/拖动平移/方形选框截取/整图另存——不再有"地图与背景分层、拖动错位"。
+/// 皮肤与地图有方形选框，皮肤额外支持本地 PNG。页面本身是可独立运行的内嵌单文件；
+/// 从面板打开时宿主才注入一次性会话，用本机可选代理刷新无 CORS 的索引与受限图床下载。
+/// 旧的地图-ddnet.html / 桌宠资源下载.html 已并入本工具并从资产目录退役。
+pub fn ddnet_html() -> PathBuf {
+    keyboard_asset_dir().join("DDNet.html")
 }
 
 /// 用户 Lua 鼠标拖尾效果脚本目录：`assets/lua/MouseTrail`。
@@ -358,31 +507,133 @@ mod tests {
         assert!(!p.is_absolute() || p.is_dir(), "绝对路径必须真实存在");
     }
 
-    /// ★ 老安装的皮肤不能因为改名而"消失"：新目录在就用新的，不在才回退旧名，
-    /// 两个都不在时仍指向新名（让上层看到"没皮肤"而不是偷偷读一个不存在的旧目录）。
+    /// 端到端：一次调用把两个旧目录搬进 `Keyboard/`，冲突项让旧目录改名留底，
+    /// 第二次调用必须一个都不搬（幂等判据 = 旧目录不存在）。
     #[test]
-    fn keyboard_pet_dir_falls_back_to_the_legacy_name() {
-        let base = std::env::temp_dir().join("curseen_kbpet_dir_test");
-        let current = base.join("KeyboardPet");
-        let legacy = base.join("DeskPet");
+    fn keyboard_asset_migration_is_idempotent_and_keeps_conflicts() {
+        let base = std::env::temp_dir().join("curseen_kb_asset_e2e");
         let _ = std::fs::remove_dir_all(&base);
-        let _ = std::fs::create_dir_all(&current);
-        let _ = std::fs::create_dir_all(&legacy);
-        assert_eq!(
-            pick_keyboard_pet_dir(current.clone(), legacy.clone()),
-            current
-        );
+        std::fs::create_dir_all(base.join("VirtualKeyboards").join("layouts")).expect("建 vk");
+        std::fs::create_dir_all(base.join("KeyboardPet").join("skins")).expect("建 pet");
+        std::fs::write(
+            base.join("VirtualKeyboards").join("layouts").join("game.layout.json"),
+            b"official",
+        )
+        .expect("写布局");
+        std::fs::write(base.join("KeyboardPet").join("skins").join("mine.png"), b"u")
+            .expect("写用户皮肤");
+        std::fs::write(base.join("KeyboardPet").join("README.md"), b"r").expect("写 README");
 
-        let _ = std::fs::remove_dir_all(&current);
-        assert_eq!(
-            pick_keyboard_pet_dir(current.clone(), legacy.clone()),
-            legacy
-        );
+        assert_eq!(migrate_keyboard_assets_in(&base), 3, "三件都应搬进 Keyboard/");
+        assert!(base.join("Keyboard").join("layouts").join("game.layout.json").is_file());
+        assert!(base.join("Keyboard").join("skins").join("mine.png").is_file());
+        assert!(base.join("Keyboard").join("README.md").is_file());
+        assert!(!base.join("VirtualKeyboards").exists(), "搬空即删");
+        assert!(!base.join("KeyboardPet").exists(), "搬空即删");
+        assert_eq!(migrate_keyboard_assets_in(&base), 0, "第二次不得再搬（幂等）");
 
-        let _ = std::fs::remove_dir_all(&legacy);
-        assert_eq!(pick_keyboard_pet_dir(current.clone(), legacy), current);
+        // 冲突：新目录已有同名 ⇒ 旧目录留底为 `<旧名>.migrated`，出厂内容不被覆盖。
+        std::fs::create_dir_all(base.join("KeyboardPet").join("skins")).expect("重建旧目录");
+        std::fs::write(base.join("KeyboardPet").join("skins").join("mine.png"), b"old")
+            .expect("写冲突文件");
+        assert_eq!(migrate_keyboard_assets_in(&base), 0, "同名冲突不搬");
+        assert!(base.join("KeyboardPet.migrated").is_dir(), "没搬空的旧目录要改名留底");
+        assert!(!base.join("KeyboardPet").exists(), "留底后原目录名不该还在");
+        assert_eq!(
+            std::fs::read(base.join("Keyboard").join("skins").join("mine.png")).expect("读回"),
+            b"u",
+            "已搬过去的内容不得被旧同名覆盖"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    /// M7：第二次迁移遇到同名冲突时不得删除上一次的 `.migrated` 留底。
+    #[test]
+    fn task4a2_m7_second_migration_keeps_existing_migrated_backup() {
+        let base = std::env::temp_dir().join(format!("curseen_kb_second_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("Keyboard").join("skins")).expect("建新目录");
+        std::fs::write(base.join("Keyboard").join("skins").join("mine.png"), b"new")
+            .expect("写出厂同名");
+        std::fs::create_dir_all(base.join("KeyboardPet.migrated")).expect("预置留底");
+        std::fs::write(base.join("KeyboardPet.migrated").join("keep.txt"), b"keep")
+            .expect("写旧留底");
+        std::fs::create_dir_all(base.join("KeyboardPet").join("skins")).expect("重建旧目录");
+        std::fs::write(base.join("KeyboardPet").join("skins").join("mine.png"), b"old")
+            .expect("写冲突文件");
+        assert_eq!(migrate_keyboard_assets_in(&base), 0, "同名冲突不搬");
+        assert!(
+            base.join("KeyboardPet.migrated").join("keep.txt").is_file(),
+            "已有 .migrated 留底不得被删除"
+        );
+        let backups = std::fs::read_dir(&base)
+            .expect("读目录")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("KeyboardPet.migrated"))
+            .count();
+        assert!(backups >= 2, "本次冲突要用唯一新目录留底，实际 {backups} 个");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// ★ 审查项 8：`read_dir` 失败时必须保守当作“还有文件”，让调用方改名留底而不是
+    /// `remove_dir_all` 删掉用户数据；只有确实读空才允许删除。
+    #[test]
+    fn unreadable_legacy_dir_is_kept_not_deleted() {
+        // 纯 helper：注入 Err，断言保守值。
+        assert!(
+            has_files_after_read(
+                std::path::Path::new("stub"),
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+            ),
+            "读失败必须返回 true（保守留底）"
+        );
+        // 调用链：不存在的目录会让真实 `read_dir` 返回 Err，`has_files` 必须说 true。
+        let missing = std::env::temp_dir().join("curseen_kb_missing_dir_for_has_files");
+        let _ = std::fs::remove_dir_all(&missing);
+        assert!(
+            has_files(&missing),
+            "真实 read_dir 失败也必须按仍有文件处理"
+        );
+        // 反证：空目录读成功且为空，才是可删的（不是永远返回 true）。
+        std::fs::create_dir_all(&missing).expect("建空目录");
+        assert!(!has_files(&missing), "空目录才允许删除");
+        let _ = std::fs::remove_dir_all(&missing);
+    }
+
+    /// 键盘资产合并：老目录内容搬进 `Keyboard/`，同名冲突跳过，搬空删除，幂等。
+    #[test]
+    fn keyboard_asset_merge_moves_legacy_and_skips_conflicts() {
+        let base = std::env::temp_dir().join("curseen_kb_asset_merge");
+        let _ = std::fs::remove_dir_all(&base);
+        let vk = base.join("VirtualKeyboards");
+        let pet = base.join("KeyboardPet");
+        std::fs::create_dir_all(vk.join("layouts")).expect("建 layouts");
+        std::fs::create_dir_all(pet.join("skins")).expect("建 skins");
+        std::fs::write(vk.join("layouts").join("game.layout.json"), b"a").expect("写布局");
+        std::fs::write(pet.join("skins").join("mine.png"), b"b").expect("写用户皮肤");
+        // 同名冲突：新目录已有 game.layout.json ⇒ 旧的必须留在原地，不许被覆盖也不许被搬走
+        std::fs::create_dir_all(base.join("Keyboard").join("layouts")).expect("建新目录");
+        std::fs::write(base.join("Keyboard").join("layouts").join("game.layout.json"), b"official")
+            .expect("写出厂布局");
+        let moved = move_tree(&pet.join("skins"), &base.join("Keyboard").join("skins"), &mut 0usize);
+        assert_eq!(moved, 1, "用户皮肤应被搬进新目录");
+        assert!(base.join("Keyboard").join("skins").join("mine.png").is_file());
+        let skipped = &mut 0usize;
+        assert_eq!(
+            move_into(&vk.join("layouts").join("game.layout.json"), &base.join("Keyboard").join("layouts"), skipped),
+            0,
+            "同名冲突不得搬移"
+        );
+        assert_eq!(*skipped, 1, "冲突要计入 skipped（决定旧目录是否留底）");
+        assert_eq!(
+            std::fs::read(base.join("Keyboard").join("layouts").join("game.layout.json"))
+                .expect("读回"),
+            b"official",
+            "出厂文件不得被用户同名文件覆盖"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
 
     /// 版图护栏：每个功能文件夹都必须挂在 `assets/` 下（effect 进 `assets/lua/<子目录>`）。
     /// 名字拼错是静默失败（目录不存在 → 选项空），所以这里逐个钉死。

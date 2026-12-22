@@ -34,12 +34,12 @@
 //! # 修复与判据
 //!
 //! 根治在 `platform::clipboard::clip_lock`（进程级互斥锁），所有剪贴板访问经
-//! `with_clipboard` / `lock_clip`；`build/hygiene_scan.py` 拦住任何绕过门禁的裸
+//! `with_clipboard` / `lock_clip`；`tools/build/hygiene_scan.py` 拦住任何绕过门禁的裸
 //! `OpenClipboard`。**确定性回归判据**是 `clipboard.rs` 里的两个单元测试
 //! （`剪贴板门禁串行化` / `门禁中毒后仍可用`）——本探针只负责取证，不进 `cargo test`。
 //!
 //! ```text
-//! python build/probe.py run clip_race
+//! python tools/build/probe.py run clip_race
 //! ```
 //!
 //! probe-group: fast

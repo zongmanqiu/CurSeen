@@ -3,8 +3,8 @@
 //! 跑法：
 //!
 //! ```text
-//! python build/probe.py run rec_wedge
-//! REC_WEDGE_AT=finalize python build/probe.py run rec_wedge
+//! python tools/build/probe.py run rec_wedge
+//! REC_WEDGE_AT=finalize python tools/build/probe.py run rec_wedge
 //! ```
 //!
 //! 环境变量：`REC_WEDGE_AT` = `encode`（默认）/ `acquire` / `finalize`；

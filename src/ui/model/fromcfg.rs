@@ -3,15 +3,40 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::core::config::{
-    Config, FULLSCREEN_ZOOM_MAX, FULLSCREEN_ZOOM_MIN, NOTE_ALPHA_MAX, NOTE_ALPHA_MIN,
-    NOTE_FONT_MAX, NOTE_FONT_MIN, PIP_PANEL_MAX, PIP_PANEL_MIN, PIP_ZOOM_MAX, PIP_ZOOM_MIN,
-    TIMER_DURATION_MAX, TIMER_DURATION_MIN, TIMER_FONT_MAX, TIMER_FONT_MIN, TIMER_OFFSET_MAX,
-    TIMER_OFFSET_MIN,
+    Config, KeyboardPetSettings, FULLSCREEN_ZOOM_MAX, FULLSCREEN_ZOOM_MIN, NOTE_ALPHA_MAX,
+    NOTE_ALPHA_MIN, NOTE_FONT_MAX, NOTE_FONT_MIN, PIP_PANEL_MAX, PIP_PANEL_MIN, PIP_ZOOM_MAX,
+    PIP_ZOOM_MIN, TIMER_DURATION_MAX, TIMER_DURATION_MIN, TIMER_FONT_MAX, TIMER_FONT_MIN,
+    TIMER_OFFSET_MAX, TIMER_OFFSET_MIN,
 };
+use crate::modules::keyboard_pet::normalized_emote_scale;
 
 // 兄弟子模块同属本模块命名空间，glob 互引（未用不告警）。
 use super::helpers::*;
 use super::*;
+
+/// 气泡颜色字符串 → `Color`：坏色串回落固定内建默认。
+///
+/// 不在每帧绘制时刷 WARN（坏值是用户手改配置的一次性输入），也不在这里改写
+/// 配置：读侧兜底、写侧对账时才修（见 `apply_to` 的气泡颜色段）。
+fn bubble_color_or_default(raw: &str, fallback: &str) -> Color {
+    if crate::core::color::Argb::parse_hex(raw).is_some() {
+        hex_to_color(raw)
+    } else {
+        hex_to_color(fallback)
+    }
+}
+
+/// 桌布颜色字符串 → `Color`：坏色串回落渲染端同一出厂色。
+///
+/// 不能复用 `hex_to_color` 的纯黑兜底：打开面板后 `apply_to` 会把纯黑写回配置，
+/// 让原本柔和半透明的桌布突然变成不透明黑块（见 `deskmat_color_of`）。
+fn deskmat_color_or_default(raw: &str) -> Color {
+    if crate::core::color::Argb::parse_hex(raw).is_some() {
+        hex_to_color(raw)
+    } else {
+        hex_to_color(crate::core::config::KEYBOARD_PET_DESKMAT_FILL_DEFAULT)
+    }
+}
 
 impl PanelModel {
     /// 重扫脚本目录并把卡片表换掉（的「刷新」按钮入口，由目录监听触发）。
@@ -163,59 +188,76 @@ impl PanelModel {
         // 文件名，目录监听触发重扫后按 **id** 重新定位选中项——新增文件插到旧项前面
         // 时按下标会悄悄换掉用户的选择。配置里的 id 以 `cfg` 为准（面板未提交时也能
         // 跟着磁盘走），空 id（老配置未迁移）落到第一项。
-        self.keyboard_pet_skin_names
-            .set(keyboard_pet_choices(KeyboardPetAssetKind::Skin));
-        self.keyboard_pet_skin
-            .set(keyboard_pet_skin_index(&cfg.keyboard_pet.skin));
+        let skin_ids = keyboard_pet_choices_with_missing(
+            KeyboardPetAssetKind::Skin,
+            &cfg.keyboard_pet.skin,
+        );
+        let skin_labels = keyboard_pet_choice_labels(KeyboardPetAssetKind::Skin, &skin_ids);
+        let skin_idx = keyboard_pet_index_in(&skin_ids, &cfg.keyboard_pet.skin);
+        let behavior_ids = keyboard_pet_choices_with_missing(
+            KeyboardPetAssetKind::Behavior,
+            &cfg.keyboard_pet.behavior,
+        );
+        let behavior_labels =
+            keyboard_pet_choice_labels(KeyboardPetAssetKind::Behavior, &behavior_ids);
+        let weapon_ids = keyboard_pet_choices_with_missing(
+            KeyboardPetAssetKind::Weapon,
+            &cfg.keyboard_pet.weapon_sheet,
+        );
+        let weapon_labels = keyboard_pet_choice_labels(KeyboardPetAssetKind::Weapon, &weapon_ids);
+        let emote_ids = keyboard_pet_choices_with_missing(
+            KeyboardPetAssetKind::Emote,
+            &cfg.keyboard_pet.emote_sheet,
+        );
+        let emote_labels = keyboard_pet_choice_labels(KeyboardPetAssetKind::Emote, &emote_ids);
+        let particle_ids = keyboard_pet_choices_with_missing(
+            KeyboardPetAssetKind::Particle,
+            &cfg.keyboard_pet.particle_sheet,
+        );
+        let particle_labels =
+            keyboard_pet_choice_labels(KeyboardPetAssetKind::Particle, &particle_ids);
+        self.keyboard_pet_skin_names.set(skin_ids);
+        self.keyboard_pet_skin_labels.set(skin_labels);
+        self.keyboard_pet_skin.set(skin_idx);
 
-        // 桌宠布局与虚拟键盘解耦：同样按 id 保选中项（新增布局插到前面不换用户选择）。
-        let old_pet_layout = self
-            .pet_schemes
-            .get(self.keyboard_pet_layout.get())
-            .map(|e| e.id.clone());
-        let fresh_pet = crate::modules::virtual_keyboard::vk_config::pet_scheme_list();
-        let pet_idx = old_pet_layout
-            .as_deref()
-            .and_then(|id| fresh_pet.iter().position(|e| e.id == id))
-            .or_else(|| {
-                fresh_pet
-                    .iter()
-                    .position(|e| e.id == cfg.keyboard_pet.layout)
-            })
-            .or_else(|| fresh_pet.iter().position(|e| e.id == "game"))
-            .unwrap_or(0);
-        self.keyboard_pet_layout_names
-            .set(fresh_pet.iter().map(|e| e.label.clone()).collect());
-        self.pet_schemes = fresh_pet;
-        self.keyboard_pet_layout.set(pet_idx);
-        for (kind, names, idx, id) in [
+        for (ids, labels, names, lab, idx, id) in [
             (
-                KeyboardPetAssetKind::Behavior,
+                behavior_ids,
+                behavior_labels,
                 &self.keyboard_pet_behavior_names,
+                &self.keyboard_pet_behavior_labels,
                 &self.keyboard_pet_behavior,
                 cfg.keyboard_pet.behavior.as_str(),
             ),
             (
-                KeyboardPetAssetKind::Weapon,
+                weapon_ids,
+                weapon_labels,
                 &self.keyboard_pet_weapon_sheet_names,
+                &self.keyboard_pet_weapon_sheet_labels,
                 &self.keyboard_pet_weapon_sheet,
                 cfg.keyboard_pet.weapon_sheet.as_str(),
             ),
             (
-                KeyboardPetAssetKind::Emote,
+                emote_ids,
+                emote_labels,
                 &self.keyboard_pet_emote_sheet_names,
+                &self.keyboard_pet_emote_sheet_labels,
                 &self.keyboard_pet_emote_sheet,
                 cfg.keyboard_pet.emote_sheet.as_str(),
             ),
             (
-                KeyboardPetAssetKind::Particle,
+                particle_ids,
+                particle_labels,
                 &self.keyboard_pet_particle_sheet_names,
+                &self.keyboard_pet_particle_sheet_labels,
                 &self.keyboard_pet_particle_sheet,
                 cfg.keyboard_pet.particle_sheet.as_str(),
             ),
         ] {
-            names.set(keyboard_pet_choices(kind));
-            idx.set(keyboard_pet_asset_index(kind, id));
+            let choice_idx = keyboard_pet_index_in(&ids, id);
+            names.set(ids);
+            lab.set(labels);
+            idx.set(choice_idx);
         }
     }
 
@@ -317,7 +359,7 @@ impl PanelModel {
         let mic_source_idx = source_index(cfg.record.mic_source(), &mic_devices);
         let speaker_source_idx = source_index(cfg.record.speaker_source(), &speaker_devices);
 
-        // 虚拟键盘方案：扫 `assets/VirtualKeyboards/`（目录即来源）+ 出厂内嵌兜底。
+        // 虚拟键盘方案：扫 `assets/Keyboard/`（目录即来源）+ 出厂内嵌兜底。
         //
         // ★ 顺手把每个方案的控件组也建出来（外观 / 配色两卡的内容）：控件是方案声明的，
         // 只能在"知道有哪些方案"之后按方案逐个建。
@@ -347,21 +389,44 @@ impl PanelModel {
         // ── Lua 扩展页签：扫描 `assets/lua`（构建逻辑在 `build_lua_cards`，刷新时复用同一份）。
         let lua_ext_cards = build_lua_cards(cfg, &crate::core::paths::lua_ext_dir());
 
-        // 桌宠布局下拉直接列自己的 `KeyboardPet/layouts/`（2026-12-09 与虚拟键盘解耦）：
-        // 一份文件一个选项，随包默认叫 game，不再插"默认（游戏）"长标签。
-        // 必须在 vk_schemes 被移进 Self 前算好（同一批变量在下面还要用）。
-        let pet_schemes = crate::modules::virtual_keyboard::vk_config::pet_scheme_list();
-        let pet_layout_names: Vec<String> =
-            pet_schemes.iter().map(|e| e.label.clone()).collect();
-        let pet_layout_idx = pet_schemes
-            .iter()
-            .position(|e| e.id == cfg.keyboard_pet.layout)
-            .unwrap_or_else(|| {
-                pet_schemes
-                    .iter()
-                    .position(|e| e.id == "game")
-                    .unwrap_or(0)
-            });
+        // 桌宠五类资产：每类只扫一次盘，由同一份 ids 派生 labels 与下标；
+        // 配置已选但磁盘暂时缺失的非空 id 保留在下拉里，避免开面板就把选择冲成 default。
+        let pet_skin_ids = keyboard_pet_choices_with_missing(
+            KeyboardPetAssetKind::Skin,
+            &cfg.keyboard_pet.skin,
+        );
+        let pet_skin_labels = keyboard_pet_choice_labels(KeyboardPetAssetKind::Skin, &pet_skin_ids);
+        let pet_skin_idx = keyboard_pet_index_in(&pet_skin_ids, &cfg.keyboard_pet.skin);
+        let pet_behavior_ids = keyboard_pet_choices_with_missing(
+            KeyboardPetAssetKind::Behavior,
+            &cfg.keyboard_pet.behavior,
+        );
+        let pet_behavior_labels =
+            keyboard_pet_choice_labels(KeyboardPetAssetKind::Behavior, &pet_behavior_ids);
+        let pet_behavior_idx = keyboard_pet_index_in(&pet_behavior_ids, &cfg.keyboard_pet.behavior);
+        let pet_weapon_ids = keyboard_pet_choices_with_missing(
+            KeyboardPetAssetKind::Weapon,
+            &cfg.keyboard_pet.weapon_sheet,
+        );
+        let pet_weapon_labels =
+            keyboard_pet_choice_labels(KeyboardPetAssetKind::Weapon, &pet_weapon_ids);
+        let pet_weapon_idx =
+            keyboard_pet_index_in(&pet_weapon_ids, &cfg.keyboard_pet.weapon_sheet);
+        let pet_emote_ids = keyboard_pet_choices_with_missing(
+            KeyboardPetAssetKind::Emote,
+            &cfg.keyboard_pet.emote_sheet,
+        );
+        let pet_emote_labels =
+            keyboard_pet_choice_labels(KeyboardPetAssetKind::Emote, &pet_emote_ids);
+        let pet_emote_idx = keyboard_pet_index_in(&pet_emote_ids, &cfg.keyboard_pet.emote_sheet);
+        let pet_particle_ids = keyboard_pet_choices_with_missing(
+            KeyboardPetAssetKind::Particle,
+            &cfg.keyboard_pet.particle_sheet,
+        );
+        let pet_particle_labels =
+            keyboard_pet_choice_labels(KeyboardPetAssetKind::Particle, &pet_particle_ids);
+        let pet_particle_idx =
+            keyboard_pet_index_in(&pet_particle_ids, &cfg.keyboard_pet.particle_sheet);
 
         let m = Self {
             trail_enabled: signal(t.trail_enabled),
@@ -380,11 +445,6 @@ impl PanelModel {
             live_url: signal(cfg.live.browser_url()),
             // 初值由 `Runtime::open_panel` 按当前键盘包围盒填（面板模型自己拿不到 vk 模块）。
             live_out_size: signal(String::new()),
-            // 键盘桌宠 · 直播捕获：与虚拟键盘各自独立的一套信号。
-            pet_live_mode: signal(cfg.pet_live.mode.index()),
-            pet_live_bg: signal(array_to_color(cfg.pet_live.bg)),
-            pet_live_url: signal(cfg.pet_live.browser_url()),
-            pet_live_out_size: signal(String::new()),
             admin_launch: signal(cfg.general.admin_launch),
             hover_image: signal(t.hover_image.clone()),
             hover_params: signal(hover_cells),
@@ -708,50 +768,42 @@ impl PanelModel {
             vk_always_on_top: signal(cfg.overlay.always_on_top),
             vk_fullscreen_avoid: signal(cfg.overlay.avoid_fullscreen),
 
-            keyboard_pet_enabled: signal(cfg.keyboard_pet.enabled),
-            keyboard_pet_skin_names: signal(keyboard_pet_skins()),
-            keyboard_pet_skin: signal(keyboard_pet_skin_index(&cfg.keyboard_pet.skin)),
-            pet_schemes,
-            keyboard_pet_layout_names: signal(pet_layout_names),
-            keyboard_pet_layout: signal(pet_layout_idx),
+            keyboard_kind: signal(if cfg.keyboard_pet.enabled { 1 } else { 0 }),
+            keyboard_pet_skin_names: signal(pet_skin_ids),
+            keyboard_pet_skin_labels: signal(pet_skin_labels),
+            keyboard_pet_skin: signal(pet_skin_idx),
             // windui 滑条信号恒为 0..1；真实角度/百分比必须先归一化，否则非零
             // 配置在面板里会被钳到一端，下一次 apply 又把配置拖回错误值。
-            keyboard_pet_rot_x: signal(v2s(cfg.keyboard_pet.view_rot_x, -180.0, 180.0)),
-            keyboard_pet_rot_x_text: signal(format!("{:.0}", cfg.keyboard_pet.view_rot_x)),
-            keyboard_pet_rot_y: signal(v2s(cfg.keyboard_pet.view_rot_y, -180.0, 180.0)),
-            keyboard_pet_rot_y_text: signal(format!("{:.0}", cfg.keyboard_pet.view_rot_y)),
-            keyboard_pet_rot_z: signal(v2s(cfg.keyboard_pet.view_rot_z, -180.0, 180.0)),
-            keyboard_pet_rot_z_text: signal(format!("{:.0}", cfg.keyboard_pet.view_rot_z)),
-            keyboard_pet_behavior_names: signal(keyboard_pet_choices(
-                KeyboardPetAssetKind::Behavior,
-            )),
-            keyboard_pet_behavior: signal(keyboard_pet_asset_index(
-                KeyboardPetAssetKind::Behavior,
-                &cfg.keyboard_pet.behavior,
-            )),
-            keyboard_pet_weapon_sheet_names: signal(keyboard_pet_choices(
-                KeyboardPetAssetKind::Weapon,
-            )),
-            keyboard_pet_weapon_sheet: signal(keyboard_pet_asset_index(
-                KeyboardPetAssetKind::Weapon,
-                &cfg.keyboard_pet.weapon_sheet,
-            )),
-            keyboard_pet_emote_sheet_names: signal(keyboard_pet_choices(
-                KeyboardPetAssetKind::Emote,
-            )),
-            keyboard_pet_emote_sheet: signal(keyboard_pet_asset_index(
-                KeyboardPetAssetKind::Emote,
-                &cfg.keyboard_pet.emote_sheet,
-            )),
-            keyboard_pet_particle_sheet_names: signal(keyboard_pet_choices(
-                KeyboardPetAssetKind::Particle,
-            )),
-            keyboard_pet_particle_sheet: signal(keyboard_pet_asset_index(
-                KeyboardPetAssetKind::Particle,
-                &cfg.keyboard_pet.particle_sheet,
-            )),
+            keyboard_pet_rot_x: signal(v2s(cfg.virtual_keyboard.view_rot_x, -180.0, 180.0)),
+            keyboard_pet_rot_x_text: signal(format!("{:.0}", cfg.virtual_keyboard.view_rot_x)),
+            keyboard_pet_rot_y: signal(v2s(cfg.virtual_keyboard.view_rot_y, -180.0, 180.0)),
+            keyboard_pet_rot_y_text: signal(format!("{:.0}", cfg.virtual_keyboard.view_rot_y)),
+            keyboard_pet_rot_z: signal(v2s(cfg.virtual_keyboard.view_rot_z, -180.0, 180.0)),
+            keyboard_pet_rot_z_text: signal(format!("{:.0}", cfg.virtual_keyboard.view_rot_z)),
+            keyboard_pet_behavior_names: signal(pet_behavior_ids),
+            keyboard_pet_behavior_labels: signal(pet_behavior_labels),
+            keyboard_pet_behavior: signal(pet_behavior_idx),
+            keyboard_pet_weapon_sheet_names: signal(pet_weapon_ids),
+            keyboard_pet_weapon_sheet_labels: signal(pet_weapon_labels),
+            keyboard_pet_weapon_sheet: signal(pet_weapon_idx),
+            keyboard_pet_emote_sheet_names: signal(pet_emote_ids),
+            keyboard_pet_emote_sheet_labels: signal(pet_emote_labels),
+            keyboard_pet_emote_sheet: signal(pet_emote_idx),
+            keyboard_pet_particle_sheet_names: signal(pet_particle_ids),
+            keyboard_pet_particle_sheet_labels: signal(pet_particle_labels),
+            keyboard_pet_particle_sheet: signal(pet_particle_idx),
             keyboard_pet_hue: signal(v2s(cfg.keyboard_pet.hue_rotate, -180.0, 180.0)),
             keyboard_pet_emotes: signal(cfg.keyboard_pet.emotes),
+            keyboard_pet_mouse_reaction: signal(cfg.keyboard_pet.mouse_move_reaction.index()),
+            keyboard_pet_emote_scale: signal(v2s(
+                normalized_emote_scale(cfg.keyboard_pet.emote_scale),
+                0.5,
+                2.0,
+            )),
+            keyboard_pet_emote_scale_text: signal(format!(
+                "{:.1}",
+                normalized_emote_scale(cfg.keyboard_pet.emote_scale)
+            )),
             keyboard_pet_expression: signal(
                 KBPET_EYE_STATES
                     .iter()
@@ -759,73 +811,8 @@ impl PanelModel {
                     .unwrap_or(0),
             ),
             keyboard_pet_hue_text: signal(format!("{:.0}", cfg.keyboard_pet.hue_rotate)),
-            // 空 hex = 未设置 → UI 用全透明色表示；apply 侧反过来把透明写回空串。
-            keyboard_pet_key_fill: signal(if cfg.keyboard_pet.key_fill.is_empty() {
-                windui::geometry::Color::rgba(0, 0, 0, 0)
-            } else {
-                hex_to_color(&cfg.keyboard_pet.key_fill)
-            }),
-            keyboard_pet_key_pressed: signal(if cfg.keyboard_pet.key_fill_pressed.is_empty() {
-                windui::geometry::Color::rgba(0, 0, 0, 0)
-            } else {
-                hex_to_color(&cfg.keyboard_pet.key_fill_pressed)
-            }),
-            keyboard_pet_key_border: signal(if cfg.keyboard_pet.key_border.is_empty() {
-                windui::geometry::Color::rgba(0, 0, 0, 0)
-            } else {
-                hex_to_color(&cfg.keyboard_pet.key_border)
-            }),
-            keyboard_pet_key_text: signal(if cfg.keyboard_pet.key_text.is_empty() {
-                windui::geometry::Color::rgba(0, 0, 0, 0)
-            } else {
-                hex_to_color(&cfg.keyboard_pet.key_text)
-            }),
-            keyboard_pet_frame_fill: signal(if cfg.keyboard_pet.frame_fill.is_empty() {
-                windui::geometry::Color::rgba(0, 0, 0, 0)
-            } else {
-                hex_to_color(&cfg.keyboard_pet.frame_fill)
-            }),
-            // 圆角负数 = 未设置：滑条显示内建默认值，用户不动它就不写回（收敛安全）。
-            keyboard_pet_key_radius: signal(v2s(
-                if cfg.keyboard_pet.key_radius < 0.0 {
-                    crate::core::config::KEYBOARD_PET_DEFAULT_KEY_RADIUS
-                } else {
-                    cfg.keyboard_pet.key_radius
-                },
-                0.0,
-                0.5,
-            )),
-            keyboard_pet_key_radius_text: signal(format!(
-                "{:.2}",
-                if cfg.keyboard_pet.key_radius < 0.0 {
-                    crate::core::config::KEYBOARD_PET_DEFAULT_KEY_RADIUS
-                } else {
-                    cfg.keyboard_pet.key_radius
-                }
-            )),
-            keyboard_pet_key_font: signal(v2s(
-                if cfg.keyboard_pet.key_font_ratio > 0.0 {
-                    cfg.keyboard_pet.key_font_ratio
-                } else {
-                    crate::core::config::KEYBOARD_PET_KEY_FONT_RATIO_DEFAULT
-                },
-                0.2,
-                0.8,
-            )),
-            keyboard_pet_key_font_text: signal(format!(
-                "{:.2}",
-                if cfg.keyboard_pet.key_font_ratio > 0.0 {
-                    cfg.keyboard_pet.key_font_ratio
-                } else {
-                    crate::core::config::KEYBOARD_PET_KEY_FONT_RATIO_DEFAULT
-                }
-            )),
-            // 气泡三项：颜色空 hex = 内建默认；字号 0 = 内建 20px。
-            keyboard_pet_bubble_fill: signal(if cfg.keyboard_pet.bubble_fill.is_empty() {
-                windui::geometry::Color::rgba(0, 0, 0, 0)
-            } else {
-                hex_to_color(&cfg.keyboard_pet.bubble_fill)
-            }),
+            // 键帽配色跟随 vk 风格（keyboard_pet::style::resolve）；气泡样式则是
+            // 全局独立的一套（2026-12-22）：不读风格 JSON，切风格气泡外观不变。
             keyboard_pet_bubble_font: signal(v2s(
                 if cfg.keyboard_pet.bubble_font <= 0.0 {
                     20.0
@@ -843,26 +830,105 @@ impl PanelModel {
                     cfg.keyboard_pet.bubble_font
                 }
             )),
-            keyboard_pet_bubble_text: signal(if cfg.keyboard_pet.bubble_text.is_empty() {
+            keyboard_pet_bubble_scale: signal(v2s(
+                cfg.keyboard_pet.bubble_scale.clamp(
+                    KeyboardPetSettings::BUBBLE_SCALE_RANGE.0,
+                    KeyboardPetSettings::BUBBLE_SCALE_RANGE.1,
+                ),
+                KeyboardPetSettings::BUBBLE_SCALE_RANGE.0,
+                KeyboardPetSettings::BUBBLE_SCALE_RANGE.1,
+            )),
+            keyboard_pet_bubble_scale_text: signal(format!(
+                "{:.2}",
+                cfg.keyboard_pet.bubble_scale.clamp(
+                    KeyboardPetSettings::BUBBLE_SCALE_RANGE.0,
+                    KeyboardPetSettings::BUBBLE_SCALE_RANGE.1,
+                )
+            )),
+            keyboard_pet_bubble_fill: signal(bubble_color_or_default(
+                &cfg.keyboard_pet.bubble_fill,
+                KeyboardPetSettings::BUBBLE_FILL_DEFAULT,
+            )),
+            keyboard_pet_bubble_text: signal(bubble_color_or_default(
+                &cfg.keyboard_pet.bubble_text,
+                KeyboardPetSettings::BUBBLE_TEXT_DEFAULT,
+            )),
+            keyboard_pet_bubble_border: signal(bubble_color_or_default(
+                &cfg.keyboard_pet.bubble_border,
+                KeyboardPetSettings::BUBBLE_BORDER_DEFAULT,
+            )),
+            keyboard_pet_bubble_border_width: signal(v2s(
+                cfg.keyboard_pet.bubble_border_width.clamp(
+                    KeyboardPetSettings::BUBBLE_BORDER_WIDTH_RANGE.0,
+                    KeyboardPetSettings::BUBBLE_BORDER_WIDTH_RANGE.1,
+                ),
+                KeyboardPetSettings::BUBBLE_BORDER_WIDTH_RANGE.0,
+                KeyboardPetSettings::BUBBLE_BORDER_WIDTH_RANGE.1,
+            )),
+            keyboard_pet_bubble_border_width_text: signal(format!(
+                "{:.1}",
+                cfg.keyboard_pet.bubble_border_width.clamp(
+                    KeyboardPetSettings::BUBBLE_BORDER_WIDTH_RANGE.0,
+                    KeyboardPetSettings::BUBBLE_BORDER_WIDTH_RANGE.1,
+                )
+            )),
+            keyboard_pet_bubble_radius: signal(v2s(
+                cfg.keyboard_pet.bubble_radius.clamp(
+                    KeyboardPetSettings::BUBBLE_RADIUS_RANGE.0,
+                    KeyboardPetSettings::BUBBLE_RADIUS_RANGE.1,
+                ),
+                KeyboardPetSettings::BUBBLE_RADIUS_RANGE.0,
+                KeyboardPetSettings::BUBBLE_RADIUS_RANGE.1,
+            )),
+            keyboard_pet_bubble_radius_text: signal(format!(
+                "{:.0}",
+                cfg.keyboard_pet.bubble_radius.clamp(
+                    KeyboardPetSettings::BUBBLE_RADIUS_RANGE.0,
+                    KeyboardPetSettings::BUBBLE_RADIUS_RANGE.1,
+                )
+            )),
+            keyboard_pet_bubble_count: signal(v2s(
+                cfg.keyboard_pet.bubble_max.clamp(
+                    crate::core::config::KEYBOARD_PET_BUBBLE_MAX_RANGE.0,
+                    crate::core::config::KEYBOARD_PET_BUBBLE_MAX_RANGE.1,
+                ) as f32,
+                crate::core::config::KEYBOARD_PET_BUBBLE_MAX_RANGE.0 as f32,
+                crate::core::config::KEYBOARD_PET_BUBBLE_MAX_RANGE.1 as f32,
+            )),
+            keyboard_pet_bubble_count_text: signal(format!(
+                "{:.0}",
+                cfg.keyboard_pet.bubble_max.clamp(
+                    crate::core::config::KEYBOARD_PET_BUBBLE_MAX_RANGE.0,
+                    crate::core::config::KEYBOARD_PET_BUBBLE_MAX_RANGE.1,
+                )
+            )),
+            keyboard_pet_bubble_placement: signal(cfg.keyboard_pet.bubble_placement.index()),
+            keyboard_pet_bubble_takeover: signal(cfg.keyboard_pet.bubble_takeover),
+            // 桌布颜色：空串 = 关闭 → alpha 0（颜色行选全透明即关闭）。
+            keyboard_pet_deskmat: signal(if cfg.keyboard_pet.deskmat_fill.is_empty() {
                 windui::geometry::Color::rgba(0, 0, 0, 0)
             } else {
-                hex_to_color(&cfg.keyboard_pet.bubble_text)
+                deskmat_color_or_default(&cfg.keyboard_pet.deskmat_fill)
             }),
-            keyboard_pet_bubble_border: signal(if cfg.keyboard_pet.bubble_border.is_empty() {
-                windui::geometry::Color::rgba(0, 0, 0, 0)
-            } else {
-                hex_to_color(&cfg.keyboard_pet.bubble_border)
-            }),
-            // Q 弹速率：0 = 关闭，1~10 = 速度倍率（5.0 出厂）。
+            keyboard_pet_deskmat_enabled: signal(cfg.keyboard_pet.deskmat_enabled),
+            // Q 弹速率：量程取 KEYBOARD_PET_JELLY_SPEED_RANGE（0 = 关闭，5.0 出厂）。
             // ★ 不再把 0 回落成 5.0——0 是用户主动选的开关档，必须原样呈现。
             keyboard_pet_jelly_speed: signal(v2s(
-                cfg.keyboard_pet.jelly_speed.clamp(0.0, 10.0),
-                0.0,
-                10.0,
+                cfg.keyboard_pet.jelly_speed
+                    .clamp(
+                        crate::core::config::KEYBOARD_PET_JELLY_SPEED_RANGE.0,
+                        crate::core::config::KEYBOARD_PET_JELLY_SPEED_RANGE.1,
+                    ),
+                crate::core::config::KEYBOARD_PET_JELLY_SPEED_RANGE.0,
+                crate::core::config::KEYBOARD_PET_JELLY_SPEED_RANGE.1,
             )),
             keyboard_pet_jelly_speed_text: signal(format!(
                 "{:.2}",
-                cfg.keyboard_pet.jelly_speed.clamp(0.0, 10.0)
+                cfg.keyboard_pet.jelly_speed
+                    .clamp(
+                        crate::core::config::KEYBOARD_PET_JELLY_SPEED_RANGE.0,
+                        crate::core::config::KEYBOARD_PET_JELLY_SPEED_RANGE.1,
+                    )
             )),
             // 两个独立比例（2026-12-09 取代原总缩放）：1.00x = 出厂。范围 0.5~5.0。
             keyboard_pet_pet_scale: signal(v2s(cfg.keyboard_pet.pet_scale, 0.1, 5.0)),
@@ -877,8 +943,7 @@ impl PanelModel {
                 "{:.0}",
                 cfg.keyboard_pet.wander_wait_sec
             )),
-            keyboard_pet_key_size: signal(v2s(cfg.keyboard_pet.key_size, 6.0, 72.0)),
-            keyboard_pet_key_size_text: signal(format!("{:.0}", cfg.keyboard_pet.key_size)),
+            // 键帽大小信号已删：跟随 vk 风格 tokens.unit（keyboard_pet::style::resolve）。
             // 人物与键盘距离（人物高度 %，负值 = 键盘叠到脚上）。
             keyboard_pet_kb_gap: signal(v2s(cfg.keyboard_pet.kb_gap_pct, -200.0, 200.0)),
             keyboard_pet_kb_gap_text: signal(format!("{:.0}", cfg.keyboard_pet.kb_gap_pct)),
@@ -886,7 +951,6 @@ impl PanelModel {
             keyboard_pet_offset_x_text: signal(format!("{:.1}", cfg.keyboard_pet.offset_x_pct)),
             keyboard_pet_offset_y: signal(v2s(cfg.keyboard_pet.offset_y_pct, -25.0, 25.0)),
             keyboard_pet_offset_y_text: signal(format!("{:.1}", cfg.keyboard_pet.offset_y_pct)),
-            keyboard_pet_placement: signal(placement_index(&cfg.keyboard_pet.placement)),
 
             hotkey_capture: signal(None),
             script_hotkey_cap: signal(None),
@@ -1055,7 +1119,7 @@ impl PanelModel {
     }
 
     pub(crate) fn fixed_layouts_for(schemes: &[SchemeEntry]) -> Vec<bool> {
-        let root = crate::core::paths::asset_dir("VirtualKeyboards");
+        let root = crate::core::paths::keyboard_asset_dir();
         let catalog = crate::modules::virtual_keyboard::registry::load_catalog_cached(&root);
         schemes
             .iter()
@@ -1069,7 +1133,7 @@ impl PanelModel {
     }
 
     pub(crate) fn vk_asset_error_text() -> String {
-        let root = crate::core::paths::asset_dir("VirtualKeyboards");
+        let root = crate::core::paths::keyboard_asset_dir();
         let n = crate::modules::virtual_keyboard::registry::load_catalog_cached(&root)
             .diagnostics
             .len();

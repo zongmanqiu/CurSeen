@@ -19,7 +19,10 @@ use crate::core::exit_policy::ExitPolicy;
 use crate::core::gif_zone::HitZone;
 use crate::core::hotkeys::{match_drawing, DrawingAction};
 use crate::runtime::layer::{self, EscapeTarget, WorldMap};
-use crate::runtime::{Runtime, MOUSE_INPUT_NEEDED, VK_MOUSE_ARMED, VK_MOUSE_MOVE_ARMED};
+use crate::runtime::{
+    INPUT_WAKE_COVERED_BY_TRAIL, Runtime, MOUSE_INPUT_NEEDED, VK_MOUSE_ARMED,
+    VK_MOUSE_MOVE_ARMED,
+};
 
 // 兄弟子模块同属本模块命名空间，glob 互引（未用不告警）。
 use super::sync::*;
@@ -148,8 +151,8 @@ pub fn run_overlay(runtime: Rc<RefCell<Runtime>>, input_rx: Receiver<InputEvent>
                 // 功能全关时 `input_needs_frame()` 为假，这条键进不了 `frame()`；
                 // 勾选着才认这两个键并踢帧（★ 开关门控：未勾选时按了也没反应，
                 // 唤醒条件与 `DrawingModule::handle_key` 的门控严格同源）。
-                    let wake = {
-                    let rt = chan_rt.borrow();
+                    let (wake, urgent) = {
+                        let rt = chan_rt.borrow();
                     // ★ 开关门控：画笔未勾选时 toggle 快捷键不唤醒（与 handle_key ①
                     // 同一条件）——否则未勾选时按键会踢帧进 handle_key，虽然那里也拦
                     // 得住，但每按键白醒一帧、空耗整屏重绘。
@@ -165,9 +168,19 @@ pub fn run_overlay(runtime: Rc<RefCell<Runtime>>, input_rx: Receiver<InputEvent>
                     // 截图 / 录屏快捷键：即便所有可视化功能都关着、覆盖层处于 park 态，这条键
                     // 也得把帧唤醒——否则按下截图键毫无反应（覆盖层休眠时不消耗任何输入事件）。
                     let action = rt.action_hotkey_wakes(&ev);
-                    rt.input_needs_frame() || rt.is_capturing_hotkey() || toggle || action
+                    let urgent = rt.is_capturing_hotkey() || toggle || action;
+                    (rt.input_needs_frame() || urgent, urgent)
                 };
-                if wake {
+                // ★ 浏览器源的活动鼠标特效已由覆盖层帧（约 30ms）续帧，输入会在那帧
+                // 被 `frame()` 消费；若仍按输入即时 `request_repaint()`，62.5Hz 的鼠标流
+                // 会把宿主钉回显示器刷新率，绕过 `overlay_frame_demand` 的 30ms 上限。
+                // 只在此条件成立时抑制立即唤醒；窗口源、桌面源、快捷键/标注等 urgent
+                // 输入路径仍即时唤醒。
+                let wake_covered_by_live_animation = {
+                    let rt = chan_rt.borrow();
+                    !urgent && rt.input_wake_covered_by_trail_animation()
+                };
+                if wake && !wake_covered_by_live_animation {
                     // ★ park 态立即解除（修复：截图快捷键反馈延迟 ~0.6–1.2s）。
                     // park 态下 paint() 只渲进 scratch 不上屏；原先只能等 250ms 对账
                     // 周期解锁，反馈曲线前段整段丢失（帧差实测 0–600ms 无画面变化）。
@@ -729,7 +742,7 @@ pub fn run_overlay(runtime: Rc<RefCell<Runtime>>, input_rx: Receiver<InputEvent>
         sync_mouse_mode(ctx, &mouse_rt, &mouse_mode_cell);
     });
 
-    // ★ 直播图层窗：33ms 轮询只做两件事 —— 开关/置顶对账，以及**排空**覆盖层
+    // ★ 直播图层窗：30ms 轮询只做两件事 —— 开关/置顶对账，以及**排空**覆盖层
     // 留下的直播帧脏标记（生产侧 = `frame.rs::render()` 真的重算了一遍
     // `live_draw_list`）。它**不**再无条件 `mark_dirty_all()`：那样即便键盘一动不动，
     // 覆盖层与合成窗也按 30fps 各画一整块 1920×1080（零输入窗口实测中位：开着路由
@@ -744,12 +757,6 @@ pub fn run_overlay(runtime: Rc<RefCell<Runtime>>, input_rx: Receiver<InputEvent>
     let live_shape: Rc<Cell<Option<layer::live_window::Shape>>> = Rc::new(Cell::new(None));
     let live_beat: Rc<Cell<u8>> = Rc::new(Cell::new(0));
     let live_box: Rc<Cell<u64>> = Rc::new(Cell::new(0));
-    let pet_open: Rc<Cell<bool>> = Rc::new(Cell::new(false));
-    let pet_styled: Rc<Cell<bool>> = Rc::new(Cell::new(false));
-    let pet_seen_pos: Rc<Cell<(i32, i32)>> = Rc::new(Cell::new((-1, -1)));
-    let pet_shape: Rc<Cell<Option<layer::live_window::Shape>>> = Rc::new(Cell::new(None));
-    let pet_beat: Rc<Cell<u8>> = Rc::new(Cell::new(0));
-    let pet_box: Rc<Cell<u64>> = Rc::new(Cell::new(0));
 
     // 一个模块的一拍对账：窗开关 + 浏览器源服务 + 脏帧发布 + 跨窗失效。
     fn live_beat_once(
@@ -762,16 +769,59 @@ pub fn run_overlay(runtime: Rc<RefCell<Runtime>>, input_rx: Receiver<InputEvent>
         beat: &Cell<u8>,
         seen_pos: &Cell<(i32, i32)>,
         live_box: &Cell<u64>,
+        last_publish: &Cell<Option<std::time::Instant>>,
+        idle_tick: bool,
     ) {
+        let idle_browser_only = {
+            let r = rt.borrow();
+            let s = target.settings(&r);
+            use_idle_live_tick(
+                s.browser_active(),
+                s.window_active(),
+                r.input_is_idle_now(),
+            )
+        };
+        if idle_browser_only != idle_tick {
+            return;
+        }
+        #[cfg(feature = "probe-metrics")]
+        let _stage = crate::runtime::probe_metrics::stage(
+            &crate::runtime::probe_metrics::STAGE_LIVE_BEAT_NS,
+            &crate::runtime::probe_metrics::STAGE_LIVE_BEAT_CALLS,
+        );
         layer::live_window::sync(ctx, rt, target, open, styled, shape, beat, seen_pos);
         layer::web_out::sync(rt, target);
         // 脏标记排空后再跨窗失效：标记不会因节流而丢，收尾那一帧一定落地。
-        let produced = rt.borrow().live_frame_pending_for(target).replace(false);
+        // 跨窗失效只在有新帧且这路确实在用直播窗时做；浏览器源没有窗口，不能
+        // 再每拍按标题枚举一次窗口（原来的无条件调用把空闲窗口也按 30fps 标脏）。
+        let now = std::time::Instant::now();
+        let (pending, browser_active, window_active, input_idle) = {
+            let r = rt.borrow();
+            (
+                r.live_frame_pending_for(target).get(),
+                target.settings(&r).browser_active(),
+                target.settings(&r).window_active(),
+                r.input_is_idle_now(),
+            )
+        };
+        let due = idle_publish_due(last_publish.get(), now, input_idle);
+        // 浏览器独走且输入空闲时，未到 40ms 的帧先留在 pending 里，下一拍再发；
+        // 不能每拍都 clear，否则 15ms 的 idle 节拍里会连续吞帧，反而跌到 <20fps。
+        let hold_for_idle = browser_active
+            && !window_active
+            && input_idle
+            && !due;
+        let produced = pending && !hold_for_idle;
+        if produced {
+            rt.borrow().live_frame_pending_for(target).set(false);
+        }
         if produced {
             let resized = {
                 let r = rt.borrow();
-                if target.settings(&r).browser_active() {
-                    layer::web_out::publish_from(&r, target)
+                if browser_active {
+                    let out = layer::web_out::publish_from(&r, target);
+                    last_publish.set(Some(now));
+                    out
                 } else {
                     None
                 }
@@ -794,7 +844,9 @@ pub fn run_overlay(runtime: Rc<RefCell<Runtime>>, input_rx: Receiver<InputEvent>
                 if target.settings(&r).browser_active()
                     && (!frames.has_frame() || box_changed)
                 {
-                    layer::web_out::publish_from(&r, target)
+                    let out = layer::web_out::publish_from(&r, target);
+                    last_publish.set(Some(std::time::Instant::now()));
+                    out
                 } else {
                     None
                 }
@@ -802,22 +854,47 @@ pub fn run_overlay(runtime: Rc<RefCell<Runtime>>, input_rx: Receiver<InputEvent>
             if let Some((w, h)) = resized {
                 rt.borrow_mut().panel_set_live_size(target, w, h);
             }
-            // ★ 合成窗必须从外面标脏：App 级 interval 的 mark_dirty_all 只 InvalidateRect
-            // 主窗，合成窗收不到 WM_PAINT（同 gif_bar 的做法，按标题跨窗失效）。
+            // 浏览器源的「首帧 / 视口变化」由 publish_from 自己出帧；这里没有窗口要标脏。
+        }
+        // ★ 直播窗必须从外面标脏：App 级 interval 的 mark_dirty_all 只 InvalidateRect
+        // 主窗，合成窗收不到 WM_PAINT（同 gif_bar 的做法，按标题跨窗失效）。只在
+        // 有新帧且窗口源启用时触发，否则轮询本身会变成 30fps 的空转重绘。
+        if live_window_needs_repaint(produced, window_active) {
             crate::platform::win_util::invalidate_by_title(target.title());
         }
     }
 
+    let last_publish: Rc<Cell<Option<std::time::Instant>>> = Rc::new(Cell::new(None));
+    let idle_live_rt = Rc::clone(&live_rt);
+    let idle_open = Rc::clone(&live_open);
+    let idle_styled = Rc::clone(&live_styled);
+    let idle_shape = Rc::clone(&live_shape);
+    let idle_beat = Rc::clone(&live_beat);
+    let idle_seen_pos = Rc::clone(&live_seen_pos);
+    let idle_box = Rc::clone(&live_box);
+    let idle_last_publish = Rc::clone(&last_publish);
+
     let app = app.on_interval(
         std::time::Duration::from_millis(layer::live_window::LIVE_POLL_MS),
         move |ctx| {
+            // 统一键盘只有一个直播目标：当前呈现（仅键盘 / 键盘+Tee）都经
+            // `live_draw_list` 输出，旧版第二路桌宠直播目标已退役。
             live_beat_once(
                 ctx, &live_rt, layer::LiveTarget::VirtualKeyboard,
                 &live_open, &live_styled, &live_shape, &live_beat, &live_seen_pos, &live_box,
+                &last_publish, false,
             );
+        },
+    );
+    // 浏览器源独走且输入空闲时，另起 15ms 节拍并限到约 20fps（40ms 发布间隔）；
+    // 窗口源始终走上面的 30ms 节拍。两个节拍在入口用同一个判据互斥，空闲时不会双跑。
+    let app = app.on_interval(
+        std::time::Duration::from_millis(LIVE_IDLE_POLL_MS),
+        move |ctx| {
             live_beat_once(
-                ctx, &live_rt, layer::LiveTarget::KeyboardPet,
-                &pet_open, &pet_styled, &pet_shape, &pet_beat, &pet_seen_pos, &pet_box,
+                ctx, &idle_live_rt, layer::LiveTarget::VirtualKeyboard,
+                &idle_open, &idle_styled, &idle_shape, &idle_beat, &idle_seen_pos, &idle_box,
+                &idle_last_publish, true,
             );
         },
     );
@@ -977,6 +1054,11 @@ pub(crate) fn open_panel(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>) {
     // 最大化按钮因此随缩放边框一起回来——不需要第二个开关（用户要的正是这个）。
     let mut win = Window::new(panel::TITLE, w, h)
         .single("panel")
+        // 面板不消费 App 通道（通道由覆盖层主宿主排空）。默认的 `WM_APP_WAKE` 广播会让
+        // 输入桥每条消息都整窗失效一次；面板的动态内容都由信号驱动（`Signal::set` 走
+        // windui 的跨窗失效通道，平台在消息分发收尾统一 `broadcast_signal_dirty`），
+        // 自身交互走 `EventCtx`，不需要跟着通道广播频频重画。
+        .wake_on_channel(false)
         .resizable(true)
         .min_size(panel::WIDTH, panel::HEIGHT);
     win = match saved_pos {
@@ -1158,7 +1240,19 @@ pub(crate) fn spawn_input_bridge(
                     }
                     continue;
                 }
-                if ui_tx.send(UiMsg::Input(ev)).is_err() {
+                // ★ 浏览器源的活动输入窗里，`overlay_frame_demand` 已强制排 30ms 下一拍；
+                // 任何输入再经 `send()` 发 WM_APP_WAKE 都会把帧引擎推回刷新率。键态事件
+                // 也走静默入队，由那拍统一消费；判据在空闲/窗口源/桌面源为假，行为不变。
+                let quiet_input = !input_wake_needed(
+                    &ev,
+                    INPUT_WAKE_COVERED_BY_TRAIL.load(Ordering::Relaxed),
+                );
+                let result = if quiet_input {
+                    ui_tx.send_without_wake(UiMsg::Input(ev))
+                } else {
+                    ui_tx.send(UiMsg::Input(ev))
+                };
+                if result.is_err() {
                     break;
                 }
             }
@@ -1192,6 +1286,22 @@ fn calibrate_event_mods(ev: InputEvent) -> InputEvent {
             time_ms,
         },
         other => other,
+    }
+}
+
+/// 桥接层是否仍需要为这条输入唤醒 UI 线程。
+///
+/// `covered` 为真表示 `overlay_frame_demand` 已保证 30ms 内一定有下一拍消费队列；
+/// 此时候选的全部输入类型都不必再发 WM_APP_WAKE。穷举变体是为了让新增输入类型
+/// 时编译期提醒复核这条判据，而不是靠 `matches!` 的默认分支漏掉它。
+fn input_wake_needed(ev: &InputEvent, covered: bool) -> bool {
+    match *ev {
+        InputEvent::KeyDown { .. }
+        | InputEvent::KeyUp { .. }
+        | InputEvent::MouseMove { .. }
+        | InputEvent::MouseDown { .. }
+        | InputEvent::MouseUp { .. }
+        | InputEvent::MouseWheel { .. } => !covered,
     }
 }
 
@@ -1286,6 +1396,83 @@ pub(crate) fn coalesce_policy(is_move: bool, samples_needed: bool) -> bool {
     !(is_move && samples_needed)
 }
 
+/// 空闲浏览器源专用的直播节拍（ms）。15ms 仍在 windui 高精度定时器阈值 32ms 内，
+/// 配合 40ms 发布下限可稳定落在约 20fps；窗口源继续用 30ms 节拍。
+const LIVE_IDLE_POLL_MS: u64 = 15;
+const LIVE_IDLE_PUBLISH_MS: u64 = 40;
+
+/// 只有“浏览器源独走且输入空闲”才启用空闲节拍；窗口源、双开、输入未空闲都走
+/// 原来的 30ms 节拍，避免影响窗口直播的 30fps 与当前活跃画面。
+fn use_idle_live_tick(browser_active: bool, window_active: bool, input_idle: bool) -> bool {
+    browser_active && !window_active && input_idle
+}
+
+/// 空闲浏览器源的发布间隔门。非空闲永不拦；空闲时从上一帧发布起至少过 40ms。
+fn idle_publish_due(
+    last_publish: Option<std::time::Instant>,
+    now: std::time::Instant,
+    input_idle: bool,
+) -> bool {
+    if !input_idle {
+        return true;
+    }
+    last_publish.is_none_or(|t| {
+        now.saturating_duration_since(t)
+            >= std::time::Duration::from_millis(LIVE_IDLE_PUBLISH_MS)
+    })
+}
+
+/// 直播合成窗的跨窗标脏条件：有新帧，且这路正在用窗口源。
+///
+/// 浏览器源没有窗口；空闲时没有新帧也不该重绘。判断与实现分开，防止以后
+/// 为了“保险”又把空转重绘加回来。
+fn live_window_needs_repaint(produced: bool, window_active: bool) -> bool {
+    produced && window_active
+}
+
+#[cfg(test)]
+mod live_beat_tests {
+    use super::*;
+
+    #[test]
+    fn idle_live_tick_only_applies_to_browser_only_idle() {
+        assert!(use_idle_live_tick(true, false, true));
+        assert!(!use_idle_live_tick(true, true, true), "窗口源必须保持 30ms");
+        assert!(!use_idle_live_tick(true, false, false), "有输入时保持 30ms");
+        assert!(!use_idle_live_tick(false, true, true), "窗口源走活跃节拍");
+        assert!(!use_idle_live_tick(false, false, true), "没有浏览器源不启用");
+    }
+
+    #[test]
+    fn idle_browser_publish_waits_for_cadence() {
+        let t0 = std::time::Instant::now();
+        assert!(idle_publish_due(None, t0, true), "首帧不能等");
+        assert!(!idle_publish_due(
+            Some(t0),
+            t0 + std::time::Duration::from_millis(39),
+            true
+        ));
+        assert!(idle_publish_due(
+            Some(t0),
+            t0 + std::time::Duration::from_millis(40),
+            true
+        ));
+        assert!(idle_publish_due(
+            Some(t0),
+            t0,
+            false
+        ), "输入未空闲时不拦");
+    }
+
+    #[test]
+    fn live_window_repaint_only_for_frames_in_window_mode() {
+        assert!(live_window_needs_repaint(true, true));
+        assert!(!live_window_needs_repaint(false, true), "空闲帧不重绘直播窗");
+        assert!(!live_window_needs_repaint(true, false), "浏览器源没有窗口可标脏");
+        assert!(!live_window_needs_repaint(false, false));
+    }
+}
+
 #[cfg(test)]
 mod bridge_merge_tests {
     use super::*;
@@ -1312,6 +1499,54 @@ mod bridge_merge_tests {
             InputEvent::MouseMove { x, .. } => x,
             InputEvent::MouseDown { x, .. } => x,
             _ => panic!("unexpected variant"),
+        }
+    }
+
+    fn key_down() -> InputEvent {
+        InputEvent::KeyDown {
+            key: KeyCode::Char('A'),
+            mods: crate::core::events::Modifiers::default(),
+            repeated: false,
+            time_ms: 1,
+        }
+    }
+
+    fn key_up() -> InputEvent {
+        InputEvent::KeyUp {
+            key: KeyCode::Char('A'),
+            mods: crate::core::events::Modifiers::default(),
+            time_ms: 2,
+        }
+    }
+
+    fn up(x: i32) -> InputEvent {
+        InputEvent::MouseUp {
+            button: crate::core::events::MouseButton::Left,
+            x,
+            y: 0,
+            time_ms: x as u64,
+        }
+    }
+
+    fn wheel(delta: i32) -> InputEvent {
+        InputEvent::MouseWheel {
+            delta,
+            horizontal: false,
+            x: 0,
+            y: 0,
+            time_ms: 3,
+        }
+    }
+
+    #[test]
+    fn all_input_kinds_can_rely_on_the_browser_frame_poll() {
+        // 静默入队后由 `overlay_frame_demand` 的 30ms 保底统一消费；覆盖期为真时
+        // 六类输入（键按下/抬起、鼠标移动/按下/抬起/滚轮）都不能再发 WM_APP_WAKE，
+        // 否则 host 帧率会回到刷新率。
+        let all = [key_down(), key_up(), mv(1), down(2), up(3), wheel(1)];
+        for ev in all {
+            assert!(!input_wake_needed(&ev, true), "覆盖期内 {ev:?} 仍要求唤醒");
+            assert!(input_wake_needed(&ev, false), "未被覆盖时 {ev:?} 必须唤醒");
         }
     }
 

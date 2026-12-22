@@ -2,7 +2,7 @@
 //!
 //! ## 它回答一个问题
 //!
-//! 长录产物**音画是否同步**。配合 `build/av_marker_driver.py`（录制期间屏幕上
+//! 长录产物**音画是否同步**。配合 `tools/build/av_marker_driver.py`（录制期间屏幕上
 //! 每 5s 白闪 0.5s 一次、扬声器同时放"440Hz 连续 + 每 5s 一个 1760Hz 标记 0.3s"）：
 //!
 //! ```text
@@ -19,7 +19,7 @@
 //! ## 跑法（不进日常编译）
 //!
 //! ```text
-//! AV_SYNC_MP4=../temp/soaklink/soak_link_7200s.mp4 python build/probe.py run av_sync
+//! AV_SYNC_MP4=../temp/soaklink/soak_link_7200s.mp4 python tools/build/probe.py run av_sync
 //! ```
 #![cfg(windows)]
 
@@ -431,7 +431,7 @@ unsafe fn analyze_av(inp: &std::path::Path, min_pairs: usize) {
 /// 音画偏移**短**测（2026-10-09，查"声音比画面慢"用）。
 ///
 /// 与 `av_sync` 的差别只在"产物从哪来"：那条分析别人录好的长录，这条**自己录**。
-/// 流程 = 起录 → 拉起 `build/av_marker_driver.py`（置顶白闪窗 + 标记音，**同钟起步**）
+/// 流程 = 起录 → 拉起 `tools/build/av_marker_driver.py`（置顶白闪窗 + 标记音，**同钟起步**）
 /// → 录 20s → 收尾 → 交 `analyze_av` 解码比对。
 ///
 /// 判据方向：`drift = 视频白闪时刻 − 音频标记时刻`。
@@ -441,7 +441,7 @@ unsafe fn analyze_av(inp: &std::path::Path, min_pairs: usize) {
 /// 环境变量：`AV_LAG_RECS`（录多少秒，默认 20）、`AV_LAG_MARK`（驱动跑多少秒，默认 15）、
 /// `AV_LAG_PATH`（产物，默认 `../temp/av_lag.mp4`）。
 ///
-/// 跑法：`python build/probe.py run av_sync -- av_lag`
+/// 跑法：`python tools/build/probe.py run av_sync -- av_lag`
 #[test]
 #[ignore = "音画偏移短测：真录 20s + 解码（合计约 40s）；跑法见文件头"]
 fn av_lag() {
@@ -497,7 +497,7 @@ fn av_lag() {
     // 这才是用户报"慢"的听音场景（连续参考音会掩盖静默期的音画行为）。
     let sparse = std::env::var("AV_LAG_SPARSE").is_ok();
     let mut drv = std::process::Command::new("python");
-    drv.arg("build/av_marker_driver.py")
+    drv.arg("tools/build/av_marker_driver.py")
         .env("MARKER_SECS", drv_secs.to_string());
     if sparse {
         drv.env("AV_BASE_AMP", "0");

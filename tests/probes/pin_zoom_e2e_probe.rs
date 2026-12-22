@@ -45,7 +45,7 @@
 //!      却没改尺寸（`on_wheel` 里 `pct.set` 在 `SetWindowPos` 之前，中间任何早退都会造成
 //!      脱层，那时增量会一次跳 20% 而不是 10%）。两者靠增量大小就能分开。
 //!
-//! 跑法：`python build/probe.py run pin_zoom_e2e_probe -- --nocapture`
+//! 跑法：`python tools/build/probe.py run pin_zoom_e2e_probe -- --nocapture`
 //! （会临时改写 `build/config.json` 并起真进程，跑完还原。）
 
 use std::time::{Duration, Instant};

@@ -1,6 +1,6 @@
 //! 游戏道具精灵与状态机：武器（P2）+ 钩锁（P3）。
 //!
-//! 素材：`assets/KeyboardPet/weapons/default.png`（DDNet 客户端数据，32×16 格、32px/格）。
+//! 素材：`assets/Keyboard/weapons/default.png`（DDNet 客户端数据，32×16 格、32px/格）。
 //! 格位逐条对照 `ddnet-master/datasrc/content.py:355-385`。
 //!
 //! 官方渲染口径锚点（写代码时的对照，不自创数值）：
@@ -19,6 +19,7 @@
 //! 否则枪会从身体下方伸出来像叼着）；锤子挥击走官方 `hammer_swing` attach 轨道
 //! （见 `ANIM_HAMMER_SWING`），不是自创缓动。
 
+use std::cell::OnceCell;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -38,6 +39,18 @@ pub(super) enum Weapon {
 }
 
 impl Weapon {
+    /// 下一把武器（切枪动作/默认循环共用）：锤→枪→散弹→榴弹→激光→手里剑→锤。
+    pub(super) fn next(self) -> Self {
+        match self {
+            Weapon::Hammer => Weapon::Gun,
+            Weapon::Gun => Weapon::Shotgun,
+            Weapon::Shotgun => Weapon::Grenade,
+            Weapon::Grenade => Weapon::Laser,
+            Weapon::Laser => Weapon::Ninja,
+            Weapon::Ninja => Weapon::Hammer,
+        }
+    }
+
     /// (格位 x, y, w, h)（content.py:357-385）。锤 4×3 / 枪 4×2 / 散弹 8×2 /
     /// 榴弹 7×2 / 激光 7×3。
     const CELLS: [(Weapon, u32, u32, u32, u32); 6] = [
@@ -287,6 +300,10 @@ pub(super) struct GameSheet {
     muzzles: Vec<Option<[Rc<RgbaBitmap>; 3]>>,
     hook_head: Rc<RgbaBitmap>,
     hook_chain: Rc<RgbaBitmap>,
+    /// 左向武器需要的垂直翻转体：按需第一次使用时烘好并缓存。
+    /// 以前每帧 `flip_v()` 一次；平面视角改走源图旋转后，翻转体也应保持稳定指针，
+    /// 才能命中 `runtime/render` 的预缩放缓存（E2）。
+    flipped_bodies: Vec<OnceCell<Rc<RgbaBitmap>>>,
 }
 
 impl GameSheet {
@@ -324,16 +341,25 @@ impl GameSheet {
         // hook_chain (2,0,1×1) / hook_head (3,0,2×1)（content.py:373-374）。
         let hook_chain = Rc::new(cut(2, 0, 1, 1).unwrap_or_else(|| fallback.clone()));
         let hook_head = Rc::new(cut(3, 0, 2, 1).unwrap_or_else(|| fallback.clone()));
+        let flipped_bodies = (0..bodies.len()).map(|_| OnceCell::new()).collect();
         Some(GameSheet {
             bodies,
             muzzles,
             hook_head,
             hook_chain,
+            flipped_bodies,
         })
     }
 
     pub(super) fn body(&self, w: Weapon) -> &Rc<RgbaBitmap> {
         &self.bodies[w as usize]
+    }
+
+    /// 左向武器的垂直翻转原图（官方 `QuadsSetSubset(0,1,1,0)` 口径）。
+    /// 懒生成：右向/不使用该武器时不多占一份图集内存。
+    pub(super) fn body_flipped(&self, w: Weapon) -> &Rc<RgbaBitmap> {
+        self.flipped_bodies[w as usize]
+            .get_or_init(|| Rc::new(self.bodies[w as usize].flip_v()))
     }
 
     /// 枪口帧（无 muzzle 的武器返回 None）。
@@ -354,6 +380,12 @@ impl GameSheet {
     /// 本图集持有的位图像素字节（内存归因用，见 `runtime::mem_stats`）。
     pub(super) fn bytes(&self) -> usize {
         let mut n = self.bodies.iter().map(|b| b.rgba.len()).sum::<usize>();
+        n += self
+            .flipped_bodies
+            .iter()
+            .filter_map(|b| b.get())
+            .map(|b| b.rgba.len())
+            .sum::<usize>();
         n += self
             .muzzles
             .iter()

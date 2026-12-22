@@ -390,7 +390,7 @@ def main():
     qs = sum(1 for b in ([backdrop] if backdrop else []) + keys
              for s in b.get("path", {}).get("segments", []) if s[0] == "Q")
     print(f"OK  {out}  {len(text.encode('utf-8'))} bytes  parts={len(keys)+int(bool(backdrop))}  Q={qs}")
-    print("下一步：把输出文件放到 assets/VirtualKeyboards/，面板刷新即可选；或先用编辑器打开检查形状。")
+    print("下一步：把输出文件放到 assets/Keyboard/，面板刷新即可选；或先用编辑器打开检查形状。")
 
 
 if __name__ == "__main__":

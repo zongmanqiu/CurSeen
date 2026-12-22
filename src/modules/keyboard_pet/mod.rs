@@ -5,9 +5,10 @@
 //! `virtual_keyboard` 是"键帽资产 + 布局 + 九窗合成"那套网格体系（1.5 万行），
 //! 它的模型是**逐键位置**；键盘桌宠的模型是**人物状态机 + 一块布局键盘**——两者除了
 //! "都吃全局按键"之外没有共同结构。塞进去会把两套坐标系搅在一起。桌宠只是把虚拟键盘
-//! 的**布局**当几何来源（`board.rs`），渲染、动作、输入语义一概独立。
+//! 的**布局**当几何来源（`board.rs`）、把虚拟键盘的**风格体系**当配色来源
+//! （`style.rs`，2026-12-14 用户拍板布局池与风格完全共用），渲染、动作、输入语义一概独立。
 //!
-//! # 皮肤格式（`assets/KeyboardPet/skins/<id>.png`）
+//! # 皮肤格式（`assets/Keyboard/skins/<id>.png`）
 //!
 //! 只有一种形态：**一张 DDNet 图集 PNG**（8×4 格）。切图、配色、动作、缩放全部由
 //! `modular.rs` 按固定百分比完成，用户丢一张图就能换皮肤，不需要任何建模工具或 JSON。
@@ -23,7 +24,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+#[cfg(test)]
+use std::path::Path;
 use std::rc::Rc;
 
 use hand3d::HandCache;
@@ -41,11 +44,11 @@ use hand3d::HandCache;
 // 空闲 >10s→dead 瞌睡）。周期性唤醒由 `next_change_ms` 报给帧门。
 
 use crate::core::color::Argb;
-use crate::core::config::Config;
+use crate::core::config::{Config, MouseReactionMode, KEYBOARD_PET_JELLY_SPEED_RANGE};
 use crate::core::draw::DrawList;
 use crate::core::events::{InputEvent, KeyCode, MouseButton};
 use crate::core::geometry::{Rect, ScreenRect};
-use crate::core::image::{load_png, RgbaBitmap};
+use crate::core::image::RgbaBitmap;
 use crate::core::tick::Tick;
 use crate::modules::Module;
 
@@ -59,13 +62,15 @@ mod jelly;
 mod keyboard;
 mod keyboard_pet_motion;
 mod keys;
+mod mod_helpers;
 mod modular;
 mod paint;
+pub(crate) use paint::deskmat_glow_bitmap;
 mod pet_util;
 mod particles;
 mod props;
 mod scene;
-mod scene3d;
+pub mod style;
 mod tee;
 // 工具函数从本文件拆出（单文件 2500 行上限）；在本模块内再导出，子模块与测试继续走
 // `super::rotate_bitmap` / `super::foot_angle_index` 这套路径。
@@ -75,18 +80,18 @@ mod tee;
 // 另外只导出生产代码用到的名字：`FOOT_ANGLE_MIN/COUNT` 仅测试使用，测试走
 // `foot_bake::` 路径，免得非测试构建报 unused import。
 use foot_bake::{foot_angle_index, rotate_bitmap, rotate_scaled_bitmap, FootRotCache};
+pub use actions::action_weight;
+pub use behavior::{validate_recipe, validate_recipe_name};
 pub use keys::*;
-use pet_util::{alpha_bottom_row, mouse_button_code};
+use pet_util::{
+    alpha_bottom_row, bubble_cap_h, bubble_font_px, bubble_row_gap, bubble_row_height,
+    bubble_stack_height, bubbles_enabled, config_bubble_life, config_bubble_max, load_file,
+    mouse_button_code, wheel_button_code, BUBBLE_LIFE_MS_DEFAULT,
+};
 // `key_phys`（物理键位表）现在只服务回归测试：生产路径的落点直接来自虚拟键盘
 // 布局里真实画出的键帽矩形（`board::PetKey::rect`），不再按字符猜坐标。
 #[cfg(test)]
 use pet_util::key_phys;
-
-fn load_file(path: &Path) -> Result<Rc<RgbaBitmap>, String> {
-    load_png(path)
-        .map(Rc::new)
-        .ok_or_else(|| format!("PNG 加载失败：{}", path.display()))
-}
 
 /// 部件式皮肤里的一个可摆位图层：图 + 画布坐标 + 缩放。
 ///
@@ -108,11 +113,6 @@ struct PartImage {
 struct PartsSkin {
     canvas: (u32, u32),
     body: PartImage,
-    /// body 部件 alpha 内容包围盒的高度占比（载入时实测，见 `pet_util::alpha_fill_h`）。
-    ///
-    /// 老版 32px/格 素材的圆球只占精灵区 ~0.61，官方现行高清素材接近 1.00——
-    /// 表情的渲染尺寸锚这个值（见表情绘制处），"表情/圆球"比例才能与官方一致。
-    body_fill: f32,
     /// 表情状态 → 眼睛图。状态名取自 DDNet：normal/angry/pain/happy/dead/surprise。
     /// 每只眼单图（左眼原图 + `{state}_m` 镜像右眼），独立 quad 绘制用（腿脚本等）。
     eyes: HashMap<String, PartImage>,
@@ -207,6 +207,8 @@ enum KeyboardPetAction {
 ///
 /// 太短会在鼠标微动间隙里"手来回跳"，太长则松开鼠标后手赖在垫上不走。
 const MOUSE_HAND_LINGER_MS: f64 = 1200.0;
+/// 滚轮脉冲高亮时长（毫秒）：与虚拟键盘 `MIN_VISIBLE_SEC` 同口径（50ms）。
+const WHEEL_PULSE_MS: f64 = 50.0;
 /// 每只手松开键后仍停留在该键上的时间（毫秒）——KuroCat `t - paw.t0 < 0.52`。
 /// ★ 这是"双手打字"的关键：交替单键时 held 里常只有一颗键，若手只在 held 有键时
 /// 才显示，就永远只有一只手动。每只手独立记住最近键 + 停留窗，才能双手都停在键盘上。
@@ -214,23 +216,6 @@ const MOUSE_HAND_LINGER_MS: f64 = 1200.0;
 ///   收尾停留缩短到 220ms——快速打字（间隔 <220ms）时每次按键都刷新 t0，双手行为不变，
 ///   只有打字停止后的收尾回身明显加快。眼睛注视窗（同口径）跟着变。
 const HAND_KEY_LINGER_MS: f64 = 220.0;
-/// 按键气泡寿命的**兜底**毫秒数（config 缺失/非法时用）。
-/// 实际寿命来自 `config.keyboard_pet.bubble_life_ms`（高级设置，不进 UI，默认 5000）——
-/// 用户 2026-12-12 口径：没被新键顶替时希望气泡存在约 5 秒。
-/// 末段 28% 才淡出，前段全不透明可读；连打时由 BUBBLE_MAX 封顶。
-const BUBBLE_LIFE_MS_DEFAULT: f64 = 5_000.0;
-
-/// 从配置读气泡寿命：0 / 负数 / 非有限一律回落默认值。
-fn config_bubble_life(cfg: &crate::core::config::KeyboardPetSettings) -> f64 {
-    let v = cfg.bubble_life_ms;
-    if v.is_finite() && v > 0.0 {
-        v
-    } else {
-        BUBBLE_LIFE_MS_DEFAULT
-    }
-}
-/// 同时存活的气泡上限。
-const BUBBLE_MAX: usize = 5;
 /// 桌宠内容矩形的四边余量（**屏幕 px**）：3D 投影溢出 + 抗锯齿边的兜底。
 ///
 /// 见 [`KeyboardPetModule::content_bounds`]。
@@ -252,6 +237,19 @@ const SURPRISE_IDLE_MS: f64 = 1_500.0;
 /// 距上次活动是否已够久（"空闲后首键"）。键盘与鼠标走同一判据。
 fn now_surprised(now: f64, last_activity: f64) -> bool {
     now - last_activity >= SURPRISE_IDLE_MS
+}
+
+/// 表情大小倍率的唯一归一化：`≤0` 表示"未设置"，按 1.0 算（与 vk `border_width`
+/// 的"≤0 回落内建"同口径，手改配置文件也安全）。
+///
+/// 绘制、面板滑条/输入框与 `apply_to` 对账必须同口径：面板若把 0 原样显示，
+/// 首次对账会把它量化成量程下限 0.5 再写回配置，往返一次值就漂了。
+pub(crate) fn normalized_emote_scale(v: f32) -> f32 {
+    if v > 0.0 {
+        v
+    } else {
+        1.0
+    }
 }
 
 /// 紧凑样式默认俯视角（度）：让键帽台体的立体感在正对时也能看出来。
@@ -282,6 +280,14 @@ const APPROACH_EPS: f32 = 2.0;
 /// 用户口径：从按键动作切回游戏动作不能"一松手就站起来走"，要先在键盘前坐一会儿；
 /// 这段时间内没有任何"键盘内事件"（键盘板上真实存在的键 / 鼠标件 / 光标移动）才退出。
 /// 退出也不是瞬切：先 [`STAND_MS`] 起立站定，再进入常规抽签。
+/// 连续动画（表情浮起 / 气泡上浮 / 手与形变的弹簧未收敛 / 攻击钩锁）的补帧间隔。
+///
+/// ★ 必须 ≤ 32ms，不能写 33：windui 的消息循环只在 `due <= HIRES_MAX_MS(32)` 时
+/// 把系统定时器分辨率提到 1ms（`platform/win32/mod.rs`）；33ms 会让等待被默认
+/// ~15.6ms tick 向上取整成 31/47ms 来回抖（名义 30fps，实测 21–32fps）。
+/// 16ms 在 60Hz 屏上 `due = max(16.67, 16) = 16.67` → 稳 60fps；120Hz 屏封顶在
+/// 16ms（约 60fps）而不是满刷，避免高刷屏上空转——小而美，动画期才出帧，静止照旧休眠。
+const ANIM_FRAME_MS: u32 = 16;
 const TYPE_EXIT_LINGER_MS: f64 = 5_000.0;
 /// "一直持续到输入 / 下次决策"的哨兵值（JSON `duration_ms: 0`）。
 const FOREVER: f64 = f64::INFINITY;
@@ -299,9 +305,16 @@ pub struct KeyboardPetModule {
     /// 不记住失败就会每帧重读磁盘 + 每帧一条 WARN（30 帧/秒的日志洪水）。
     /// 资产热更新（`reload_assets`）与任何 id 变化都会清掉它，重试一次。
     failed_key: String,
+    /// 行为方案（behavior / typing_emotion / actions）的加载根覆盖：离屏探针把草稿
+    /// 写在程序临时目录时，模块必须从同一根读，否则写了也没人读。`None` = 默认
+    /// [`Self::skin_root`]；皮肤与图集不受它影响。
+    behavior_root: Option<PathBuf>,
     left_held: u32,
     right_held: u32,
     mouse_held: u32,
+    /// 滚轮上下脉冲高亮截止时刻（[上, 下]，毫秒；NEG_INFINITY = 无脉冲）。
+    /// 与虚拟键盘同口径：滚轮没有抬起事件，按下只亮一短窗（50ms）后自动收走。
+    wheel_pulse_until: Cell<[f64; 2]>,
     /// 当前按住的键（W3C code → 计数；多键同按时互不覆盖）。
     /// 键名 → (该键最近的 KeyCode, 计数)。KeyCode 用于每帧 `GetAsyncKeyState`
     /// 对账（[`Self::reconcile_held`]）：钩子丢了 KeyUp 时（游戏里长按 A/D 最容易
@@ -317,6 +330,9 @@ pub struct KeyboardPetModule {
     hand_key: RefCell<[Option<String>; 2]>,
     hand_key_t0: Cell<[f64; 2]>,
     hand_key_down: Cell<[bool; 2]>,
+    /// 本帧身体侧身量（度，带符号）：打字时手离身体中心的水平偏移驱动，
+    /// draw_parts 每帧算好、draw_tee 叠加到 body 旋转/位移，让身体"朝手的方向倾"。
+    body_lean_deg: Cell<f32>,
     /// 每只手当前实际渲染位置（场景画布坐标）+ 弹簧速度，用于键/鼠标之间平滑移动
     /// （移植 KuroCat 的 per-paw Spring，避免瞬移）。
     hand_pos: RefCell<[(f32, f32); 2]>,
@@ -328,10 +344,20 @@ pub struct KeyboardPetModule {
     hand_pos_ms: Cell<f64>,
     /// 真实光标位置（物理像素，`frame()` 每帧注入，供 `draw` 用）。
     cursor: (f32, f32),
-    /// 最近一次光标**移动**的时间：右手据此在"鼠标上 / 身体旁"之间切换。
+    /// 最近一次纯光标**移动**的时间（不论档位一律记下；"要不要理这次移动"由
+    /// [`MouseReactionMode`] 的谓词决定，见 `mouse_hand_following / mouse_move_recalls`）。
     ///
     /// 初值故意取极小值——刚启动时手应该垂在身侧，而不是假装用户正在动鼠标。
     mouse_move_ms: Cell<f64>,
+    /// 鼠标反应档位（config.keyboard_pet.mouse_move_reaction；三档：仅手部跟随 / 按键时注视 /
+    /// 完整反应，见 [`MouseReactionMode`]，每帧 `tick` 从 config 同步）。纯移动时是否追眼/
+    /// 把桌宠叫回键盘前只认完整反应档；鼠标键是否驱动眼神/倾身/连点表情在「按键时注视」
+    /// 「完整反应」两档为真。三档的手跟随、鼠标键落手/高亮/叫回/唤醒都在闸门之外（要玩的互动）。
+    mouse_reaction: Cell<MouseReactionMode>,
+    /// 鼠标移动方向（单位向量，静止后归零）——与虚拟键盘同源，驱动桌宠键盘板上的
+    /// 方向指示器（圆点偏移 / 四向箭头高亮）。
+    move_dir: Cell<(f32, f32)>,
+    move_at: Cell<f64>,
     /// 最近一次**键盘内事件**的时刻：键盘板上真实存在的键被按住 / 鼠标件按下 / 光标移动。
     ///
     /// 与 `last_activity`（任何键鼠都算，管唤醒与表情频率）不同：布局里没有的键
@@ -362,12 +388,14 @@ pub struct KeyboardPetModule {
     emote_sheet: RefCell<Option<Option<Rc<emote::EmoteSheet>>>>,
     /// 正在播放的表情（种类 + 起始 ms）。None = 无。
     emote_play: RefCell<Option<(emote::Emote, f64)>>,
-    /// 上一次撞墙表情的 ms（节流，避免连刷）。
+    /// 上一次撞墙 Oop 表情的节流时刻（毫秒，避免连刷）。
     emote_last_bounce: Cell<f64>,
-    /// 强度表情节流的独立节流槽：与撞墙/hover 分开。
+    /// 打字/点击情绪表情的节流槽（与撞墙 Oop 分开）：上一次真正播出的时刻（毫秒）。
+    /// 初值取负无穷——首次按键不受 `now - 0` 的假冷却影响。
     emote_last_angry: Cell<f64>,
-    /// 上一次强度表触发的情绪强度。频率升级到更高强度时无视 cooldown 立即出符号，
-    /// 否则"首次低频占住槽→升到高频仍被节流挡住"会让愤怒永远出不来。
+    /// 上一次**真正播出**的打字/点击情绪强度。只有更高强度才能提前于完整冷却触发，
+    /// 且最早也要隔 `escalate_min_gap_ms`（默认 3000ms）；同档/降档一律等完整冷却
+    /// `cooldown_ms`（默认 10000ms）。旧版"升级即无视冷却"会在一次连击里连冒多个表情。
     emote_last_intensity: Cell<u32>,
     /// 睡眠中下一次 zzz 表情的 ms。
     emote_next_zzz: Cell<f64>,
@@ -378,9 +406,6 @@ pub struct KeyboardPetModule {
     sleep_streak: Cell<u32>,
     /// 自动醒来后的清醒期截止时刻；此前即便空闲也不重新入睡（"起来活动一阵"）。
     sleep_rest_until: Cell<f64>,
-    /// 最近一次绘制时的场景→屏幕倍率（draw 里更新）。按键事件发生在两帧之间、
-    /// 手头没有 Painter，"键帽字是否可读"就按这份缓存判——字看不见才冒气泡。
-    last_paint_scale: Cell<f32>,
     /// game.png 道具图集（武器/钩锁，懒加载一次；外层 Some(None) = 缺失负缓存，
     /// 见 [`Self::emote_sheet`] 同款理由）。
     game_sheet: RefCell<Option<Option<Rc<props::GameSheet>>>>,
@@ -400,6 +425,10 @@ pub struct KeyboardPetModule {
     held_weapon: Cell<props::Weapon>,
     /// 攻击后轮换锁：到点前禁止 auto_weapon 换枪，让开火/后坐/挥击收尾播完
     /// （=攻击 start + ATTACK_MS + WEAPON_ROT_LOCK_TAIL_MS）。0 = 未锁。
+    /// 是否空手（不显示任何武器）。保持到手动切换武器才重新拿起；空手时攻击信号改为向前连环拳。
+    unarmed: Cell<bool>,
+    /// 空手连环拳的起播时刻；NEG_INFINITY/过期 = 没在出拳。
+    punch_start: Cell<f64>,
     weapon_rot_lock_until: Cell<f64>,
     /// 切枪动画起点（换枪瞬间毫秒；NEG_INFINITY = 无动画）。
     weapon_switch_start: Cell<f64>,
@@ -409,7 +438,9 @@ pub struct KeyboardPetModule {
     last_sleep_weapon: Cell<Option<tee::SleepWeapon>>,
     /// 醒来后是否有过真实输入（键/鼠标按下）：区分"连续觉"与"新的一觉"。
     input_since_wake: Cell<bool>,
-    /// 睡眠武器烘焙缓存：武器图集进程内固定，(方案, 武器, 朝向) 相同即复用。
+    /// 睡眠武器烘焙缓存：(方案, 武器, 朝向) 相同即复用。位图烘自 game_sheet，故换
+    /// 武器图集/资产热更新时必须随 game_sheet 一起作废（见 ensure_skin / reload_assets /
+    /// release_memory 里的 take）——key 不含图集 id，不清会让靠背睡的武器留在旧图。
     /// 第三个 f32 = 烘焙图可见内容底边占比（底边对齐用，见 tee::content_bottom_frac）。
     sleep_weapon_bake: RefCell<Option<((tee::SleepWeapon, props::Weapon, bool), Rc<RgbaBitmap>, f32)>>,
     /// 离屏工具标定：draw 时记下睡眠武器锚点 world 坐标 + anim_scale（见 debug_pet_frame）。
@@ -421,6 +452,10 @@ pub struct KeyboardPetModule {
     /// 当前行为方案：只含"什么条件下执行什么动作"的调度参数，动作库在程序里。
     /// Cell 让 tick_tee(&self) 能读取；换方案由 ensure_skin 一并重载。
     behavior: Cell<behavior::Behavior>,
+    /// 上次装载的行为方案 id 与动作表内容指纹：外观变化同样会重建皮肤并重读行为
+    /// 文件，只有这两者真的变了才结束动作会话（见 ensure_skin）。
+    loaded_behavior_id: RefCell<String>,
+    action_signature: RefCell<String>,
     /// 打字/点击频率 → 情绪强度 → 表情符号的强度表（来自行为方案 JSON 的
     /// `typing_emotion` 段）。含 Vec 不能 Copy，故用 RefCell 包；换方案时一并重载。
     typing_emotion: RefCell<behavior::TypingEmotion>,
@@ -436,6 +471,10 @@ pub struct KeyboardPetModule {
     stood_for_decision: Cell<bool>,
     /// JSON `op:"sit"` 的强制坐姿截止（0 = 无；[`FOREVER`] = 直到输入）。
     force_sit_until: Cell<f64>,
+    /// 「正面坐着」活动状态的截止时刻（`Op::SitFront` 起播时写 now+duration，0=未激活）。
+    /// 生效期间 renderer 用专用正前坐姿（无武器/眼神回正/轴对称脚），并且只有
+    /// trigger=="sit_front" 的动作能进抽签池；输入或到时即清。
+    front_sit_until: Cell<f64>,
     /// JSON `op:"sleep"` 的强制睡眠截止（0 = 无；[`FOREVER`] = 直到输入）。
     force_sleep_until: Cell<f64>,
     /// JSON `op:"eyes"` 的眼睛覆盖：(状态名, 截止；0 = 一直有效到下次覆盖)。
@@ -516,9 +555,8 @@ pub struct KeyboardPetModule {
     /// `eye_override`，高于 `expression_mode` 的模式结果；到点自动回落（见 `expression_now`）。
     /// 用 `RefCell` 而非 `Cell<String>` 才能整只取走——与 `eye_override` 同口径。
     reactive_eye: RefCell<Option<(String, f64)>>,
-    /// 光标当前是否落在人物区（画布上半部）。进入边沿冒爱心符号，离开即清；
-    /// 只记边沿不记持续，避免鼠标停在人物上时反复刷表情。
-    hover_pet: Cell<bool>,
+    // 2026-12-20：悬停人物冒爱心彩蛋已按用户口径删除（浏览器源模式收不到鼠标悬停，
+    // 且用户只要单纯的人物动作与敲键盘）——字段、边沿检测与 Hearts 触发一并移除。
     /// Q 弹形变状态（速度驱动的弹簧-阻尼）。`draw`/`next_change_ms` 是 `&self`，
     /// 故用 RefCell；`tick_tee` 每帧推进，`draw` 只读当前形变。
     jelly: RefCell<jelly::JellyState>,
@@ -534,21 +572,54 @@ pub struct KeyboardPetModule {
     /// 3D 视角的透视采样缓存（文字位图 + 人物部件）。按来源与四角记账，
     /// 视角不变时逐帧命中；换皮肤时整体清掉，避免旧位图指针复用导致的串图。
     paints: paint::PaintCaches,
+    /// jelly 行走旋转位图缓存（按物理目标尺寸预烘，仅实验路径使用）。
+    /// env `CURSEEN_JELLY_ROT_CACHE=1` 才启用，默认逐字节走原 `image_rotated` 路径。
+    jelly_rot: RefCell<tee::JellyRotCache>,
+    /// 实验开关：构造时读一次 env，测试可用 `set_jelly_rot_for_test` 覆盖。
+    jelly_rot_on: Cell<bool>,
+}
+
+/// 表情/行为抽签的启动熵。
+///
+/// 基准探针（`--features probe-metrics`）可用 `CURSEEN_PROBE_SEED` 固定种子，
+/// 避免同一份代码因进程启动时刻不同而抽到不同表情/睡眠方案，导致前后对比混入
+/// 内容差异；普通发行构建不读取该环境变量。
+fn initial_boot_seed() -> u64 {
+    #[cfg(feature = "probe-metrics")]
+    if let Some(seed) = std::env::var("CURSEEN_PROBE_SEED")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+    {
+        return seed;
+    }
+    // 进程启动时刻 → 均匀 u64：同一次运行内恒定（表情不闪烁），
+    // 跨启动不同（修复"首次抽签几乎恒同一枚"）。
+    let d = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let t = d.as_secs().wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (d.subsec_nanos() as u64).wrapping_mul(0xBF58_47D3_6C53_A15F);
+    t ^ (t >> 31)
 }
 
 impl KeyboardPetModule {
-    pub fn new(_config: &Config) -> Self {
+    pub fn new(config: &Config) -> Self {
         Self {
             screen: ScreenRect::default(),
             skin: None,
             skin_id: String::new(),
             asset_key: String::new(),
             failed_key: String::new(),
+            behavior_root: None,
             left_held: 0,
             right_held: 0,
             mouse_held: 0,
+            wheel_pulse_until: Cell::new([f64::NEG_INFINITY, f64::NEG_INFINITY]),
             cursor: (0.0, 0.0),
             mouse_move_ms: Cell::new(f64::NEG_INFINITY),
+            mouse_reaction: Cell::new(config.keyboard_pet.mouse_move_reaction),
+            move_dir: Cell::new((0.0, 0.0)),
+            move_at: Cell::new(f64::NEG_INFINITY),
             kb_last_ms: Cell::new(f64::NEG_INFINITY),
             demand_cursor: Cell::new((-999.0, -999.0)),
             held: HashMap::new(),
@@ -556,35 +627,26 @@ impl KeyboardPetModule {
             hand_key: RefCell::new([None, None]),
             hand_key_t0: Cell::new([0.0, 0.0]),
             hand_key_down: Cell::new([false, false]),
+            body_lean_deg: Cell::new(0.0),
             hand_pos: RefCell::new([(0.0, 0.0), (0.0, 0.0)]),
             hand_vel: RefCell::new([(0.0, 0.0), (0.0, 0.0)]),
             hand_init: Cell::new([false, false]),
             hand_pos_ms: Cell::new(0.0),
             dirty: Cell::new(false),
             now_ms: Cell::new(0.0),
-            boot_seed: Cell::new({
-                // 进程启动时刻 → 均匀 u64：同一次运行内恒定（表情不闪烁），
-                // 跨启动不同（修复"首次抽签几乎恒同一枚"）。
-                let d = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default();
-                let t = d.as_secs().wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                    ^ (d.subsec_nanos() as u64).wrapping_mul(0xBF58_47D3_6C53_A15F);
-                t ^ (t >> 31)
-            }),
+            boot_seed: Cell::new(initial_boot_seed()),
             emote_seq: Cell::new(0),
             last_activity: Cell::new(0.0),
             sleeping: Cell::new(false),
             emote_sheet: RefCell::new(None),
             emote_play: RefCell::new(None),
             emote_last_bounce: Cell::new(0.0),
-            emote_last_angry: Cell::new(0.0),
+            emote_last_angry: Cell::new(f64::NEG_INFINITY),
             emote_last_intensity: Cell::new(0),
             emote_next_zzz: Cell::new(0.0),
             sleep_zzz_count: Cell::new(0),
             sleep_streak: Cell::new(0),
             sleep_rest_until: Cell::new(0.0),
-            last_paint_scale: Cell::new(0.0),
             game_sheet: RefCell::new(None),
             particle_sheet: RefCell::new(None),
             weapon_sheet_id: RefCell::new(String::new()),
@@ -594,6 +656,8 @@ impl KeyboardPetModule {
             attack: RefCell::new(None),
             hook: RefCell::new(None),
             held_weapon: Cell::new(props::Weapon::Hammer),
+            unarmed: Cell::new(false),
+            punch_start: Cell::new(f64::NEG_INFINITY),
             weapon_rot_lock_until: Cell::new(0.0),
             weapon_switch_start: Cell::new(f64::NEG_INFINITY),
             sleep_weapon: Cell::new(tee::SleepWeapon::Hide),
@@ -603,12 +667,15 @@ impl KeyboardPetModule {
             debug_sleep_anchor: Cell::new((0.0, 0.0, 0.0)),
             debug_weapon_override: Cell::new(None),
             behavior: Cell::new(behavior::Behavior::default()),
+            loaded_behavior_id: RefCell::new(String::new()),
+            action_signature: RefCell::new(String::new()),
             typing_emotion: RefCell::new(behavior::TypingEmotion::default()),
             actions: actions::Actions::empty(),
             recover_until: Cell::new(0.0),
             approach: Cell::new(false),
             stood_for_decision: Cell::new(false),
             force_sit_until: Cell::new(0.0),
+            front_sit_until: Cell::new(0.0),
             force_sleep_until: Cell::new(0.0),
             eye_override: RefCell::new(None),
             action: Cell::new(KeyboardPetAction::Idle),
@@ -636,13 +703,16 @@ impl KeyboardPetModule {
             eye_look_ms: Cell::new(0.0),
             gaze_last: Cell::new(None),
             reactive_eye: RefCell::new(None),
-            hover_pet: Cell::new(false),
             jelly: RefCell::new(jelly::JellyState::new()),
             jelly_deform: Cell::new(jelly::JellyDeform::default()),
             jelly_speed: Cell::new(5.0),
             expr_mode: Cell::new(0),
             cycle_ms: Cell::new(6000),
             paints: paint::PaintCaches::default(),
+            jelly_rot: RefCell::new(tee::JellyRotCache::default()),
+            jelly_rot_on: Cell::new(
+                std::env::var("CURSEEN_JELLY_ROT_CACHE").ok().as_deref() == Some("1"),
+            ),
         }
     }
 
@@ -695,9 +765,18 @@ impl KeyboardPetModule {
     /// [`crate::platform::input::keyboard::physical_key_down`]，与虚拟键盘同款
     /// 机制——模块不碰 OS，单测靠桩闭包。鼠标码在该判据里恒真，不受影响。
     pub fn reconcile_held(&mut self, physically_down: impl Fn(KeyCode) -> bool) {
-        let before = self.held.len();
-        self.held.retain(|_, (code, _)| physically_down(*code));
-        if self.held.len() == before {
+        let stale: Vec<String> = {
+            let mut stale = Vec::new();
+            self.held.retain(|name, (code, _)| {
+                let keep = physically_down(*code);
+                if !keep {
+                    stale.push(name.clone());
+                }
+                keep
+            });
+            stale
+        };
+        if stale.is_empty() {
             return;
         }
         // ★ 只清 held 不够：left_held/right_held 是图层式皮肤"该不该画手"的唯一判据，
@@ -720,6 +799,11 @@ impl KeyboardPetModule {
                 None => {}
             }
         }
+        // ★ 手按着的键被对账删掉时，手也必须松开：hand_key_down 是按下帧的唯一判据
+        // （scene/tee 都读它），不清就会永久停在按下帧。
+        for code in &stale {
+            self.release_hand_key(code);
+        }
         // last_key 指向被对账删掉的键时，回落到仍按着的键（取最小保证同帧确定）。
         if self
             .last_key
@@ -739,50 +823,32 @@ impl KeyboardPetModule {
     /// 注入真实光标位置（物理像素）。鼠标跟随时靠它把光标映射到鼠标垫矩形里。
     pub fn set_cursor(&mut self, x: f32, y: f32) {
         if (self.cursor.0 - x).abs() > 0.5 || (self.cursor.1 - y).abs() > 0.5 {
+            let (dx, dy) = (x - self.cursor.0, y - self.cursor.1);
+            let len = dx.hypot(dy);
+            if len > 1.5 {
+                self.move_dir.set((dx / len, dy / len));
+                self.move_at.set(self.now_ms.get());
+            }
             self.cursor = (x, y);
-            // 只有真正移动才续上"鼠标在手边"的时间窗；静止时让它自然过期。
+            // 光标位置与最近移动时刻始终记录（键盘上的小鼠标随动 / 手跟随都要用）。
+            // "这次移动算不算数"由档位谓词决定（见 `MouseReactionMode`）：
+            // - 手跟随：三档都跟（`mouse_hand_following` 读 `mouse_move_ms`）——只要它
+            //   本来就在键盘前，纯移动时手就贴指示器；仅手部跟随/按键时注视两档到此为止；
+            // - 眼睛追鼠标：`gaze_anchor` 读 `mouse_move_recent` 且只认完整反应档；
+            // - 把桌宠叫回/钉在键盘前（`interacting`、续 `kb_last_ms`、唤醒 `note_activity`）：
+            //   只有完整反应档。另两档纯移动不打断走动/休息/睡眠。
+            // 鼠标按键是另一条强信号（走 held/事件），三档都会叫回、唤醒、续活动；是否进一步
+            // 驱动眼神/倾身/连点表情由 `full_button_react()`（按键时注视/完整反应）决定。
+            let mode = self.mouse_reaction.get();
             self.mouse_move_ms.set(self.now_ms.get());
-            // 光标移动属于"键盘内事件"：它同样会刷新打字坐姿的滞留时钟。
-            self.kb_last_ms.set(self.now_ms.get());
-            self.dirty.set(true);
-            // 移动鼠标算"活动"（唤醒瞌睡），但**不算打字**——见 note_activity。
-            self.note_activity();
-        }
-    }
-
-    /// 光标进入/离开人物区（画布上半部）的边沿检测。`dest_rect` 与 `cursor` 同为
-    /// 物理屏幕坐标，直接比即可，无需经 dpi 换算。人物区按画布高度比例取上部横条，
-    /// 不追走动中的精确身体像素——要的是"鼠标移到身上"的宽松手感，同时键盘区绝不误触发。
-    fn tick_hover_pet(&self, cfg: &crate::core::config::KeyboardPetSettings) {
-        if self.screen.w <= 0 || self.screen.h <= 0 {
-            return;
-        }
-        let dest = self.dest_rect(cfg);
-        let scene_h = self
-            .skin
-            .as_ref()
-            .map_or(1.0, |s| s.scene.1.max(1) as f32);
-        let char_h = dest.h * (CHAR_ZONE_H / scene_h).min(1.0);
-        let (cx, cy) = self.cursor;
-        let inside = dest.w > 0.0
-            && dest.h > 0.0
-            && cx >= dest.x
-            && cx <= dest.x + dest.w
-            && cy >= dest.y
-            && cy <= dest.y + char_h;
-        if inside == self.hover_pet.get() {
-            return;
-        }
-        self.hover_pet.set(inside);
-        if inside {
-            let now = self.now_ms.get();
-            // 与撞墙/连敲共用节流槽：来回划鼠标不能把爱心刷成屏保。
-            // 表情由 play_emote(Hearts) 按官方关联自动派生，不再单独设置。
-            if now - self.emote_last_bounce.get() > 4_000.0 {
-                self.emote_last_bounce.set(now);
-                self.play_emote(emote::Emote::Hearts);
+            if mode.recall_on_move() {
+                self.kb_last_ms.set(self.now_ms.get());
             }
             self.dirty.set(true);
+            if mode.recall_on_move() {
+                // 移动鼠标算"活动"（唤醒瞌睡），但**不算打字**——见 note_activity。
+                self.note_activity();
+            }
         }
     }
 
@@ -790,9 +856,14 @@ impl KeyboardPetModule {
     ///
     /// 参考 KuroCat 的 `onGlobalMouseMove`：鼠标件不真的跟着光标走位，只按光标在屏幕
     /// 里的归一化位置（-1..1）做一段整体位移——目的是"看起来活着"，不是还原一只鼠标。
-    /// 幅度要够大才看得出来，同时又必须落在键盘板的内衬里（`BEZEL_U`），否则会顶出外框。
+    /// 幅度要够大才看得出来，同时又必须落在键盘板的内衬里（`BEZEL_U`），否则会顶到外框。
     /// ★ 方向是物理光标方向，**不是屏幕方向**：桌宠坐在键盘对面、整板转了 180°，
     /// 所以物理鼠标左移时，虚拟鼠标在屏幕上右移（与键位翻转同一条规则）。
+    /// ★ 活动范围约束（2026-12-15 用户截图实测）：键区与鼠标件水平相邻的布局里
+    /// （game：键右缘 ≈6.5u、鼠标左缘 ≈6.65u），±16px 足以越过缝隙压到键帽上。
+    /// 钳制是**几何判据**（键帽/鼠标两组静止 bbox 的分离关系，见
+    /// `PetBoard::clamp_mouse_shift`），不是魔法常数——换布局自适应。手落点与
+    /// 眼睛注视吃同一份钳制后的位移（单一来源），不会出现"手落键帽上、鼠标在旁边"。
     fn mouse_shift(&self) -> (f32, f32) {
         /// 光标到屏幕边缘时的最大位移（画布 px）。键盘板内衬 0.5u ≈ 30 画布 px，
         /// 留一半余量给圆角与四舍五入。
@@ -806,13 +877,44 @@ impl KeyboardPetModule {
         if !nx.is_finite() || !ny.is_finite() {
             return (0.0, 0.0);
         }
-        (nx.clamp(-1.0, 1.0) * MAX_PX, ny.clamp(-1.0, 1.0) * MAX_PX)
+        let raw = (nx.clamp(-1.0, 1.0) * MAX_PX, ny.clamp(-1.0, 1.0) * MAX_PX);
+        self.skin
+            .as_ref()
+            .and_then(|s| s.kb_layout.as_ref())
+            .map(|kb| kb.clamp_mouse_shift(raw.0, raw.1))
+            .unwrap_or((0.0, 0.0))
     }
 
-    /// 皮肤根目录：`<exe 目录>/assets/KeyboardPet`（老安装回退 `assets/DeskPet`，
+    /// 皮肤根目录：`<exe 目录>/assets/Keyboard`（老安装回退 `assets/DeskPet`，
     /// 见 `paths::keyboard_pet_dir`）。
     pub fn skin_root() -> PathBuf {
-        crate::core::paths::keyboard_pet_dir()
+        crate::core::paths::keyboard_asset_dir()
+    }
+
+    /// 配置来源的图集 id → 单段文件名路径；空串回落 `default`，非法名按缺失处理。
+    /// 调用方用 `Some(None)` 负缓存，非法 id 也只 warn 一次、不逐帧重读。
+    fn sheet_path(root: &std::path::Path, dir: &str, id: &str) -> Option<std::path::PathBuf> {
+        let id = if id.is_empty() { "default" } else { id };
+        if !actions::readable_asset_id(id) {
+            log::warn!("键盘桌宠图集名非法（按缺失处理）：{id}");
+            return None;
+        }
+        Some(root.join(dir).join(format!("{id}.png")))
+    }
+
+    /// 离屏探针用：把行为方案（behavior / typing_emotion / actions）的加载根改到
+    /// 别处（例如 `core::paths::module_temp_dir(..)` 下的草稿目录），皮肤、武器、
+    /// 表情与粒子图集仍走 [`Self::skin_root`]。`None` 恢复默认。
+    ///
+    /// `#[doc(hidden)]`：不属于公共 API，仅供 `examples/kbpet_scene_probe.rs`。
+    #[doc(hidden)]
+    pub fn set_behavior_root(&mut self, root: Option<PathBuf>) {
+        self.behavior_root = root;
+        // 组合 key 里含这个根，清掉旧 key 才会重载；skin_id 也清，否则
+        // `test_injected`（皮肤已载入 + key 为空）会把重载挡回去。
+        self.asset_key.clear();
+        self.failed_key.clear();
+        self.skin_id.clear();
     }
 
     /// 载入皮肤（幂等）。返回是否发生了重载。
@@ -821,66 +923,76 @@ impl KeyboardPetModule {
     /// 皮肤的**场景尺寸**——皮肤没载入就算不出区域，覆盖层第一帧会按整窗分配
     /// 一份 7.9MB 的整屏后备缓冲（1080p），第二帧缩窗时那份缓冲才被释放，
     /// 而进程里还留着它的残账。首帧之前先载入即可避开这一整块。
-    pub fn load_skin(&mut self, cfg: &crate::core::config::KeyboardPetSettings) -> bool {
+    pub fn load_skin(&mut self, cfg: &crate::core::config::Config) -> bool {
         self.ensure_skin(cfg)
     }
 
-    /// 三类资源 id 任一变了 / 首次使用 → 载入。返回是否发生了重载。
+    /// 三类资源 id / 布局 / 行为 / **vk 风格与覆盖** 任一变了 / 首次使用 → 载入。
+    /// 返回是否发生了重载。
     ///
-    /// skin + layout + behavior 三个 id 拼成 key 判断"要不要重载"：换其一都要重建
-    /// PartsSkin（部件在加载时合成）并重载行为方案。
-    fn ensure_skin(&mut self, cfg: &crate::core::config::KeyboardPetSettings) -> bool {
-        *self.weapon_sheet_id.borrow_mut() = cfg.weapon_sheet.clone();
-        *self.emote_sheet_id.borrow_mut() = cfg.emote_sheet.clone();
-        *self.particle_sheet_id.borrow_mut() = cfg.particle_sheet.clone();
-        let ids = modular::SkinIds {
-            skin: &cfg.skin,
-            layout: &cfg.layout,
-            hue: cfg.hue_rotate,
-            key_fill: &cfg.key_fill,
-            key_fill_pressed: &cfg.key_fill_pressed,
-            key_border: &cfg.key_border,
-            key_text: &cfg.key_text,
-            frame_fill: &cfg.frame_fill,
-            key_radius: cfg.key_radius,
-            key_font_ratio: cfg.key_font_ratio,
-            compact: cfg.compact_keyboard,
-            key_size: cfg.key_size,
-        };
+    /// 各 id + vk 风格选择拼成 key 判断"要不要重载"：换其一都要重建 PartsSkin。
+    /// 键帽配色 2026-12-14 起跟随 vk 风格（`style::resolve`），所以 vk 的风格选择
+    /// 与该风格上的用户覆盖也在判据里；风格 JSON 本体被改走资产热更新
+    /// （`reload_assets` 清缓存后这里重算）。
+    fn ensure_skin(&mut self, cfg: &crate::core::config::Config) -> bool {
+        let pet = &cfg.keyboard_pet;
+        *self.weapon_sheet_id.borrow_mut() = pet.weapon_sheet.clone();
+        *self.emote_sheet_id.borrow_mut() = pet.emote_sheet.clone();
+        *self.particle_sheet_id.borrow_mut() = pet.particle_sheet.clone();
+        let vk = &cfg.virtual_keyboard;
+        let overrides = vk.style_overrides.get(&vk.style);
+        let params_for_layout = vk.params.get(&vk.layout);
+        // ★ 先算组合 key 并早退，再做 resolve/VkConfig::load：ensure_skin 在 tick 里
+        // 每帧都跑，若先 resolve 会每帧做一次 compose + resolver 并清皮肤解析缓存。
         let key = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-            ids.skin,
-            ids.layout,
-            cfg.behavior,
-            cfg.weapon_sheet,
-            cfg.emote_sheet,
-            cfg.particle_sheet,
-            ids.hue,
-            ids.key_fill,
-            ids.key_fill_pressed,
-            ids.key_border,
-            ids.key_text,
-            ids.frame_fill,
-            ids.key_radius,
-            ids.key_font_ratio,
-            ids.compact,
-            ids.key_size,
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}",
+            pet.skin,
+            vk.layout,
+            pet.behavior,
+            pet.weapon_sheet,
+            pet.emote_sheet,
+            pet.particle_sheet,
+            pet.hue_rotate,
+            pet.compact_keyboard,
+            vk.key_size,
+            vk.style,
+            overrides,
+            vk.opacity,
+            vk.highlight,
+            vk.press_sink,
+            vk.scale,
+            vk.border_width,
+            vk.hue_shift,
+            params_for_layout.is_some(),
+            params_for_layout,
+            vk.style_overrides,
+            self.behavior_root,
         );
-        // 生产路径加载成功必写 asset_key（组合串）；测试直接注入 skin 时 asset_key
-        // 为空、skin_id 是皮肤名——此时按旧口径早退，不覆盖测试注入的皮肤。
-        let test_injected =
-            self.asset_key.is_empty() && !self.skin_id.is_empty() && self.skin_id == ids.skin;
+        let test_injected = self.asset_key.is_empty()
+            && !self.skin_id.is_empty()
+            && self.skin_id == pet.skin;
         if self.skin.is_some() && (self.asset_key == key || test_injected) {
             return false;
         }
-        // 上次就是这个组合失败：不再每帧重试（负缓存）。换 id / 资产热更新会清掉。
         if self.skin.is_none() && self.failed_key == key {
             return false;
         }
+        let resolved = style::resolve_for_pet(vk);
+        let ids = modular::SkinIds {
+            skin: &pet.skin,
+            layout: &vk.layout,
+            hue: pet.hue_rotate,
+            style: resolved.style,
+            compact: pet.compact_keyboard,
+            key_size: resolved.unit.unwrap_or(vk.key_size as f32),
+        };
         let skin_id = if ids.skin.trim().is_empty() || ids.skin.starts_with('_') {
             // `_` 前缀是共享资源目录（`_shared`），不是皮肤——历史上配置里混进过
             // "_shared"，每帧重试刷屏 WARN 且键盘桌宠空白。直接回落随包出厂形象
             // （`sections::default_keyboard_pet_skin`，现为 twintri）。
+            "twintri"
+        } else if !actions::readable_asset_id(ids.skin) {
+            log::warn!("键盘桌宠皮肤名非法（按出厂皮肤回落）：{}", ids.skin);
             "twintri"
         } else {
             ids.skin
@@ -893,6 +1005,12 @@ impl KeyboardPetModule {
         // 旧的 `skin.json`（bongocat 图层式）格式已随键盘猫内容移除——桌宠是 DDNet 改版，
         // 皮肤只有"一张 PNG"这一种形态。
         let pet_root = Self::skin_root();
+        // 行为方案可被探针重定向到临时目录（见 `set_behavior_root`）；其余资产仍读
+        // 真实资产根。默认 `None` 时两者是同一个根。
+        let behavior_root = self
+            .behavior_root
+            .clone()
+            .unwrap_or_else(|| pet_root.clone());
         let loaded: Result<PartsSkin, String> = match modular::load(&pet_root, &ids) {
             Ok(Some(s)) => Ok(s),
             Ok(None) => Err(format!("缺 skins/{}.png（皮肤不存在）", ids.skin)),
@@ -915,19 +1033,14 @@ impl KeyboardPetModule {
                 self.asset_key = key;
                 // 换皮肤/换布局/换三类图集后旧位图的指针可能被复用，缓存整体作废。
                 self.paints.clear();
+                self.jelly_rot.borrow_mut().clear();
                 self.game_sheet.borrow_mut().take();
+                // 睡眠靠背武器位图烘自旧图集，key 又不含图集 id，必须一起作废。
+                self.sleep_weapon_bake.borrow_mut().take();
                 self.emote_sheet.borrow_mut().take();
                 self.particle_sheet.borrow_mut().take();
                 self.particles.borrow_mut().clear();
-                // 行为方案与皮肤同批重载；坏文件回退默认，不让桌宠黑屏。
-                self.behavior.set(behavior::load(&pet_root, &cfg.behavior));
-                // 情绪强度表与行为方案同源（同一 JSON 的 typing_emotion 段）。
-                self.typing_emotion
-                    .replace(behavior::load_typing_emotion(&pet_root, &cfg.behavior));
-                // 数据驱动动作与行为方案同源（同一个 `behaviors/<id>.json`），
-                // 换方案时一起换；缺 `actions` 就是空表。
-                self.actions
-                    .replace(actions::load(&pet_root, &cfg.behavior));
+                self.reload_behavior(cfg, &behavior_root);
                 self.dirty.set(true);
                 true
             }
@@ -937,8 +1050,32 @@ impl KeyboardPetModule {
                 self.skin_id.clear();
                 self.asset_key.clear();
                 self.failed_key = key;
+                // 皮肤缺失/损坏不能吞掉行为热更新：行为文件同属全局资产对账。
+                self.reload_behavior(cfg, &behavior_root);
                 false
             }
+        }
+    }
+
+    /// 行为方案/情绪强度表/动作表与皮肤解耦重载：坏文件回退默认，不让桌宠黑屏。
+    /// 外观字段变化也会走到这里，因此只有行为/动作内容真的变了才结束动作会话。
+    fn reload_behavior(&self, cfg: &Config, behavior_root: &std::path::Path) {
+        let pet = &cfg.keyboard_pet;
+        let behavior = behavior::load(behavior_root, &pet.behavior);
+        let typing_emotion = behavior::load_typing_emotion(behavior_root, &pet.behavior);
+        let loaded_actions = actions::load(behavior_root, &pet.behavior);
+        let signature = format!("{behavior:?}|{loaded_actions:?}");
+        let behavior_changed =
+            self.loaded_behavior_id.borrow().as_str() != pet.behavior.as_str()
+                || self.action_signature.borrow().as_str() != signature.as_str();
+        self.loaded_behavior_id.replace(pet.behavior.clone());
+        self.action_signature.replace(signature);
+        self.behavior.set(behavior);
+        self.typing_emotion.replace(typing_emotion);
+        // `Actions::replace` 会连 active 与冷却一起清零；外观变化重载时不能走它。
+        if behavior_changed {
+            self.actions.replace(loaded_actions);
+            self.reset_action_session();
         }
     }
 
@@ -946,6 +1083,12 @@ impl KeyboardPetModule {
     #[cfg(test)]
     pub(crate) fn mark_dirty_for_test(&mut self) {
         self.dirty.set(true);
+    }
+
+    /// 【仅测试】打开/关闭 jelly 旋转缓存实验（不读进程 env，避免并行测试互相干扰）。
+    #[cfg(test)]
+    pub(crate) fn set_jelly_rot_for_test(&self, on: bool) {
+        self.jelly_rot_on.set(on);
     }
 
     /// 外部（资产重扫）触发重载。
@@ -960,11 +1103,14 @@ impl KeyboardPetModule {
         // skin_key 只含 id+色相，同名文件替换时按 key 命中旧缓存，必须显式作废。
         self.emote_sheet.borrow_mut().take();
         self.game_sheet.borrow_mut().take();
+        // 武器图集换了，靠背睡的烘焙位图也失效（key 不含图集 id，必须显式清）。
+        self.sleep_weapon_bake.borrow_mut().take();
         self.particle_sheet.borrow_mut().take();
         self.particles.borrow_mut().clear();
         self.foot_rot.borrow_mut().take();
         self.hand.borrow_mut().take();
         self.paints.clear();
+        self.jelly_rot.borrow_mut().clear();
         self.dirty.set(true);
         true
     }
@@ -988,7 +1134,8 @@ impl KeyboardPetModule {
         // 攻击期间保持攻击武器不被轮换打断；攻击结束后的后摇缓冲内也不换——
         // 等开火/后坐/挥击收尾完整播完，再让 auto_weapon 槽位接管（用户实测
         // "榴弹炮后摇没结束就切成激光枪"）。打字/睡眠/钩锁只是不显示，槽位照常走。
-        if self.attack.borrow().is_none()
+        if !self.unarmed.get()
+            && self.attack.borrow().is_none()
             && self.now_ms.get() >= self.weapon_rot_lock_until.get()
         {
             let new_weapon = props::auto_weapon(self.now_ms.get());
@@ -1013,8 +1160,9 @@ impl KeyboardPetModule {
             // 按住期间持续续上滞留时钟：丢 KeyUp / 对账清键时也不会"松手即走"。
             self.kb_last_ms.set(now);
         }
-        let interacting =
-            typing_held || self.now_ms.get() - self.mouse_move_ms.get() < MOUSE_HAND_LINGER_MS;
+        // 纯光标移动只有完整反应档才算"要按键了/正在用鼠标"；其余档位不因此把桌宠
+        // 叫回或钉在键盘前（按键仍走 typing_held 的强信号）。
+        let interacting = typing_held || self.mouse_move_recalls();
         // 睡眠是最高优先级的休息态：只由真实键鼠输入（KeyUp/KeyDown 的 wake_up）
         // 或 JSON 强制 sleep 到期（expire_forced）唤醒。不再用 `actions.due` 唤醒——
         // 随机 emote 权重池 interval 恒 due，会把刚入睡的宠物立刻叫醒（永远睡不着）。
@@ -1022,6 +1170,7 @@ impl KeyboardPetModule {
         let recovering = now < self.recover_until.get();
         let mut ctx = self.action_ctx(now, interacting);
         ctx.idle_pose &= !recovering;
+        ctx.front_sit &= !recovering;
         ctx.standing = ctx.idle_pose && !self.resting_sit();
         ctx.can_play = !self.sleeping.get()
             && !recovering
@@ -1029,7 +1178,8 @@ impl KeyboardPetModule {
             // 打字坐姿（含松手后的滞留）不接游戏动作：手在键盘上，别掏武器。
             && self.action.get() != KeyboardPetAction::Type
             && self.attack.borrow().is_none()
-            && self.hook.borrow().is_none();
+            && self.hook.borrow().is_none()
+            && !self.punch_active();
         let step = self.actions.tick(now, &ctx);
         if step.ended {
             self.dirty.set(true);
@@ -1042,20 +1192,41 @@ impl KeyboardPetModule {
         if !self.sleeping.get() {
             if interacting {
                 // 真实键鼠输入 = 要按键了：键盘重新成为工作区，画回来（人正走回来/已到位）。
+                // 若正在正面坐着，输入立即叫停当前坐姿手势并起身，不让前坐姿态盖住走回/打字。
+                if self.front_sitting() {
+                    self.actions.stop();
+                    self.dirty.set(true);
+                }
+                self.front_sit_until.set(0.0);
                 self.free_roam.set(false);
                 self.tick_approach(now, dt, beh, recovering);
             } else {
                 self.approach.set(false);
+                // 正面坐着活动到期：收起前置姿态，站定后再交回常规决策（规则同睡醒/起立）。
+                let front_until = self.front_sit_until.get();
+                if front_until > 0.0 && now >= front_until {
+                    self.front_sit_until.set(0.0);
+                    self.begin_recover(now, STAND_MS);
+                    self.stood_for_decision.set(true);
+                    self.decide_ms.set(now + STAND_MS);
+                }
+                let front_active = self.front_sitting();
                 // 打字 → 游戏动作也要过渡：松手后保持坐姿「活动等待」秒
                 // （面板可调，默认/最低 5s、最高 30s），到点先起立站定 `STAND_MS`，
                 // 再交给常规抽签（用户口径：别一松手就走）。
                 let linger_ms = self.wander_wait_ms.get();
                 let typing = self.action.get() == KeyboardPetAction::Type;
                 let lingering = typing && now - self.kb_last_ms.get() < linger_ms;
+                // 零概率且无动作表 = 纯数据定义的「仅打字」：活动等待照常收尾，之后不抽任何活动，
+                // 原地待机/旁观坐姿；不会周期性起立。活动等待仍由 Tee 形象的滑条决定。
+                let inert = beh.activity_weight() == 0 && !self.actions.has_clips();
+                if inert { self.stood_for_decision.set(false); self.sit_allowed.set(true); }
                 if typing && !lingering {
                     self.begin_recover(now, STAND_MS);
-                    self.stood_for_decision.set(true);
-                    self.decide_ms.set(now + STAND_MS);
+                    if !inert {
+                        self.stood_for_decision.set(true);
+                        self.decide_ms.set(now + STAND_MS);
+                    }
                 }
                 if !lingering
                     && self.jump_start.get() > 0.0
@@ -1065,9 +1236,12 @@ impl KeyboardPetModule {
                     self.action.set(KeyboardPetAction::Idle);
                 }
                 if !lingering
+                    && !inert
+                    && !front_active
                     && now >= self.decide_ms.get()
                     && !recovering
                     && !self.actions.is_active(now)
+                    && !self.punch_active()
                     // 强制坐姿有效期内不能被常规决策当成“空闲坐”打断；
                     // 到点由 expire_forced 先进入站起恢复。
                     && self.force_sit_until.get() <= now
@@ -1273,7 +1447,9 @@ impl KeyboardPetModule {
             *self.jelly.borrow_mut() = jelly::JellyState::new();
             jelly::JellyDeform::default()
         } else {
-            let speed = speed.clamp(0.5, 10.0);
+            // 量程与面板共用 KEYBOARD_PET_JELLY_SPEED_RANGE（上限 20），不能更窄：
+            // 旧 10.0 让 11~20 全成死区。
+            let speed = speed.clamp(KEYBOARD_PET_JELLY_SPEED_RANGE.0, KEYBOARD_PET_JELLY_SPEED_RANGE.1);
             let duration_cfg = jelly::DEFAULT_DURATION_CFG / speed;
             self.jelly.borrow_mut().update(
                 (vx, vy),
@@ -1296,6 +1472,12 @@ impl KeyboardPetModule {
     /// **不进打字频率窗口**：光标移动每秒可产生几十条，混进 `key_times` 会把"鼠标
     /// 划过"误判成狂敲——连击里程碑刷 `music` 表情、auto 表情也会跳 angry。
     fn note_activity(&self) {
+        // 键鼠输入打断「正面坐着」：连同正在播的前坐手势一起停掉并标脏收尾，
+        // 否则 renderer 仍会因 active hand tracks 把人物按在前坐姿态上直到动作自然结束。
+        if self.front_sitting() && self.actions.stop() {
+            self.dirty.set(true);
+        }
+        self.front_sit_until.set(0.0);
         if self.sleeping.get() {
             self.wake_up(self.now_ms.get());
         }
@@ -1311,6 +1493,7 @@ impl KeyboardPetModule {
     /// 从睡眠/坐姿恢复：先站定 [`WAKE_MS`] / [`STAND_MS`]，再允许走/打字/执行动作。
     /// 用户口径：不要瞬切复位；先恢复状态，需要位置的动作再走回中央。
     fn begin_recover(&self, now: f64, ms: f64) {
+        self.front_sit_until.set(0.0);
         self.recover_until
             .set((now + ms).max(self.recover_until.get()));
         self.force_sit_until.set(0.0);
@@ -1328,6 +1511,7 @@ impl KeyboardPetModule {
             return;
         }
         self.sleeping.set(true);
+        self.front_sit_until.set(0.0);
         // 连续觉（醒来后无输入又睡）延续上一觉武器方案；首次入睡随机。
         let picked = self.decide_sleep_weapon(&beh, now);
         self.sleep_weapon.set(picked);
@@ -1380,69 +1564,17 @@ impl KeyboardPetModule {
 
     /// 触发判定用的上下文；`can_play` 由调用方按当前状态补齐。
     fn action_ctx(&self, now: f64, interacting: bool) -> actions::Ctx {
-        let idle_pose = !interacting && self.action.get() == KeyboardPetAction::Idle;
+        let front = self.front_sitting() && !interacting;
+        // 正面坐着是专门的静坐活动：此时不再接普通 Idle 抽签（攻击/钩锁要 standing 也过不了），
+        // 只有 trigger=="sit_front" 的挥挥手/伸伸懒腰能借 front_sit 进池子。
+        let idle_pose = !interacting && self.action.get() == KeyboardPetAction::Idle && !front;
         actions::Ctx {
             idle_ms: now - self.last_activity.get(),
             idle_pose,
             standing: idle_pose && !self.resting_sit(),
+            front_sit: front,
             can_play: false,
         }
-    }
-
-    /// 执行一条 JSON 动作的语义部分（关键帧部分已由 `actions` 激活）。
-    fn apply_fired(&self, now: f64, f: &actions::Fired) {
-        match &f.op {
-            // ★ 攻击/钩锁是"离开键盘去活动"的动作：从这一刻起键盘就收起
-            // （钩锁会把人带到天花板、落地还留在那边，忍者突进会真跑出去——
-            // 键盘这时候留在原地纯属穿帮）。见 `free_roam` / `keyboard_visible`。
-            Some(actions::Op::Attack { weapon: _ }) => {
-                // ★ 开火一律用当前手上武器（2026-12-12 用户口径）：动作表里 attack
-                // 条目虽带 weapon 字段（老配置兼容），但忽略它——否则抽中"attack+laser"
-                // 会让拿着刀的人物瞬间变激光开火，还跳过切枪旋转。当前是什么武器就
-                // 开什么火（刀突进/榴弹爆炸/激光射线），start_attack(None) 取 held_weapon。
-                self.start_attack(None);
-                self.free_roam.set(true);
-            }
-            Some(actions::Op::Hook) => {
-                self.start_hook();
-                self.free_roam.set(true);
-            }
-            Some(actions::Op::Emote(e)) => self.play_emote(*e),
-            Some(actions::Op::Eyes { state }) => {
-                let until = if f.duration_ms > 0.0 {
-                    now + f.duration_ms
-                } else {
-                    FOREVER
-                };
-                *self.eye_override.borrow_mut() = Some((state.clone(), until));
-            }
-            Some(actions::Op::Sit) => {
-                let until = if f.duration_ms > 0.0 {
-                    now + f.duration_ms
-                } else {
-                    FOREVER
-                };
-                self.force_sit_until.set(until);
-                self.recover_until.set(0.0);
-                self.stood_for_decision.set(false);
-                self.action.set(KeyboardPetAction::Idle);
-            }
-            Some(actions::Op::Sleep) => {
-                let until = if f.duration_ms > 0.0 {
-                    now + f.duration_ms
-                } else {
-                    FOREVER
-                };
-                let beh = self.behavior.get();
-                self.enter_sleep(now, beh);
-                self.force_sleep_until.set(until);
-            }
-            None => {}
-        }
-        if let Some(e) = f.emote {
-            self.play_emote(e);
-        }
-        self.dirty.set(true);
     }
 
     /// 交互中：先恢复（醒来/起立），再走回中央，最后才进入打字坐姿。
@@ -1551,34 +1683,46 @@ impl KeyboardPetModule {
         drop(q);
         let cps = burst as f64 / (window / 1000.0);
 
-        // 频率命中强度档 → 抽符号。独立节流槽（与撞墙/hover 分开）。
-        // ★ 强度升级破例：命中强度 > 上次强度时无视 cooldown 立即出符号——
-        // 否则"首次低频占住槽→升到高频仍被 4s 节流挡住"会让愤怒永远出不来。
+        // 频率命中强度档 → 抽符号。独立节流槽（与撞墙 Oop 分开）。
+        // ★ 表情间隔（2026-12-20 用户反馈"按键时表情太频繁"）：以"上一次真正播出"为基准，
+        //   `gap = now - last`：
+        //   - 普通触发（同档/降档）：必须 gap > cooldown_ms（默认 10s）；
+        //   - 强度升级：旧版完全无视冷却，一次连击能连冒 4~5 个表情；现在只允许提前到
+        //     gap >= escalate_min_gap_ms（默认 3s），不能早于这个最短升级间隔；
+        //   - 空闲首键的惊讶特权同样受完整冷却约束（不再每停 1.5s 就来一次感叹号）。
+        //   被闸门挡下时不更新 last_intensity/last：等下一次真正播出后再重新记账。
         // ★ 档内抽签熵：boot_seed（跨启动不同）+ 触发序号（同毫秒连抽不同）。
-        //   修复"每次启动后首次抽签几乎恒同一枚"——now 是进程相对毫秒，启动后
-        //   开始打字的时刻相近，纯 now 哈希的结果也就相近。分档/邻档溢出口径不变。
         let seq = self.emote_seq.get();
         self.emote_seq.set(seq.wrapping_add(1));
         let rng = actions::roll_u64(now, SURPRISE_IDLE_MS as usize)
             ^ actions::roll_u64(self.boot_seed.get() as f64, seq as usize);
+        let gap = now - self.emote_last_angry.get();
         if let Some((emote, intensity)) = te.pick(cps, rng) {
-            // ★ 空闲后首键的"惊讶"特权：命中困倦档（强度1）且距上次活动够久时，
-            // 用感叹号替代困倦符号——被惊动比打瞌睡更贴切；一旦频率升级到强度2+
-            // 就交给强度表（频率优先于惊讶，避免连敲时只剩惊讶脸）。
+            // ★ 空闲后首键的"惊讶"：命中困倦档（强度1）且距上次活动够久时用感叹号替代
+            // 困倦符号。也必须等完整冷却结束（gap > cooldown_ms），否则安静打字时的短暂停顿
+            // 会每隔一两秒就冒一次感叹号。
             if surprised && intensity <= 1 {
-                self.play_emote(emote::Emote::Exclamation);
+                if gap > te.cooldown_ms {
+                    self.emote_last_angry.set(now);
+                    self.emote_last_intensity.set(intensity);
+                    self.play_emote(emote::Emote::Exclamation);
+                }
                 return;
             }
             let escalated = intensity > self.emote_last_intensity.get();
-            if escalated || now - self.emote_last_angry.get() > te.cooldown_ms {
+            let allowed = gap > te.cooldown_ms
+                || (escalated && gap >= te.escalate_min_gap_ms);
+            if allowed {
                 self.emote_last_angry.set(now);
                 self.emote_last_intensity.set(intensity);
                 self.play_emote(emote);
-                return;
             }
+            return;
         }
-        // 强度表没命中（表空/阈值错乱）时的兜底：空闲后首键惊讶。
-        if surprised {
+        // 强度表没命中（表空/阈值错乱）时的兜底：空闲后首键惊讶（同样受完整冷却约束）。
+        if surprised && gap > te.cooldown_ms {
+            self.emote_last_angry.set(now);
+            self.emote_last_intensity.set(1);
             self.play_emote(emote::Emote::Exclamation);
         }
     }
@@ -1746,10 +1890,8 @@ impl KeyboardPetModule {
             }
         }
         let root = Self::skin_root();
-        let id = self.weapon_sheet_id.borrow();
-        let id = if id.is_empty() { "default" } else { id.as_str() };
-        let path = root.join("weapons").join(format!("{id}.png"));
-        let loaded = props::GameSheet::load(&path).map(Rc::new);
+        let path = Self::sheet_path(&root, "weapons", &self.weapon_sheet_id.borrow());
+        let loaded = path.and_then(|p| props::GameSheet::load(&p)).map(Rc::new);
         *self.game_sheet.borrow_mut() = Some(loaded.clone());
         loaded
     }
@@ -1763,10 +1905,10 @@ impl KeyboardPetModule {
             }
         }
         let root = Self::skin_root();
-        let id = self.particle_sheet_id.borrow();
-        let id = if id.is_empty() { "default" } else { id.as_str() };
-        let path = root.join("particles").join(format!("{id}.png"));
-        let loaded = particles::ParticleSheet::load(&path).map(Rc::new);
+        let path = Self::sheet_path(&root, "particles", &self.particle_sheet_id.borrow());
+        let loaded = path
+            .and_then(|p| particles::ParticleSheet::load(&p))
+            .map(Rc::new);
         *self.particle_sheet.borrow_mut() = Some(loaded.clone());
         loaded
     }
@@ -1902,6 +2044,7 @@ impl KeyboardPetModule {
         let sleep_hold =
             self.sleeping.get() && self.sleep_weapon.get() == tee::SleepWeapon::Hold;
         (sleep_hold || !self.sleeping.get())
+            && !self.unarmed.get()
             && self.action.get() != KeyboardPetAction::Type
             && self.hook_now().is_none()
     }
@@ -1927,10 +2070,8 @@ impl KeyboardPetModule {
             }
         }
         let root = Self::skin_root();
-        let id = self.emote_sheet_id.borrow();
-        let id = if id.is_empty() { "default" } else { id.as_str() };
-        let path = root.join("emotes").join(format!("{id}.png"));
-        let loaded = emote::EmoteSheet::load(&path).map(Rc::new);
+        let path = Self::sheet_path(&root, "emotes", &self.emote_sheet_id.borrow());
+        let loaded = path.and_then(|p| emote::EmoteSheet::load(&p)).map(Rc::new);
         *self.emote_sheet.borrow_mut() = Some(loaded.clone());
         loaded
     }
@@ -1989,6 +2130,19 @@ impl KeyboardPetModule {
         self.skin.is_some()
     }
 
+    /// 当前布局里有没有滚轮键帽（`WheelUp`/`WheelDown`）：供帧门的滚轮武装判据用，
+    /// 与虚拟键盘 `wants_wheel` 同口径——没有滚轮键帽就不用转发滚轮事件。
+    pub fn wants_wheel(&self) -> bool {
+        self.skin
+            .as_ref()
+            .and_then(|s| s.kb_layout.as_ref())
+            .is_some_and(|kb| {
+                kb.keys
+                    .iter()
+                    .any(|k| matches!(k.code, crate::core::events::KeyCode::WheelUp | crate::core::events::KeyCode::WheelDown))
+            })
+    }
+
     /// 光标相对上次询问是否移动过（边沿触发，供帧门用）。
     pub fn cursor_moved(&self, x: f32, y: f32) -> bool {
         let last = self.demand_cursor.get();
@@ -2018,7 +2172,7 @@ impl KeyboardPetModule {
         if self.attack.borrow().is_some() && skin.eyes.contains_key("angry") {
             return "angry".to_string();
         }
-        // 事件联动覆盖（惊讶/愤怒/开心/hover）：优先级低于 JSON 动作的 `eye_override`，
+        // 事件联动覆盖（惊讶/愤怒/开心）：优先级低于 JSON 动作的 `eye_override`，
         // 但高于模式结果——否则默认的 fixed+normal 会把所有按键事件的表情都吃掉。
         let react = self.reactive_eye.borrow().clone();
         if let Some((state, until)) = react {
@@ -2105,7 +2259,7 @@ impl KeyboardPetModule {
         // 摆动/淡出全被跳过——dirty 边沿只能保证第一帧被画出来。
         if let Some((_, start)) = *self.emote_play.borrow() {
             if (0.0..emote::EMOTE_DURATION_MS).contains(&(self.now_ms.get() - start)) {
-                wake = Some(wake.map_or(33, |w| w.min(33)));
+                wake = Some(wake.map_or(ANIM_FRAME_MS, |w| w.min(ANIM_FRAME_MS)));
             }
         }
         // 紧凑按键气泡：上浮 + 淡出是连续动画，存活期间必须补帧（同表情的理由）。
@@ -2115,12 +2269,12 @@ impl KeyboardPetModule {
             .iter()
             .any(|(_, t)| self.now_ms.get() - *t < self.bubble_life_ms.get())
         {
-            wake = Some(wake.map_or(33, |w| w.min(33)));
+            wake = Some(wake.map_or(ANIM_FRAME_MS, |w| w.min(ANIM_FRAME_MS)));
         }
         // 睡眠中 zzz 上飘动画：250ms 一帧（直到被输入唤醒）。★ 不能无条件 250：
-        // zzz 本身是 2 秒官方表情（浮起/摆动/淡出），emote 分支刚算出的 33ms
-        // 连续帧需求会被这里覆盖——睡眠动画只剩 8 帧，摆动/淡出全被跳过。
-        // 取两者较小值：无表情时仍是 250ms 低频，有表情时 33ms 连续补帧。
+        // zzz 本身是 2 秒官方表情（浮起/摆动/淡出），emote 分支刚算出的 16ms
+        // 连续帧需求会被这里覆盖——睡眠动画只剩几帧，摆动/淡出全被跳过。
+        // 取两者较小值：无表情时仍是 250ms 低频，有表情时沿用 ANIM_FRAME_MS 连续补帧。
         if self.sleeping.get() {
             return Some(wake.map_or(250, |w| w.min(250)));
         }
@@ -2141,7 +2295,7 @@ impl KeyboardPetModule {
                 // 只剩 500ms 心跳，回弹会卡成几帧幻灯片（同 emote 浮起的理由）。
                 || self.jelly_deform.get().is_active()
             {
-                return Some(33);
+                return Some(ANIM_FRAME_MS);
             }
             // 空闲静止也要为下一次眨眼醒来；clamp 的 500ms 上限是空闲续帧心跳——
             // 眨眼间隙里也要推进 2s 行为抽签（闲逛/攻击/钩锁都由它触发）。报 None
@@ -2206,8 +2360,9 @@ impl KeyboardPetModule {
     /// 不是 `char_count×0.62em`：后者把 i/f/t 这类窄字母也按 0.62em 算，"shift" 五字母
     /// 的估宽远超实际墨宽，左右留白比单字母 "a" 明显多（用户 2026-12-11 实测）。
     /// 空格 ␣ 是自绘图形无字体 advance，按一个字符宽计。
-    fn bubble_cap_width(label: &str, font: f32) -> f32 {
-        let cap_h = font * 1.4;
+    /// ★ 留白跟 `cap_h`（整体倍率）走而不是字号：气泡放大时文字两侧留白同比变宽，
+    /// 字号仍独立决定文案宽；最小宽 `cap_h×1.1` 保证极窄文案也有可读胶囊。
+    fn bubble_cap_width(label: &str, font: f32, cap_h: f32) -> f32 {
         let text_w = if label == "␣" {
             font * 0.62
         } else {
@@ -2224,76 +2379,63 @@ impl KeyboardPetModule {
         (font * 0.62 * pop, font * 0.50 * pop, font * 0.09 * pop)
     }
 
-
-    /// 「活动宽度」→ 人物**单侧**活动范围（场景 px）。
-    ///
-    /// 单位 = 人物可见宽度（tee 身高的一半，约一个身子宽）；再按场景宽留出人物自身
-    /// 宽度，别走到窗外。`tick` 与直播信封（`record_live_env`）共用这一份口径——
-    /// 各写一遍必然漂移，而且信封在首帧（tick 还没跑过）就会算错、让窗子抖一下。
+    /// 「活动宽度」→ 人物**单侧**活动范围（场景 px）。单位 = 人物可见宽度的一半。
+    /// 旧上限 `scene_w/2 - pet_w/2`（≈256）比出厂 3×pet_w(100)=300 还小 ⇒ 滑条过半全
+    /// 被截成 256（用户报"不起作用"）。现取 `scene_w`：1..6 单调有效，7..10 在画布边缘
+    /// 收口——再放宽会把人物送出屏幕。探出画布的部分由取景包络包住；tick 与信封
+    /// 共用本函数，避免各写一遍漂移。
     fn activity_range_of(cfg: &crate::core::config::KeyboardPetSettings, scene_w: f32) -> f32 {
         let pet_w = TEE_BASE_PX * cfg.pet_scale.clamp(0.5, 5.0) * 0.5;
-        let half = (scene_w / 2.0 - pet_w * 0.5).max(0.0);
         let want = cfg.activity_width.clamp(1.0, 10.0) * pet_w;
-        want.min(half)
+        want.min(scene_w.max(pet_w))
     }
 
     /// 目标矩形：按配置的角与宽度占比贴边。
-    fn dest_rect(&self, cfg: &crate::core::config::KeyboardPetSettings) -> Rect {        // 用 `scene`（高随键盘布局长高），不是部件坐标基准 `canvas`。
-        let Some(skin) = &self.skin else {
-            return Rect::ZERO;
-        };
-        let (cw, ch) = skin.scene;
-        if cw == 0 || ch == 0 {
-            return Rect::ZERO;
-        }
-        let sw = self.screen.w.max(1) as f32;
-        let sh = self.screen.h.max(1) as f32;
-        let pct = cfg.width_pct.clamp(5.0, 100.0) / 100.0;
-        let w = (sw * pct).round().max(16.0);
-        let h = (w * ch as f32 / cw as f32).round().max(16.0);
-        let m = cfg.margin.max(0) as f32;
-        // 偏移（占屏幕宽/高的百分比，-25~25）：placement 定锚点，偏移再平移。
-        let ox = sw * cfg.offset_x_pct.clamp(-25.0, 25.0) / 100.0;
-        let oy = sh * cfg.offset_y_pct.clamp(-25.0, 25.0) / 100.0;
-        let placement = cfg.placement.as_str();
-        let x = if placement.ends_with("right") {
-            self.screen.x as f32 + sw - w - m
-        } else {
-            self.screen.x as f32 + m
-        };
-        let y = if placement.starts_with("bottom") {
-            self.screen.y as f32 + sh - h - m
-        } else {
-            self.screen.y as f32 + m
-        };
-        Rect::new((x + ox).round(), (y + oy).round(), w, h)
-    }
-
     /// 桌宠内容占用的**屏幕**矩形（物理像素，虚拟桌面坐标）。
     ///
     /// 覆盖层窗口缩到这块时（见 `runtime::overlay` 的「覆盖层按内容区域缩放」），
     /// 桌宠与按键气泡必须**完整**落在窗内，否则会被裁掉。余量按三部分给：
     ///
-    /// - **气泡向上冒的那一列**（最多 [`BUBBLE_MAX`] 颗，逐槽抬高 + 一路上浮）；
+    /// - **气泡向上冒的那一列**（最多 `config_bubble_max(cfg)` 颗，逐槽抬高 + 一路上浮）；
     /// - **3D 视角下部件的投影溢出**（投影按场景包围盒 fit 进目标矩形，
     ///   但部件本身可能探出场景矩形一点点）；
     /// - 抗锯齿的一两像素。
     ///
     /// 返回 `None` = 桌宠没有内容（皮肤没载入 / 目标矩形退化）→ 调用方应保持整窗。
-    pub fn content_bounds(
-        &self,
-        cfg: &crate::core::config::KeyboardPetSettings,
-    ) -> Option<ScreenRect> {
+    pub fn content_bounds(&self, cfg: &Config) -> Option<ScreenRect> {
         let dest = self.dest_rect(cfg);
+        let pet = &cfg.keyboard_pet;
         if dest.w <= 0.0 || dest.h <= 0.0 {
             return None;
         }
         let m = CONTENT_MARGIN_PX as f32;
-        let top = Self::bubble_stack_height(cfg) + m;
-        let x0 = (dest.x - m).floor() as i32;
+        // 竖排（右/左）从上方冒整列 → 上沿留整列高度；下方横排不占上沿，气泡带在下沿之外。
+        let bottom_bubbles = pet.bubble_placement.is_bottom();
+        let top = if bottom_bubbles {
+            m
+        } else {
+            bubble_stack_height(pet) + m
+        };
+        // ★ 横向余量必须覆盖人物的**全部活动范围**：`wander_x` 被 clamp 在
+        // ±activity_range（场景单位），换算到屏幕是 `act × scale`；旧版这里只留固定
+        // 96px，活动宽度一调大人物走到边界就被覆盖层裁掉（用户报"活动时图像被截断"）。
+        let scale = dest.w / (self.scene_w() as f32).max(1.0);
+        let act = Self::activity_range_of(pet, self.scene_w() as f32);
+        let pet_half = TEE_BASE_PX * pet.pet_scale.clamp(0.5, 5.0) * 0.5 * scale;
+        let side = (act * scale + pet_half + m).max(m);
+        let x0 = (dest.x - side).floor() as i32;
         let y0 = (dest.y - top).floor() as i32;
-        let x1 = (dest.x + dest.w + m).ceil() as i32;
-        let y1 = (dest.y + dest.h + m).ceil() as i32;
+        let x1 = (dest.x + dest.w + side).ceil() as i32;
+        // 下方横排：整组已为气泡带常驻上移（见 dest_rect），覆盖层下沿把这行带一并包住。
+        let bubble_band = if bottom_bubbles
+            && bubbles_enabled(pet)
+            && self.skin.as_ref().and_then(|s| s.kb_layout.as_ref()).is_some()
+        {
+            bubble_row_height(pet)
+        } else {
+            0.0
+        };
+        let y1 = (dest.y + dest.h + m + bubble_band).ceil() as i32;
         // 裁到虚拟桌面：窗外的内容本来就看不见，裁掉能少占后备缓冲。
         let sx1 = self.screen.x + self.screen.w;
         let sy1 = self.screen.y + self.screen.h;
@@ -2324,178 +2466,12 @@ impl KeyboardPetModule {
     /// 尺寸由 `draw_parts` 按同一份绘制几何记录（跳跃 / 表情 / 走动 / 气泡全算进去，
     /// 取最坏值 ⇒ 逐帧稳定）。还没画过第一帧时退回 `content_bounds`——宁可大一点，
     /// 也不要在首帧把人物裁掉。
-    pub fn live_content_bounds(
-        &self,
-        cfg: &crate::core::config::KeyboardPetSettings,
-    ) -> Option<ScreenRect> {
+    pub fn live_content_bounds(&self, cfg: &Config) -> Option<ScreenRect> {
         match self.live_env.get() {
             Some(r) => Some(r),
             None => self.content_bounds(cfg),
         }
     }
-
-    /// 按键气泡那一列最多往上冒多高（**屏幕 px**）。
-    ///
-    /// 与 [`Self::draw_bubbles`] 同一套参数：胶囊高 = 字号 × 1.4，槽间隔 = 胶囊高 × 1.3，
-    /// 同时存活 [`BUBBLE_MAX`] 颗，最上那颗还要再上浮 `胶囊高 × 0.9`，自身半高 `胶囊高 / 2`。
-    /// 气泡的横向被钳回目标矩形内（见 `draw_bubbles`），所以只有**竖直**方向要留余量。
-    fn bubble_stack_height(cfg: &crate::core::config::KeyboardPetSettings) -> f32 {
-        let bubble_px = if cfg.bubble_font > 0.0 {
-            cfg.bubble_font
-        } else {
-            20.0
-        };
-        let font = bubble_px.max(10.0);
-        let cap_h = font * 1.4;
-        let slot_step = cap_h * 1.3;
-        (BUBBLE_MAX as f32 - 1.0) * slot_step + cap_h * 0.9 + cap_h * 0.5
-    }
-
-    /// 键盘板是否该画：只有"真在用键盘"的状态才画（打字 / 松手后的滞留 / 站在键盘前待机）。
-    ///
-    /// 判定不挂在 `action` 上，而是挂在 [`Self::free_roam`] 上——它一旦因为抽到走动/跑/跳/
-    /// 攻击/钩锁而置真，就一直粘着，中间无论跳起来、落地站着还是坐下都不再让键盘回来；
-    /// 只有真实键鼠输入（`interacting`）才把它清掉。`Wander/Run/Jump` 再兜一层，保证
-    /// "正走回键盘"的途中也不画（那时人还没到位，摆一块键盘在面前是割裂的）。
-    fn keyboard_visible(&self) -> bool {
-        // ★ 键盘只在"打字工作态"出现——非按键状态一律收起（2026-12-12 用户口径）。
-        // 睡眠/旁观/走动/跑跳/攻击/钩锁都不该有键盘；之前只看 free_roam+action，
-        // 睡眠时 action=Idle 且 wander_x=0 → 键盘仍显示，用户实测 sleep_back 方案发现。
-        if self.sleeping.get() || self.free_roam.get() {
-            return false;
-        }
-        // 人还没回到键盘前（wander_x 偏离中心）也别画，避免往回走途中闪键盘。
-        if self.wander_x.get().abs() > APPROACH_EPS {
-            return false;
-        }
-        // 只有打字态（含松手滞留）或鼠标活跃才算工作态；旁观/坐姿待机不画键盘。
-        self.action.get() == KeyboardPetAction::Type || self.typing_held() || self.mouse_hand_active()
-    }
-
-    /// 第一大类"旁观坐姿"：无键鼠交互超过 [`SIT_AFTER_MS`] 且行为停在 Idle。
-    /// 睡眠一律坐着打盹（比站着睡自然）；走动/跑动/跳跃/打字都不坐。
-    /// 这是**只属于第一大类**的姿态，与第二大类键盘桌宠的轴对称坐姿无关。
-    fn resting_sit(&self) -> bool {
-        let now = self.now_ms.get();
-        // 恢复期先站着：醒来/起立的那几帧不算坐。
-        if now < self.recover_until.get() {
-            return false;
-        }
-        // 为下一次决策刚站起来：决策落地前不再坐下（否则"站 300ms 又坐"死循环）。
-        if self.stood_for_decision.get() {
-            return false;
-        }
-        // JSON 强制坐姿：`FOREVER` 表示一直坐到有输入（由 `begin_recover` 清掉）。
-        let forced = self.force_sit_until.get();
-        if forced > 0.0 && now < forced {
-            return true;
-        }
-        if self.jump_start.get() > 0.0 {
-            return false;
-        }
-        // 攻击/钩锁是主动作，必须站着做。
-        if self.attack.borrow().is_some() || self.hook.borrow().is_some() {
-            return false;
-        }
-        if self.sleeping.get() {
-            return true;
-        }
-        if self.typing_held() || self.mouse_hand_active() {
-            return false;
-        }
-        matches!(self.action.get(), KeyboardPetAction::Idle)
-            && self.sit_allowed.get()
-            && self.now_ms.get() - self.last_activity.get() > SIT_AFTER_MS
-    }
-
-    /// 是否闭眼（把普通眼睛压扁到 15%）。
-    ///
-    /// 官方口径：**AFK / 旁观者用 `EMOTE_BLINK`**（`players.cpp:1044`、`menus_browser.cpp:1349`
-    /// 的 `m_Afk ? EMOTE_BLINK : EMOTE_NORMAL`），而 blink 的实现是**压扁普通眼睛**
-    /// （`render.cpp:554`：`h = Emote == EMOTE_BLINK ? BaseSize * 0.15f : EyeScale`），
-    /// 不是换成 `happy`/`dead` 之类另一张表情图。
-    ///
-    /// 桌宠对应三种情形：睡眠、旁观坐姿（= 游戏 AFK 的 sit 动画）、主动眨眼。
-    fn eyes_closed(&self) -> bool {
-        self.sleeping.get() || self.resting_sit() || self.now_ms.get() < self.blink_until.get()
-    }
-
-    /// 按键归哪只手（KuroCat `mousingNow ? R : (键在屏幕左 ? L : R)`）：
-    /// 鼠标活跃 → 右手(1)；否则按可见中心 x 相对键盘板中线分左(0)/右(1)。
-    /// 翻转后的可见中心 = `kb_x + kb.width - (rect.x + rect.w/2)`，与落键锚点同口径。
-    fn hand_side_for(&self, code: &str) -> usize {
-        let Some(skin) = self.skin.as_ref() else {
-            return 1;
-        };
-        let Some(kb) = skin.kb_layout.as_ref() else {
-            return 1;
-        };
-        if self.mouse_hand_active() {
-            return 1;
-        }
-        let kb_x = (skin.scene.0 as f32 - kb.width) / 2.0;
-        let mid = kb_x + kb.width / 2.0;
-        kb.keys
-            .iter()
-            .find(|k| k.held_name.as_deref() == Some(code))
-            .map_or(1, |k| {
-                let visible_x = kb_x + kb.width - (k.rect.x + k.rect.w / 2.0);
-                if visible_x < mid { 0 } else { 1 }
-            })
-    }
-
-    /// 右手是否"正在用鼠标"：按着鼠标键，或光标在 [`MOUSE_HAND_LINGER_MS`] 内动过。
-    fn mouse_hand_active(&self) -> bool {
-        if self
-            .held
-            .keys()
-            .any(|n| n.starts_with("Mouse") && self.on_board(n))
-        {
-            return true;
-        }
-        self.now_ms.get() - self.mouse_move_ms.get() < MOUSE_HAND_LINGER_MS
-    }
-
-    /// 这个键名是否出现在**当前键盘板**上。
-    ///
-    /// 桌宠只对"键盘里真实画出来的键"负责：布局没设 R 却按了 R，键帽不会高亮，
-    /// 手也没地方落，不该算键盘事件（不能把人叫回来打字）。
-    /// 皮肤 / 布局缺失时分不清"键盘内"，退回老口径全部算——宁可多响应，不要失联。
-    fn on_board(&self, name: &str) -> bool {
-        match self.skin.as_ref().and_then(|s| s.kb_layout.as_ref()) {
-            Some(kb) => kb.keys.iter().any(|k| k.held_name.as_deref() == Some(name)),
-            None => true,
-        }
-    }
-
-    /// 是否按着**键盘板上**的键（布局里没有的键不算）。
-    fn typing_held(&self) -> bool {
-        self.held
-            .iter()
-            .any(|(name, (_, n))| *n > 0 && self.on_board(name))
-    }
-
-    /// 当前三维视角（度）。整场景共用：人物与键盘同步旋转。
-    ///
-    /// 紧凑样式给一个默认俯视角——KuroCat 那种立体观感主要来自相机俯视，
-    /// 光靠键帽台体在正视角下不够明显。只在用户三个角度**全为 0**（从未调过）时
-    /// 生效；用户一旦动过任一角度，完全尊重其配置，不悄悄覆盖。
-    fn view(&self, config: &Config) -> scene3d::View {
-        let s = &config.keyboard_pet;
-        let untouched = s.view_rot_x == 0.0 && s.view_rot_y == 0.0 && s.view_rot_z == 0.0;
-        let preset = if s.compact_keyboard && untouched {
-            COMPACT_DEFAULT_VIEW_X
-        } else {
-            0.0
-        };
-        scene3d::View {
-            rot_x: s.view_rot_x + preset,
-            rot_y: s.view_rot_y,
-            rot_z: s.view_rot_z,
-        }
-        .clamped()
-    }
-
 
     /// 本模块当前**持有的位图像素字节**（内存归因用，见 `runtime::mem_stats`）。
     ///
@@ -2563,13 +2539,17 @@ impl KeyboardPetModule {
         }
 
         out.paints = self.paints.bytes();
+        // jelly 旋转缓存按物理尺寸预烘，与 paints 同属绘制期位图，一并计入内存归因。
+        out.paints = out
+            .paints
+            .saturating_add(self.jelly_rot.borrow().bytes());
         out
     }
 }
 
 impl Module for KeyboardPetModule {
     fn enabled(&self, config: &Config) -> bool {
-        config.keyboard_pet.enabled
+        config.pet_layer_active()
     }
 
     /// 关掉桌宠的那一刻释放独占的烘焙位图。与 [`Self::reload_assets`] 清同一批字段
@@ -2585,15 +2565,17 @@ impl Module for KeyboardPetModule {
         self.failed_key.clear();
         self.emote_sheet.borrow_mut().take();
         self.game_sheet.borrow_mut().take();
+        self.sleep_weapon_bake.borrow_mut().take();
         self.particle_sheet.borrow_mut().take();
         self.particles.borrow_mut().clear();
         self.foot_rot.borrow_mut().take();
         self.hand.borrow_mut().take();
         self.paints.clear();
+        self.jelly_rot.borrow_mut().clear();
     }
 
     fn tick(&mut self, _tick: &Tick, config: &Config, input: &Option<InputEvent>) {
-        if !config.keyboard_pet.enabled {
+        if !config.pet_layer_active() {
             // 与虚拟键盘同口径：关闭期间把交互状态清干净。否则"按着键时关掉、过几分钟
             // 再打开"会看到幽灵按键：held 残留 → 图层手停在按下帧、next_change_ms 空转、
             // sleeping 卡在睡眠态（唤醒只能等下一次真实输入）。
@@ -2625,16 +2607,27 @@ impl Module for KeyboardPetModule {
                 self.approach.set(false);
                 self.stood_for_decision.set(false);
                 self.force_sit_until.set(0.0);
+                self.front_sit_until.set(0.0);
                 self.force_sleep_until.set(0.0);
                 *self.eye_override.borrow_mut() = None;
+                self.wheel_pulse_until
+                    .set([f64::NEG_INFINITY, f64::NEG_INFINITY]);
+                self.move_dir.set((0.0, 0.0));
                 self.dirty.set(true);
             }
             // 动作表也要收场：否则关闭期间留下 active，再打开会接着播"上辈子"的动作。
             self.actions.stop();
+            self.reset_action_session();
             return;
         }
         // 时钟与表情模式缓存（`next_change_ms` 轮询时没有 config，只能读缓存）。
         self.now_ms.set(_tick.elapsed_ms);
+        self.mouse_reaction
+            .set(config.keyboard_pet.mouse_move_reaction);
+        self.expire_wheel_pulses(self.now_ms.get());
+        if self.move_dir.get() != (0.0, 0.0) && self.now_ms.get() - self.move_at.get() > 350.0 {
+            self.move_dir.set((0.0, 0.0));
+        }
         // 气泡寿命：高级设置，只从 config 读（面板不暴露）。0/负数/非有限回落默认。
         self.bubble_life_ms
             .set(config_bubble_life(&config.keyboard_pet));
@@ -2648,9 +2641,9 @@ impl Module for KeyboardPetModule {
             });
         self.cycle_ms
             .set(config.keyboard_pet.expression_cycle_ms.max(1000));
-        // 皮肤按名字懒加载：配置里换了皮肤、或首次启用时载入一次。失败只记日志，
-        // 不影响其它模块（`draw` 里 skin 为 None 就什么都不画）。
-        self.ensure_skin(&config.keyboard_pet);
+        // 皮肤按名字懒加载：配置里换了皮肤/布局/风格、或首次启用时载入一次。
+        // 失败只记日志，不影响其它模块（`draw` 里 skin 为 None 就什么都不画）。
+        self.ensure_skin(config);
         let beh = self.behavior.get();
         // ★ 入睡改为活动抽签池里的概率事件（2026-12-12 用户口径）：不再由空闲计时器
         // 触发。抽签点在 tick_tee 的常规决策里（wander/run/idle/sleep 同池），满足
@@ -2687,8 +2680,6 @@ impl Module for KeyboardPetModule {
                 (config.keyboard_pet.wander_wait_sec.clamp(5.0, 30.0) as f64) * 1000.0,
             );
             self.tick_tee(_tick);
-            // 鼠标悬停人物区 → 开心眼 + 爱心符号（只认进入边沿，见 tick_hover_pet）
-            self.tick_hover_pet(&config.keyboard_pet);
         }
         let code = input.as_ref().and_then(|ev| match ev {
             InputEvent::KeyDown { key, .. } | InputEvent::KeyUp { key, .. } => key_code_name(key),
@@ -2706,22 +2697,27 @@ impl Module for KeyboardPetModule {
                     self.record_activity();
                     // ★ KuroCat 双手反应：按键事件锁定归属（鼠标活跃全给右手，否则按
                     // 屏幕左右半区），手记住 keyId + t0 + down，交替打字时双手各自停留。
-                    let side = self.hand_side_for(code);
-                    self.assign_hand_key(code, self.now_ms.get(), side);
-                    // 按键气泡兜底：键帽字看不见才入队——紧凑样式，或整板缩到可读线
-                    // 以下（字被整板隐藏）。字看得见就不重复冒；判据与绘制端共用
-                    // [`PetBoard::legends_visible`] 单一真源，倍率取最近一帧的缓存。
+                    // ★ 只对本键盘布局**真实存在的键**做手部反应（用户 2026-12-15 报的 bug：
+                    // 按布局外的键手也落下/缩小——但板上没有那颗键可落，属误触发）。
+                    // held/last_key 上面照常记（打字态/眼睛注视需要知道有输入），只是
+                    // 不给手落点、不让手缩小。
+                    if self.on_board(code) {
+                        let side = self.hand_side_for(code);
+                        self.assign_hand_key(code, self.now_ms.get(), side);
+                    }
+                    // 按键气泡触发（2026-12-15 二值化）：勾「气泡接管」= 键帽文字整板
+                    // 隐藏、按键一律冒气泡（气泡是文字的替身）；不勾 = 键帽文字总是
+                    // 显示、不冒气泡——旧"可读线以下整板藏字才冒"的自动判据已删，与
+                    // 绘制端（scene.rs）共用同一组布尔，不会再各算一套。紧凑样式恒不
+                    // 印字，气泡照旧兜底；没有键盘板（布局加载失败）时不冒。
                     // 文案权威是布局：布局内的键显示键帽文本；布局外的键不冒气泡。
-                    let bubbles_wanted = self
-                        .skin
-                        .as_ref()
-                        .and_then(|s| s.kb_layout.as_ref())
-                        .is_some_and(|kb| {
-                            !kb.legends_visible(
-                                !config.keyboard_pet.compact_keyboard,
-                                self.last_paint_scale.get(),
-                            )
-                        });
+                    let bubbles_wanted = (config.keyboard_pet.bubble_takeover
+                        || config.keyboard_pet.compact_keyboard)
+                        && self
+                            .skin
+                            .as_ref()
+                            .and_then(|s| s.kb_layout.as_ref())
+                            .is_some();
                     if bubbles_wanted {
                         // ★ 文案由**键盘布局**控制（2026-12-11 用户口径：像虚拟键盘那样，
                         // 布局是文案权威）：布局内的键按图例 + Shift⊕Caps 解析（与键帽
@@ -2758,11 +2754,13 @@ impl Module for KeyboardPetModule {
                         // 键，气泡无从谈起——game 布局没有 Backspace，按它就不冒）。
                         if let Some(label) = label {
                             let now = self.now_ms.get();
+                            let cap = config_bubble_max(&config.keyboard_pet);
                             let mut b = self.bubbles.borrow_mut();
                             b.retain(|(_, t)| now - *t < self.bubble_life_ms.get());
                             b.push((label, now));
-                            if b.len() > BUBBLE_MAX {
-                                b.remove(0);
+                            if b.len() > cap {
+                                let overflow = b.len() - cap;
+                                b.drain(0..overflow);
                             }
                             self.dirty.set(true);
                         }
@@ -2834,17 +2832,29 @@ impl Module for KeyboardPetModule {
             Some(InputEvent::MouseDown { button, .. }) => {
                 self.mouse_held = self.mouse_held.saturating_add(1);
                 self.dirty.set(true);
+                let mode = self.mouse_reaction.get();
                 // 鼠标按键也进 held/last_key：键盘板要高亮鼠标件，落键手也要认它。
                 if let Some(code) = mouse_button_code(button) {
                     if let Some(name) = key_code_name(&code) {
                         self.held.entry(name.clone()).or_insert((code, 0)).1 += 1;
-                        self.last_key = Some(name);
+                        self.last_key = Some(name.clone());
+                        // ★ 鼠标左右键同样要有落键手反应：归属离它近的手
+                        // （近手正按着别的键时换远手），绘制端据此移到对应键帽位并缩小。
+                        // 三档都落手（仅手部跟随档只是不驱动眼神/倾身/连点表情）。
+                        if self.on_board(&name) {
+                            let side = self.hand_side_for(&name);
+                            self.assign_hand_key(&name, self.now_ms.get(), side);
+                        }
                     }
                 }
-                // ★ 鼠标左右键计入操作频率窗口（用户拍板：打字速度左右键都算），
-                // 与键盘同口径驱动情绪强度表情；其余键（中键/侧键）只算活动。
+                // ★ 鼠标按键在三档都是强互动：一定刷新活动时钟（并唤醒睡眠）、把活动中的
+                // 桌宠叫回键盘前（held → typing_held → interacting）。
+                // 「按键时注视」「完整反应」两档：左/右键与键盘同口径计入频率窗口（驱动情绪
+                // 强度表情）；「仅手部跟随」档：只走 note_activity（唤醒/活动/叫回），不计入频率表情。
                 match button {
-                    MouseButton::Left | MouseButton::Right => self.record_click(),
+                    MouseButton::Left | MouseButton::Right if mode.full_button_react() => {
+                        self.record_click()
+                    }
                     _ => self.note_activity(),
                 }
             }
@@ -2859,6 +2869,8 @@ impl Module for KeyboardPetModule {
                                 self.held.remove(&name);
                             }
                         }
+                        // 落键手松开：同键盘 KeyUp 语义（down=false，停留窗内仍停在按键位）。
+                        self.release_hand_key(&name);
                         // 最近按下的鼠标键抬起后回落到仍按着的键（与键盘同语义）。
                         if self.last_key.as_deref() == Some(name.as_str()) {
                             self.last_key = self
@@ -2871,19 +2883,41 @@ impl Module for KeyboardPetModule {
                     }
                 }
             }
+            Some(InputEvent::MouseWheel {
+                delta, horizontal, ..
+            }) if !horizontal => {
+                // 滚轮与虚拟键盘同口径：脉冲高亮（50ms 自动收走），无抬起事件；
+                // 只亮键帽、不分配落键手（手不跟着滚轮动）。
+                if let Some(code) = wheel_button_code(*delta) {
+                    if let Some(name) = key_code_name(&code) {
+                        let idx = usize::from(code == KeyCode::WheelDown);
+                        let mut until = self.wheel_pulse_until.get();
+                        until[idx] = self.now_ms.get() + WHEEL_PULSE_MS;
+                        self.wheel_pulse_until.set(until);
+                        self.held.entry(name).or_insert((code, 0)).1 = 1;
+                        // 鼠标按键是强信号：三档都刷新活动时钟并唤醒睡眠（滚轮只脉冲高亮、
+                        // 不分配落键手，也不驱动眼神/倾身——那是按键才有的）。
+                        self.note_activity();
+                        if self.sleeping.get() {
+                            self.wake_up(self.now_ms.get());
+                        }
+                        self.dirty.set(true);
+                    }
+                }
+            }
             _ => {}
         }
     }
 
     fn draw(&self, draw: &mut DrawList, config: &Config) {
-        if !config.keyboard_pet.enabled {
+        if !config.pet_layer_active() {
             return;
         }
         // `draw` 是 &self，皮肤载入放在 tick 里做；这里只读。皮肤没就绪就什么都不画。
         let Some(skin) = &self.skin else {
             return;
         };
-        let dest = self.dest_rect(&config.keyboard_pet);
+        let dest = self.dest_rect(config);
         if dest.w <= 0.0 || dest.h <= 0.0 {
             return;
         }
@@ -2893,3 +2927,15 @@ impl Module for KeyboardPetModule {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_mouse_reaction;
+#[cfg(test)]
+mod tests_typing_only;
+#[cfg(test)]
+mod tests_emotion_cadence;
+#[cfg(test)]
+mod tests_gestures;
+#[cfg(test)]
+mod tests_weapon_switch;
+#[cfg(test)]
+mod tests_jelly_speed;

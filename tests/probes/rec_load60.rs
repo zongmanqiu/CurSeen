@@ -8,7 +8,7 @@
 //!
 //! 判据锁三件事：不楔住、不丢帧（<2%）、产物完整。
 //!
-//! 跑：`python build/probe.py run rec_load60 --secs 300`
+//! 跑：`python tools/build/probe.py run rec_load60 --secs 300`
 
 #![cfg(windows)]
 

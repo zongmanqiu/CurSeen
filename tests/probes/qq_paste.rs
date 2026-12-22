@@ -21,7 +21,7 @@
 //! # 运行前提
 //!
 //! 用户已点进 TIM 聊天输入框（TIM 逻辑焦点在输入框）。会真的往输入框打三段
-//! `CURSEEN_?_…` 标记（不发送）；提权轮弹一次 UAC。经 `python build/probe.py run qq_paste`。
+//! `CURSEEN_?_…` 标记（不发送）；提权轮弹一次 UAC。经 `python tools/build/probe.py run qq_paste`。
 #![cfg(windows)]
 
 use std::path::PathBuf;
@@ -712,7 +712,7 @@ fn dump(tag: &str, o: &Out) {
 
 /// 普通权限轮 + 拉起提权子进程跑同一组变体。
 #[test]
-#[ignore = "对真 TIM 窗口注入按键并弹 UAC；经 build/probe.py 按需运行"]
+#[ignore = "对真 TIM 窗口注入按键并弹 UAC；经 tools/build/probe.py 按需运行"]
 fn qq_paste_differential() {
     unsafe {
         if tim_pids().is_empty() {

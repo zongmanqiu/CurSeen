@@ -13,6 +13,8 @@ fn main() {
         std::process::exit(code);
     }
     curseen_ui::core::logger::init_logging();
+    // 键盘资产目录合并不在这里：它必须在单实例仲裁判为非 Handoff 之后（二次启动
+    // 不搬文件、不给旧目录留底），见 `curseen_ui::run()`。
     curseen_ui::core::logger::install_panic_hook();
     // ★ 紧跟着挂一环"恢复系统指针"：激光笔这类特效换掉的是**系统级光标位图**，不恢复
     // 就会把"没有鼠标指针"留给用户。恢复不能押在 `Drop` 上——它不可靠（`Rc` 闭环能让

@@ -92,6 +92,10 @@ pub(crate) struct RecordingCanvas {
     pub nearest_images: usize,
     /// `draw_image_rotated` 调用次数（补丁 101，旋转贴图）。
     pub rotated_images: usize,
+    /// 最近一次最近邻绘制实际收到的图像尺寸；用于验证空闲像素画的设备倍率选择。
+    pub last_nearest_image_size: (u32, u32),
+    /// 最近一次旋转绘制实际收到的图像尺寸；用于验证旋转图仍保留逻辑倍率。
+    pub last_rotated_image_size: (u32, u32),
 }
 
 impl RecordingCanvas {
@@ -102,6 +106,8 @@ impl RecordingCanvas {
             images: 0,
             nearest_images: 0,
             rotated_images: 0,
+            last_nearest_image_size: (0, 0),
+            last_rotated_image_size: (0, 0),
         }
     }
 }
@@ -168,17 +174,18 @@ impl windui::render::Canvas for RecordingCanvas {
     }
     fn draw_image_nearest(
         &mut self,
-        _img: &windui::render::image::Image,
+        img: &windui::render::image::Image,
         _dst: windui::geometry::Rect,
         _fit: windui::render::image::Fit,
         _r: f32,
         _o: f32,
     ) {
         self.nearest_images += 1;
+        self.last_nearest_image_size = (img.width(), img.height());
     }
     fn draw_image_rotated(
         &mut self,
-        _img: &windui::render::image::Image,
+        img: &windui::render::image::Image,
         _dst: windui::geometry::Rect,
         _fit: windui::render::image::Fit,
         _r: f32,
@@ -186,6 +193,7 @@ impl windui::render::Canvas for RecordingCanvas {
         _angle_turns: f32,
     ) {
         self.rotated_images += 1;
+        self.last_rotated_image_size = (img.width(), img.height());
     }
     fn draw_text(
         &mut self,

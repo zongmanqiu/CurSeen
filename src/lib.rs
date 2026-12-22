@@ -55,6 +55,15 @@ pub fn run() {
     // ★ 只有首实例才做这项补恢复：二次实例在首实例仍隐藏指针时看到标记，
     // 若在这里恢复就会把正在使用的特效光标弄回来。
     crate::platform::hide_cursor::restore_after_crash();
+
+    // ★ 键盘资产目录合并（2026-12-16）：老安装的旧目录（`VirtualKeyboards` /
+    // `KeyboardPet`，更早还有 `DeskPet`）必须先搬进 `assets/Keyboard`，再让任何一处
+    // 读资产（registry 扫布局风格 / 面板扫五类下拉 / 桌宠加载皮肤）。
+    // ★ 位置（2026-12-22 整改）：必须在单实例仲裁之后——二次启动的全部使命只是转交
+    // argv，在 Handoff 之前搬文件、给旧目录留底是实打实的副作用；也必须在
+    // `Config::load()` 与下面 registry 读资产之前，否则读到的是没合并的旧目录。
+    crate::core::paths::migrate_keyboard_assets();
+
     // ★ 配置落盘的「父目录 fsync」实现在这里注入（`core` 不得碰 Win32，见
     // `core::config::DIR_SYNC` 的注释）。必须在**读配置之前**——`Config::load()`
     // 里的迁移会立刻写盘，那次写盘同样该是耐久的。
@@ -76,7 +85,7 @@ pub fn run() {
         }
     };
     // 虚拟键盘 2.2 → 2.3：旧单文件方案的控件值迁到风格覆盖。
-    let vk_root = crate::core::paths::asset_dir("VirtualKeyboards");
+    let vk_root = crate::core::paths::keyboard_asset_dir();
     let catalog = crate::modules::virtual_keyboard::registry::load_catalog(&vk_root);
     // ★ 资产诊断必须开口说话：坏文件、id 冲突过去只在面板里汇总成一句
     // "n 个资源未加载"（面板没开就彻底静默）。启动日志里给出具体文件名与原因。

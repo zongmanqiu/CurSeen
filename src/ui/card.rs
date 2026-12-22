@@ -111,6 +111,8 @@ pub struct FeatureCard {
     title_dropdown: Option<(Vec<String>, Signal<usize>)>,
     /// 标题下拉绑信号（用于「刷新脚本」这类运行期会变的选项表）。
     title_dropdown_signal: Option<(Signal<Vec<String>>, Signal<usize>)>,
+    /// 标题下拉的可见性（见 `title_dropdown_when`）。仅作用于标题下拉。
+    title_dropdown_visible: Option<Box<dyn Fn() -> bool>>,
     /// 标题栏尾部追加的自定义控件（在折叠箭头左边）。
     title_extra: Option<Element>,
     body: Element,
@@ -127,6 +129,7 @@ impl FeatureCard {
             collapsible: true,
             title_dropdown: None,
             title_dropdown_signal: None,
+            title_dropdown_visible: None,
             title_extra: None,
             body: Element::col(),
             body_fn: None,
@@ -164,6 +167,13 @@ impl FeatureCard {
         selected: Signal<usize>,
     ) -> Self {
         self.title_dropdown_signal = Some((options, selected));
+        self
+    }
+
+    /// 给上面的标题下拉加可见性：某些状态下这把选择**没有意义**（如内嵌风格的
+    /// bundle 布局选风格不是用户动作），此时整条消失，而不是留一个能点却无效的框。
+    pub fn title_dropdown_when(mut self, visible: impl Fn() -> bool + 'static) -> Self {
+        self.title_dropdown_visible = Some(Box::new(visible));
         self
     }
 
@@ -328,7 +338,11 @@ impl FeatureCard {
             row = row.child(Element::dropdown(options, selected).width(CONTROL_GROUP_W));
         }
         if let Some((options, selected)) = self.title_dropdown_signal {
-            row = row.child(Element::dropdown_signal(options, selected).width(CONTROL_GROUP_W));
+            let mut dd = Element::dropdown_signal(options, selected).width(CONTROL_GROUP_W);
+            if let Some(visible) = self.title_dropdown_visible {
+                dd = dd.visible_when(move || visible());
+            }
+            row = row.child(dd);
         }
         if let Some(extra) = self.title_extra {
             row = row.child(extra).child(Element::leaf().width(8));
@@ -459,13 +473,34 @@ pub const COL1_W: i32 = 208;
 /// 控件在行内由 `cross(Align::Center)` 垂直居中，故不同高度的控件彼此行距仍然完全相等；
 /// 想调整整列疏密，改 [`ROW_H`] 一处即可。
 pub fn option_row(label: &str, control: Element, col1_width: i32) -> Element {
+    option_row_with_indent(label, control, col1_width, 0)
+}
+
+/// 同 [`option_row`]，但**只把选项名右移 `label_indent`**——标签列总宽不变，
+/// 控件列 x 与普通卡片保持同一条竖线（用于「键盘风格」父卡内的分组子卡：
+/// 标题和选项名缩进以体现从属，数值条/输入框仍与外面卡片对齐）。
+pub fn option_row_with_indent(
+    label: &str,
+    control: Element,
+    col1_width: i32,
+    label_indent: i32,
+) -> Element {
+    let label_w = col1_width.max(OPTION_LABEL_MIN_W);
+    let label_el = Element::label(label)
+        .font_size(tokens::FONT_MD)
+        .fg(to_color(tokens::TEXT_SECONDARY));
+    let label_col = if label_indent > 0 {
+        let text_w = (label_w - label_indent).max(0);
+        Element::row()
+            .child(Element::leaf().width(label_indent))
+            .child(label_el.width(text_w))
+            .cross(Align::Center)
+            .width(label_w)
+    } else {
+        label_el.width(label_w)
+    };
     Element::row()
-        .child(
-            Element::label(label)
-                .font_size(tokens::FONT_MD)
-                .fg(to_color(tokens::TEXT_SECONDARY))
-                .width(col1_width.max(OPTION_LABEL_MIN_W)),
-        )
+        .child(label_col)
         .child(control)
         .child(Element::flex_spacer())
         .cross(Align::Center)
@@ -504,10 +539,22 @@ pub fn choice_row(
     sig: Signal<usize>,
     col1_width: i32,
 ) -> Element {
-    option_row(
+    choice_row_with_indent(label, options, sig, col1_width, 0)
+}
+
+/// 同 [`choice_row`]，标签名可额外缩进（控件列保持对齐）。
+pub fn choice_row_with_indent(
+    label: &str,
+    options: Vec<String>,
+    sig: Signal<usize>,
+    col1_width: i32,
+    label_indent: i32,
+) -> Element {
+    option_row_with_indent(
         label,
         Element::dropdown(options, sig).width(CONTROL_GROUP_W),
         col1_width,
+        label_indent,
     )
 }
 
@@ -518,10 +565,22 @@ pub fn choice_row_signal(
     sig: Signal<usize>,
     col1_width: i32,
 ) -> Element {
-    option_row(
+    choice_row_signal_with_indent(label, options, sig, col1_width, 0)
+}
+
+/// 同 [`choice_row_signal`]，标签名可额外缩进（下拉列保持与普通卡片控件列对齐）。
+pub fn choice_row_signal_with_indent(
+    label: &str,
+    options: Signal<Vec<String>>,
+    sig: Signal<usize>,
+    col1_width: i32,
+    label_indent: i32,
+) -> Element {
+    option_row_with_indent(
         label,
         Element::dropdown_signal(options, sig).width(CONTROL_GROUP_W),
         col1_width,
+        label_indent,
     )
 }
 
@@ -529,10 +588,21 @@ pub fn choice_row_signal(
 /// （右缘对齐标准）。需要透明度条的脚本参数（`EffectParamCell::Color`）仍走
 /// `color_picker_opts`，但宽度同样取 [`CONTROL_GROUP_W`]。
 pub fn color_row(label: &str, sig: Signal<Color>, col1_width: i32) -> Element {
-    option_row(
+    color_row_with_indent(label, sig, col1_width, 0)
+}
+
+/// 同 [`color_row`]，标签名可额外缩进（控件列保持对齐）。
+pub fn color_row_with_indent(
+    label: &str,
+    sig: Signal<Color>,
+    col1_width: i32,
+    label_indent: i32,
+) -> Element {
+    option_row_with_indent(
         label,
         Element::color_picker(sig).width(CONTROL_GROUP_W),
         col1_width,
+        label_indent,
     )
 }
 
@@ -554,7 +624,22 @@ pub fn slider_row(
     decimals: u8,
     col1_width: i32,
 ) -> Element {
-    option_row(
+    slider_row_with_indent(label, sig, text_sig, min, max, decimals, col1_width, 0)
+}
+
+/// 同 [`slider_row`]，标签名可额外缩进（滑条 / 输入框列保持对齐）。
+#[allow(clippy::too_many_arguments)] // 与 slider_row 参数一一对应，只多一个标签缩进
+pub fn slider_row_with_indent(
+    label: &str,
+    sig: Signal<f32>,
+    text_sig: Signal<String>,
+    min: f32,
+    max: f32,
+    decimals: u8,
+    col1_width: i32,
+    label_indent: i32,
+) -> Element {
+    option_row_with_indent(
         label,
         Element::row()
             .child(Element::slider(sig).slider_value_range(min, max, decimals))
@@ -569,6 +654,7 @@ pub fn slider_row(
             )
             .cross(Align::Center),
         col1_width,
+        label_indent,
     )
 }
 

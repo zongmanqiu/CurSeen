@@ -15,6 +15,7 @@ pub mod dir_watch;
 pub mod display;
 pub mod elevate;
 pub mod file_dialog;
+pub mod gpu_sprite;
 pub mod hide_cursor;
 pub mod http;
 pub mod icon;

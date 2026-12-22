@@ -72,6 +72,18 @@ pub(super) unsafe fn clear_acq_black(
     }
 }
 
+/// D3D11 staging Map 真正保证可读的字节数：`(height-1)*RowPitch + row_bytes`
+/// （最后一行只保证有效像素，不保证行尾填充）；返回 `None` 表示长度溢出。
+fn staging_span(row_pitch: usize, row_bytes: usize, height: usize) -> Option<usize> {
+    if height == 0 {
+        return Some(0);
+    }
+    if row_pitch < row_bytes {
+        return None;
+    }
+    row_pitch.checked_mul(height - 1)?.checked_add(row_bytes)
+}
+
 /// 把一张纹理的像素读回内存（BGRA，紧密排布，行距已压掉）。
 ///
 /// `staging` 必须是同尺寸的 `USAGE_STAGING` + `CPU_ACCESS_READ` 纹理，跨帧复用。
@@ -91,20 +103,41 @@ pub(super) unsafe fn readback_bgra(
     context
         .Map(&dst, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
         .map_err(|e| format!("Map 读回失败: {e}"))?;
+    struct UnmapGuard<'a>(&'a ID3D11DeviceContext, &'a ID3D11Resource);
+    impl Drop for UnmapGuard<'_> {
+        fn drop(&mut self) {
+            // SAFETY: 与上面的 Map 成功调用配对；任何返回路径（含提前 Err）都解除映射。
+            unsafe {
+                self.0.Unmap(self.1, 0);
+            }
+        }
+    }
+    let _unmap = UnmapGuard(context, &dst);
+    let row = (w as usize)
+        .checked_mul(4)
+        .ok_or_else(|| "回读行字节数溢出".to_string())?;
     let pitch = mapped.RowPitch as usize;
-    let row = w as usize * 4;
-    let mut out = Vec::with_capacity(row * h as usize);
+    if mapped.pData.is_null() {
+        return Err("GPU staging 映射为空".to_string());
+    }
+    if pitch < row {
+        return Err(format!("GPU staging 行距不足：RowPitch={pitch}，需要 ≥{row}"));
+    }
+    let span = staging_span(pitch, row, h as usize)
+        .ok_or_else(|| "GPU staging 有效字节数溢出".to_string())?;
+    let total = row
+        .checked_mul(h as usize)
+        .ok_or_else(|| "回读总字节数溢出".to_string())?;
+    let mut out = Vec::with_capacity(total);
     {
-        // SAFETY: `mapped.pData` 是 D3D11 Map(READ) 返回的暂存纹理映射指针，整个
-        // `pitch * h` 区域在 Unmap 之前有效可读（RowPitch ≥ row 由驱动保证）；此处
-        // 只读不写、与任何写入不重叠，且下方同块内完成遍历后才 Unmap。
-        let all = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * h as usize);
+        // SAFETY: `mapped.pData` 是 D3D11 Map(READ) 返回的暂存纹理映射指针，前 `span`
+        // 字节（(h-1)*RowPitch + w*4）有效可读；逐行只取前 `row` 字节，绝不读末行 padding。
+        let all = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), span);
         for y in 0..h as usize {
             let s = y * pitch;
             out.extend_from_slice(&all[s..s + row]);
         }
     }
-    context.Unmap(&dst, 0);
     Ok(out)
 }
 
@@ -832,4 +865,18 @@ pub fn shot_file_name() -> String {
 /// 把动态错误串漏成 `&'static str`（`CurSeenError::Unsupported` 只吃静态串）。
 pub(super) fn leak(s: &str) -> &'static str {
     Box::leak(s.to_string().into_boxed_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staging_span_covers_only_valid_last_row() {
+        assert_eq!(staging_span(12, 8, 2), Some(20));
+        assert_eq!(staging_span(12, 8, 1), Some(8));
+        assert_eq!(staging_span(8, 8, 2), Some(16));
+        assert_eq!(staging_span(0, 0, 0), Some(0));
+        assert_eq!(staging_span(usize::MAX, 4, 2), None);
+    }
 }

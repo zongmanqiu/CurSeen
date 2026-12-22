@@ -12,7 +12,7 @@
 //! ## 跑法
 //!
 //! ```text
-//! python build/probe.py run aac_abtest -- --nocapture
+//! python tools/build/probe.py run aac_abtest -- --nocapture
 //! ```
 //!
 //! 输出：每个码率一行判据（RMS 偏差 / 高频能量保留率），解码 PCM 落盘

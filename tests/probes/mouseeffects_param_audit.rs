@@ -18,7 +18,7 @@
 //!   `ctx:backdrop_circle` 走静态回退分支，回退外观不依赖 zoom；真镜片路径由
 //!   `lens_probe` 与 `core::image::lens_circle` 的单测覆盖。
 //!
-//! 跑法：`python build/probe.py run mouseeffects_param_audit`
+//! 跑法：`python tools/build/probe.py run mouseeffects_param_audit`
 
 #![cfg(windows)]
 

@@ -63,6 +63,11 @@ pub enum Bind {
     /// 值 = 文件名（空串 = 关闭地图图）。
     MapImage,
 
+    /// 键帽描边粗细（逻辑像素，随整体缩放）。纯全局项（无 style 路径）：
+    /// `params.defaults.borderWidth` / `settings.border_width` 兜底，vk 矢量键帽
+    /// 与键盘桌宠的描边同吃这一个值（2026-12-15 用户拍板全局化）。
+    BorderWidth,
+
     KeyRadius(String),
 }
 
@@ -83,6 +88,7 @@ impl Bind {
                 "cornerradius" | "radius" => Some(Self::CornerRadius),
                 "scale" => Some(Self::Scale),
                 "hueshift" => Some(Self::HueShift),
+                "borderwidth" | "border_width" | "strokewidth" => Some(Self::BorderWidth),
                 _ => None,
             },
             "base" => match norm(sec).as_str() {
@@ -211,6 +217,7 @@ impl Bind {
             Self::CornerRadius => "defaults.cornerRadius".into(),
             Self::Scale => "defaults.scale".into(),
             Self::HueShift => "defaults.hueShift".into(),
+            Self::BorderWidth => "defaults.borderWidth".into(),
             Self::PressHue => "tokens.pressHue".into(),
             Self::BaseFill => "base.fill".into(),
             Self::BasePress => "base.press".into(),
@@ -272,6 +279,7 @@ impl Bind {
             Self::FontSize => "字号".into(),
             Self::CornerRadius => "圆角".into(),
             Self::Scale => "缩放".into(),
+            Self::BorderWidth => "键帽描边粗细".into(),
             Self::HueShift => "整体色相".into(),
             Self::PressHue => "按下色相偏移".into(),
             Self::BaseFill => "键帽色".into(),
@@ -315,6 +323,8 @@ impl Bind {
             Self::Scale => (0.5, 4.0, 0.05, 2),
             // 色相一圈：整数度即可肉眼分辨，0 = 出厂原色。
             Self::HueShift => (-180.0, 180.0, 1.0, 0),
+            // 描边粗细：0.5 下限防消失（与桌宠渲染同款下限），4.0 上限到"粗黑描边"。
+            Self::BorderWidth => (0.5, 4.0, 0.5, 1),
             // 按下色相偏移：同量纲（度）；0 = 按下不改色相。
             Self::PressHue => (-180.0, 180.0, 1.0, 0),
             Self::StyleSkinImage(_) => (0.0, 1.0, 0.1, 0),
@@ -363,6 +373,7 @@ impl Bind {
             Self::Opacity
             | Self::Highlight
             | Self::Scale
+            | Self::BorderWidth
             | Self::HueShift
             | Self::PressSink
             | Self::KeyRadius(_) => None,
@@ -462,7 +473,7 @@ impl ControlOwner {
 
     pub fn label(&self) -> String {
         match self {
-            Self::Basic => "风格/位置/窗口".into(),
+            Self::Basic => "风格 / 位置 / 窗口".into(),
             Self::Overall => "整体".into(),
             Self::Role(role) => role_label(role),
         }

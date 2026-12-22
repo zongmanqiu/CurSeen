@@ -11,8 +11,8 @@
 //! 顺带打印 `hardware_encoder_name()`（MFTEnumEx 实际枚举到的硬件编码器名），
 //! 作为「本机到底有没有硬件编码」的地面真值。
 //!
-//! 跑法：`python build/probe.py run settings_audit`（真录 4 段，合计 ~19s）。
-//! 分组：slow（见 build/probe.py 的分组规则）。
+//! 跑法：`python tools/build/probe.py run settings_audit`（真录 4 段，合计 ~19s）。
+//! 分组：slow（见 tools/build/probe.py 的分组规则）。
 
 use std::time::{Duration, Instant};
 

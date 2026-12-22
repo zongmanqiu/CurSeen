@@ -31,19 +31,26 @@ fn main() {
     std::fs::create_dir_all(&out).expect("建输出目录");
 
     let mut cfg = Config::default();
+    // 卡片 id 以 `config::CARD_IDS` 为准（合并后：父卡 keyboard + 桌宠三张子卡）。
     for id in [
-        "keyboard_pet",
+        "keyboard",
+        "keyboard.tee",
+        "keyboard.layout",
+        "keyboard.place",
+        "keyboard.view",
+        "keyboard.style",
         "keyboard_pet.parts",
         "keyboard_pet.appearance",
-        "keyboard_pet.view",
-        "keyboard_pet.style",
+        "keyboard_pet.bubble",
     ] {
         cfg.ui.expanded.insert(id.to_string(), true);
     }
     cfg.keyboard_pet.enabled = true;
-    cfg.keyboard_pet.view_rot_x = 18.0;
-    cfg.keyboard_pet.view_rot_y = -12.0;
-    cfg.keyboard_pet.view_rot_z = 180.0;
+    // ★ 2026-12-16 键盘合并：桌宠是「键盘 + Tee 桌宠」类型，键盘总开关不开整层不画。
+    cfg.virtual_keyboard.enabled = true;
+    cfg.virtual_keyboard.view_rot_x = 18.0;
+    cfg.virtual_keyboard.view_rot_y = -12.0;
+    cfg.virtual_keyboard.view_rot_z = 180.0;
 
     let w = 616;
     let h = 2100;

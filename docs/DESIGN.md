@@ -1,14 +1,14 @@
 # CurSeen 设计指引
 
 > 2026-09-17 定稿。基于十六项功能构想 + ScreenCapture-main（xland）源码精读结论，
-> 作为后续开发的分类、复用与防打架依据。改动本文档需在 `目录结构说明.md` §九 登记。
+> 作为后续开发的分类、复用与防打架依据。改动本文档需在 `docs/目录结构说明.md` §九 登记。
 >
 > **本文只收"设计结论"（§0–§8）**——功能评估、分层架构、防打架、脚本复用、虚拟键盘
-> 方案、UI 分类、决策清单、路线图。**踩过的坑与教训在 `docs/踩坑记录*.md`（分册）**
+> 方案、UI 分类、决策清单、路线图。**踩过的坑与教训在 `docs/pitfalls/踩坑记录*.md`（分册）**
 > （按主题查，不分编年）。
 >
 > ★ **章节编号口径**：本文里的 `§N` / `§N.M` **一律指本文**（最大 §8）。凡指向别的文档的，
-> 必须写全文档名——`docs/踩坑记录*.md` 用的是「§一.1」式的主题编号（**跨册唯一**，与本文毫无
+> 必须写全文档名——`docs/pitfalls/踩坑记录*.md` 用的是「§一.1」式的主题编号（**跨册唯一**，与本文毫无
 > 对应关系）。分册只是文件切分，编号不重排，所以引用照旧写 §N 就能定位。
 >
 > 新增屏幕功能前必读本文；功能取舍或分层变动时同步更新本文。
@@ -21,7 +21,7 @@
 4. **扩展优先 Lua 目录**：绘制类效果 = 脚本文件，不重编译。
 5. **改完必过门禁**，但"过"不等于"全量重跑"——**编译是唯一的大头**：测试本身只跑几秒，
    改一个 `.rs` 重新编译却要约 1m25s。按需检验请用
-   `python main/build/gate.py <组名…>`（分组说明见该脚本头注释）。
+   `python tools/build/gate.py <组名…>`（分组说明见该脚本头注释）。
 
 ## 1. 十六项功能评估总表
 
@@ -327,7 +327,7 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
   不改 `DrawCmd` 契约。
   `hue_shift` 是**全局色相偏移**（角度 -180..=180，出厂 0）：作为显示层变换叠加在
   解析后的每个矢量颜色与皮肤位图像素上（PNG 与 SVG 解码后同路），保留 alpha 与灰阶，
-  不改风格 JSON / `style_overrides`。面板在「风格/位置/窗口」卡写
+  不改风格 JSON / `style_overrides`。面板在「风格 / 位置 / 窗口」卡写
   `params[布局].defaults.hueShift`；`core::color::Rgba::rotate_hue` 是唯一换算口径，
   位图合成缓存键含色相档位，按 LRU 逐出旧档。
 
@@ -480,7 +480,7 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
 用户反馈「便签透明度改变时不对劲，并不是真的透明，而是有点灰色」，开发者本机看着正常。
 **结论：程序没问题，是真半透明**；"发灰"是深色便签压在浅色底上的**正确合成结果**。
 
-判据（真机探针 `tests/probes/note_translucency_probe.rs`，`python build/probe.py run note_translucency_probe`）：
+判据（真机探针 `tests/probes/note_translucency_probe.rs`，`python tools/build/probe.py run note_translucency_probe`）：
 
 | 总不透明度 | 层 alpha | 底色（纯度） | 标题栏实测 / 理论 `a*C+(1-a)*B` | 正文实测 / 理论 |
 |---|---|---|---|---|
@@ -592,8 +592,41 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
     轮询里无条件 `mark_dirty_all()` + 跨窗失效，于是键盘一动不动时也按 30fps 画两整块
     1920×1080——零输入窗口实测**中位单核 26%**，而把路由关掉是 **0%**。判据锁在
     `runtime::frame::tests::live_frame_pending_is_produced_by_the_live_route_only`。
+    ★ 2026-12-17 复核：当时的跨窗 `invalidate_by_title` 实际还留在每拍末尾，去掉的只是
+    `mark_dirty_all()`；窗口源静止时仍会收到 30fps 的 WM_PAINT。现在跨窗失效只在
+    `produced && target.settings().window_active()` 时执行，浏览器源不再按标题找窗。
+    判据 `runtime::overlay::eventloop::live_beat_tests::live_window_repaint_only_for_frames_in_window_mode`。
     ★ 形状教训：**新增一块呈现表面 = 复用既有帧门，而不是再开一个定时器**；后者会
     悄悄吃掉「静止零功耗」这条既有语义，而且没人报错。
+    ★ **2026-12-17（直播帧引擎限速）**：Window / Browser 直播时覆盖层只剩帧引擎，
+    但仍在跟键盘/桌宠的 60fps 动画节拍跑 `frame()/render()`。新增
+    `Runtime::overlay_frame_demand`，只在 `overlay_content_is_live_frames_only()` 时
+    把续帧下限抬到 30ms（`OVERLAY_LIVE_FRAME_MIN_MS`）；桌面模式和任何覆盖层视觉
+    （鼠标特效 / 标注 / 回显 / 放大镜 / 选框…）都原样返回 `frame_demand`，录屏可见
+    内容不受影响。取 30ms 而不是 33ms：windui 动画配速 `due = max(frame_ms, ask)`，
+    `due <= 32ms` 才保持 1ms 高精度定时器；33ms 会掉到粗 tick 抖成 31/47ms。30ms
+    保证 33ms 直播对账每拍都有新帧。判据 `live_only_overlay_frame_demand_is_capped_to_about_30fps`、
+    `overlay_frame_demand_is_untouched_on_desktop_or_with_overlay_visuals`。
+    直播呈现侧仍是 33ms 对账（约 30fps），本项只砍掉覆盖层侧的冗余生产帧。
+    ★ **2026-12-17（直播窗退出 App 通道唤醒广播）**：步骤 4 的线程/帧计数发现，窗口源 +
+    鼠标特效时直播帧只有 16.40 帧/秒，直播窗 `LiveCanvas::paint` 却达到 75.35 次/秒。
+    根因在 windui 的 `WM_APP_WAKE`：它广播所有非连续动画窗口，而直播窗自己不请求续帧，
+    于是后台 App 通道的每条消息（输入桥也会发）都把它整窗失效一次。windui 补丁 106 给每窗
+    加 `WindowConfig.wake_on_channel`（默认 true；`Window::wake_on_channel(false)` 可关），
+    `WM_APP_WAKE` 只通知开关为 true 且不由帧循环供帧的窗口；直播窗设 false，只由
+    `live_beat_once` 在 `live_frame_pending` 时按标题出帧。主窗口、面板和“通道由主宿主排空”
+    的归属不变；直播窗本就不消费 App 通道，故不会丢消息。步骤 5 两轮实测：window-fx 的
+    直播窗绘制 75.35→21.20 次/秒，占 1 核 CPU 97.45→56.03，帧生成 16.40→42.05 帧/秒，
+    覆盖层占用 7.91MB 与浏览器线缆吞吐不变（对照场景另有 ±10% 级漂移，见测量记录）。
+    ★ **2026-12-17（设置面板也退出 App 通道唤醒广播）**：面板和直播窗一样不消费
+    `App::channel`（通道统一由覆盖层主宿主在帧里排空），却因 `wake_on_channel` 默认
+    `true` 在每条通道消息上被 `WM_APP_WAKE` 整窗失效。面板的动态内容走信号：`Signal::set`
+    会立跨窗脏标记，windui 在消息分发收尾经 `broadcast_signal_dirty` 刷新其余窗口；
+    `UiMsg::Update` / `TempUsage` 的分支注释也写明面板状态行/进度条由信号自动标脏。
+    配置对账命中后的 `mark_dirty_all()` 仍由覆盖层 250ms 定时器执行。`open_panel` 因此设
+    `wake_on_channel(false)`。步骤 6 的两轮测量没有可归因的稳定 CPU 变化（同轮空载/无关
+    场景也摆 ±20%，帧速同时下降；详见测量记录），保留为去掉冗余整窗失效的清理；直播窗
+    绘制率、覆盖层占用与浏览器线缆吞吐均不因此改变。
 11. **图像缓存按真实占数收预算（2026-12-11）**：`render.rs` 的 `IMG_CACHE_BYTES_CAP` /
     `SCALE_CACHE_BYTES_CAP` 原先只数 `RgbaBitmap` 一份，漏了 `WImage::from_rgba` 内部的
     Pixmap（整图拷贝 + 预乘）那一份 —— 名义 32MiB 实际占 ~64MiB。统一走
@@ -642,7 +675,7 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
     ★ 判据：`EmptyWorkingSet` 后只降 1.5MB → 内存是**真被持有**的，只能"少持有"，
     靠工作集整理糊弄不掉。
     ★ 探针本身有个坑：资源目录按「exe 目录 → CWD」解析（`core::paths::asset_dir`），
-    桌宠皮肤在 `main/assets/KeyboardPet`。**CWD 不对 → 皮肤加载不到 → 桌宠一帧都不画**，
+    桌宠皮肤在 `main/assets/Keyboard`。**CWD 不对 → 皮肤加载不到 → 桌宠一帧都不画**，
     测出来的是"空覆盖层"（看起来内存更小）。跑探针必须在 crate 根目录。
 18. **覆盖层窗口按内容区域缩放（2026-12-12）**：只有键盘桌宠在画时，覆盖层窗口
     **本身**缩到桌宠那块（1920×1080 实测缩到 **658×665**），后备缓冲（DIB）随之
@@ -667,6 +700,14 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
     回归锁 `overlay_shrinks_to_the_pet_only_when_nothing_else_draws` +
     `content_bounds_covers_the_pet_and_stays_inside_the_screen` +
     `content_bounds_grows_upward_with_the_bubble_font`。
+    ★ **2026-12-16 追加（Window / Browser 直播）**：直播窗或浏览器源开启时，键盘按
+    `live.draws_on_desktop() == false` 画进直播表面，覆盖层已无键盘可见内容；若也没有
+    其它覆盖层内容，内容区域收成 **1×1**（windui 只接受正宽高；覆盖层仍是生成
+    `live_draw_list` 的帧引擎，缩窗只省整屏软栅格与 DIB，不改变帧路由）。鼠标特效
+    （`trail_gate`）、按键回显、标注、计时器、GIF/长截图/截图编辑、录屏倒计时/浮字/
+    白闪、放大镜任一在画仍必须整屏——否则录屏里的鼠标特效会一起消失。回归锁
+    `overlay_shrinks_to_tiny_when_only_live_frames_draw` +
+    `overlay_keeps_the_whole_screen_for_live_mouse_effects`。
 
 ### 9.2 仍值得做的 targeted 优化（按 ROI 排序）
 
@@ -841,8 +882,8 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
   改为 `Digit7`（  虚拟键盘的 `code_to_name` 本来就是 `Char7`/`Num7` 分名，故无此问题）。
   ★ **同日定稿（用户拍板，覆盖上面那轮的"删 game"）**：`game` 作为**桌宠专属**布局恢复，且是
   **出厂默认方案**——源文件是用户指定 `build/game.layout.json`（14 键 + 左右鼠标键，精简掉
-  桌宠不画的滚轮/侧键），落到 `assets/KeyboardPet/layouts/game.layout.json`；它与虚拟键盘
-  的 `VirtualKeyboards/layouts/game.layout.json`（18 键，含滚轮/侧键）**是两份不同资产**，各目录
+  桌宠不画的滚轮/侧键），落到 `assets/Keyboard/layouts/game.layout.json`；它与虚拟键盘
+  的 `Keyboard/layouts/game.layout.json`（18 键，含滚轮/侧键）**是两份不同资产**，各目录
   独立。桌宠布局目录现为四套：`game`（默认）/ `ansi_104` / `ansi_60` / `ansi_60_mouse`。
   `DEFAULT_LAYOUT_ID`、`default_keyboard_pet_layout()` 与 `persist` 的空串归一目标同步为 `game`。
   同轮 `ansi_60_mouse` 的显示名定为「ANSI 60 + 鼠标」（虚拟键盘与桌宠两份同步）：
@@ -868,7 +909,7 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
   （真实光标左下 → 垫内鼠标右上），否则“手在动”和“鼠标在动”方向相反，看起来像鼠标自己漂。
   凡是“物理输入 → 画面位置”的映射，都要跟同一个坐标系一起翻，不能只翻看得见的键帽。
 - **命名口径：键盘桌宠 ≠ 桌宠（2026-12-02）**：当前功能端到端收敛为 `keyboard_pet` / `KeyboardPet`
-  ——模块、配置键、`assets/KeyboardPet/`、面板卡片 id、工具名一律带 `keyboard` 限定；`DeskPet`
+  ——模块、配置键、`assets/Keyboard/`、面板卡片 id、工具名一律带 `keyboard` 限定；`DeskPet`
   这个名字整体空出来，留给以后真正"自己的桌宠"。理由：一个功能一个命名空间（沿用 `paths.rs`
   的版图约定），未来那只宠若是另一套行为模型，共用引擎到时再抽，不提前用目录名绑死。
   升级兼容：`config.json` 的 `desk_pet` 与 `ui.expanded` 两张卡 id 在 JSON 层一次性迁移；
@@ -888,7 +929,7 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
   （body 96 / hand 32 / feet 64×32 / eyes 32），JSON 里的距离、角度、缩放全部是相对这套
   口径的值。**判据**：换任意分辨率的合法 DDNet 图集，人物大小、手落点、眼睛间距不变。
 - **键盘布局并轨虚拟键盘（2026-12-03，用户拍板）**：桌宠不再维护私有 `layouts/`，面板「键盘布局」
-  直接列 `VirtualKeyboards/layouts/*.layout.json`（两套各选各的，互不影响）。渲染侧只做
+  直接列 `Keyboard/layouts/*.layout.json`（两套各选各的，互不影响）。渲染侧只做
   「`vk::layout::Layout` → 画布坐标」的换算：行内流式/`at` 绝对定位/`path` 异形鼠标件/
   `backdrop`/`indicator` 全部复用虚拟键盘的解析结果，避免两份 JSON 规则各自漂移。
   场景高度随布局长高（宽恒 612，人物手位基准 0.72×410 不变）。**作废的旧口径**：
@@ -917,7 +958,7 @@ PipWindow::present ──发布面板位图──▶ 共享槽 ──▶ Session
   同色，按下毫无反馈；见《踩坑记录》§17.56）。
 - **整场景三维旋转（2026-12-03，用户拍板）**：X/Y/Z 旋转作用**人物 + 键盘**，不是只转键盘。
   `DrawCmd` 没有旋转字段，故：几何图形投影成多边形直接画；人物部件与键帽文字按四角单应
-  做**逆向采样**（`scene3d::warp_quad`），文字由 GDI 预烘成透明底位图（`text_raster::render_label`）。
+  做**逆向采样**（`virtual_keyboard::projection::warp_quad`），文字由 GDI 预烘成透明底位图（`text_raster::render_label`）。
   用户明确选择"文字跟随键帽倾斜"而非屏幕对齐——小字号会糊，是接受的代价。
   视角 0/0/0 时走原矢量快路径（圆角矩形 + 轴对齐文字），逐像素不变；这也让老测试口径保持有效。
   透视固定（相机距离 = 场景长边 2.2 倍），不开放强度参数：用户只要求 XYZ 三轴。

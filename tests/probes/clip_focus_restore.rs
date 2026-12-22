@@ -240,7 +240,7 @@ fn write_out(p: &PathBuf, o: &Out) {
 }
 
 #[test]
-#[ignore = "真起 notepad 并抢占前台，须真实桌面会话；经 build/probe.py 按需运行"]
+#[ignore = "真起 notepad 并抢占前台，须真实桌面会话；经 tools/build/probe.py 按需运行"]
 fn focus_restore_matches_across_integrity_levels() {
     unsafe {
         let child_mode = std::env::var("CURSEEN_CLIP_PROBE_CHILD").as_deref() == Ok("1");

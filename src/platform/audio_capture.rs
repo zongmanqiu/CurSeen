@@ -26,7 +26,7 @@
 
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Media::Audio::{
@@ -169,10 +169,9 @@ pub struct AudioCapture {
     /// "另一路真的没声音"（loopback 在没有播放会话时一个包都不产）。
     /// ★ 判据必须是**等待了多久**，不能是"堆了多少样本"——见 [`LANE_IDLE_WAIT`]。
     idle_since: Mutex<Option<Instant>>,
-    /// 采集线程句柄：Drop 时 join，保证"停止请求 → 线程确认退出"闭环
-    /// （不 join 也能自终，但尾部线程与缓冲会多活一个采集周期，且与
-    /// Recorder / MicMonitor 的口径不一致。泄露审计 ）。
-    threads: Vec<thread::JoinHandle<()>>,
+    /// 采集线程句柄 + 各自的退出信号接收端：`Drop` 时有界 join，
+    /// 超时则分离句柄，绝不把录制收尾拖死（驱动/COM 卡住时线程仍可能不退出）。
+    threads: Vec<(thread::JoinHandle<()>, std::sync::mpsc::Receiver<()>)>,
     /// 两路各自累计被溢出截断丢掉的样本数（**i16 计数不是帧数**）。
     ///
     /// 必须分路记账：同一次 stalled 期间两路丢的是同一段墙钟时间，直接相加会把
@@ -209,7 +208,7 @@ impl AudioCapture {
         // 截断丢弃量分路记账，由持有音频时间线的消费者取两路较大值。
         let dropped_mic = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let dropped_spk = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mut threads: Vec<thread::JoinHandle<()>> = Vec::new();
+        let mut threads: Vec<(thread::JoinHandle<()>, std::sync::mpsc::Receiver<()>)> = Vec::new();
 
         if capture_mic {
             let stop = stop.clone();
@@ -218,15 +217,17 @@ impl AudioCapture {
             let dropped = dropped_mic.clone();
             let dev = mic_device.to_string();
             let setting = mic_denoise.to_string();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
             if let Ok(h) = thread::Builder::new()
                 .name("curseen-audio-mic".into())
                 .spawn(move || {
+                    let _done_tx = done_tx;
                     run_capture_loop(
                         eCapture, false, &dev, buffer, stop, true, &setting, logged, dropped,
                     )
                 })
             {
-                threads.push(h);
+                threads.push((h, done_rx));
             }
         }
 
@@ -237,15 +238,17 @@ impl AudioCapture {
             let dropped = dropped_spk.clone();
             let dev = speaker_device.to_string();
             let setting = mic_denoise.to_string();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
             if let Ok(h) = thread::Builder::new()
                 .name("curseen-audio-spk".into())
                 .spawn(move || {
+                    let _done_tx = done_tx;
                     run_capture_loop(
                         eRender, true, &dev, buffer, stop, false, &setting, logged, dropped,
                     )
                 })
             {
-                threads.push(h);
+                threads.push((h, done_rx));
             }
         }
 
@@ -395,17 +398,15 @@ impl AudioCapture {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// 停止并**真正等到采集线程退出**（审查 BUG-8）。
+    /// 停止并等待采集线程退出（最多 `timeout`）；返回是否全部真的退出。
     ///
     /// `stop()` 只置标志，线程最慢还要等一个 `WaitForSingleObject(event, 100)` 周期
-    /// 才观察到并退出；录制尾部若固定 sleep 50ms 就取最后一批，可能撞上线程仍在
-    /// 写缓冲 → 末尾音频丢失。这里显式 join，退出后再取即为完整尾批。取完 threads
-    /// 已空，Drop 里的 join 循环空转无害（同一份所有权，不重复 join）。
-    pub fn wait_stopped(&mut self) {
+    /// 才观察到并退出；录制尾部等它退出后再取即为完整尾批。设备驱动/COM 卡住时不能
+    /// 无限 join，否则会把 `Recorder::finish` 的限时收尾一并拖死，故超时即分离句柄、
+    /// 如实返回 `false`，由调用方记 warn 并继续 Finalize。
+    pub fn wait_stopped(&mut self, timeout: Duration) -> bool {
         self.stop();
-        for h in self.threads.drain(..) {
-            let _ = h.join();
-        }
+        wait_threads_bounded(&mut self.threads, timeout)
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -416,10 +417,74 @@ impl AudioCapture {
 impl Drop for AudioCapture {
     fn drop(&mut self) {
         self.stop();
-        // join：采集循环每轮观察 stop 位后自终，join 最多等一个采集周期。
-        for h in self.threads.drain(..) {
-            let _ = h.join();
+        if !wait_threads_bounded(&mut self.threads, Duration::from_secs(2)) {
+            log::warn!("音频采集线程 2s 内未退出，分离并继续");
         }
+    }
+}
+
+/// 有界等一组采集线程：每条线程的 Sender 在线程结束时 drop，`recv_timeout` 只等剩余预算；
+/// 超时不 join 卡住的句柄（drop JoinHandle = 分离），不让调用方无限阻塞。
+fn wait_threads_bounded(
+    threads: &mut Vec<(thread::JoinHandle<()>, std::sync::mpsc::Receiver<()>)>,
+    timeout: Duration,
+) -> bool {
+    let deadline = Instant::now() + timeout;
+    let mut remaining = Vec::new();
+    let mut all_exited = true;
+    for (h, rx) in threads.drain(..) {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        // 每条线程的 Sender 在退出时 drop：Ok/Disconnected 都说明线程已收尾，
+        // 此时 join 立即返回；只有 Timeout 才保留句柄（drop 即分离），不无限阻塞。
+        match rx.recv_timeout(wait) {
+            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = h.join();
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                all_exited = false;
+                remaining.push((h, rx));
+            }
+        }
+    }
+    *threads = remaining;
+    all_exited
+}
+
+#[cfg(test)]
+mod bounded_join_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_join_returns_true_when_threads_exit() {
+        let mut threads = Vec::new();
+        for _ in 0..2 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let h = thread::spawn(move || drop(tx));
+            threads.push((h, rx));
+        }
+        assert!(wait_threads_bounded(&mut threads, Duration::from_secs(2)));
+        assert!(threads.is_empty());
+    }
+
+    #[test]
+    fn bounded_join_timeout_returns_promptly_and_keeps_stuck_handle() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = thread::spawn(move || {
+            let _hold_tx = tx;
+            // 模拟卡在驱动里的线程：400ms 后才放开，红骨架的无限 join 会等到它。
+            thread::sleep(Duration::from_millis(400));
+        });
+        let mut threads = vec![(h, rx)];
+        let t0 = Instant::now();
+        let exited = wait_threads_bounded(&mut threads, Duration::from_millis(50));
+        let elapsed = t0.elapsed();
+        assert!(!exited, "卡住的线程必须如实报未退出");
+        assert!(
+            elapsed < Duration::from_millis(350),
+            "有界 join 超时后应及时返回，实际 {elapsed:?}"
+        );
+        assert_eq!(threads.len(), 1, "未退出的句柄应保留以便后续清理");
+        let _ = wait_threads_bounded(&mut threads, Duration::from_secs(2));
     }
 }
 

@@ -184,6 +184,9 @@ struct OverlayCanvas {
     /// 区域在**本帧画完之后**发布、**下一帧**才生效（换区域要重建后备缓冲，
     /// 不能在一帧画到一半时换画布）。这个字段用于判"要不要发布"与"要不要补一帧"。
     published: Cell<Option<windui::platform::OverlayContentRegion>>,
+    /// 直播中鼠标特效缩窗的累积区域。`Some` 表示上一帧仍在按特效缩窗；
+    /// 只增不减，直到特效熄火或画布几何变化，避免移动特效被裁掉。
+    trail_region: Cell<Option<ScreenRect>>,
     /// 上一次见到的 DPI。只在真的变了时才把 UI 缩放推给模块（免去每帧写 Runtime）。
     dpi: Cell<f32>,
     /// 上次见到的 windui 后备缓冲代数（**补丁 032**）。代数变了 = 缓冲被重建/释放
@@ -229,6 +232,18 @@ fn safe_dpi(dpi: f32) -> f32 {
 }
 
 impl OverlayCanvas {
+    /// `inner` 是否完整落在 `outer` 内（屏幕物理坐标；用 i64 防边界相加溢出）。
+    fn screen_contains(outer: ScreenRect, inner: ScreenRect) -> bool {
+        let inner_right = i64::from(inner.x) + i64::from(inner.w);
+        let inner_bottom = i64::from(inner.y) + i64::from(inner.h);
+        let outer_right = i64::from(outer.x) + i64::from(outer.w);
+        let outer_bottom = i64::from(outer.y) + i64::from(outer.h);
+        i64::from(inner.x) >= i64::from(outer.x)
+            && i64::from(inner.y) >= i64::from(outer.y)
+            && inner_right <= outer_right
+            && inner_bottom <= outer_bottom
+    }
+
     fn new(runtime: Rc<RefCell<Runtime>>, vs: ScreenRect, dpi: f32) -> Self {
         let dpi = safe_dpi(dpi);
         let scale = 1.0 / dpi;
@@ -240,6 +255,7 @@ impl OverlayCanvas {
             vs: Cell::new(vs),
             client: Cell::new(vs),
             published: Cell::new(windui::platform::overlay_content_region()),
+            trail_region: Cell::new(None),
             dpi: Cell::new(dpi),
             buf_gen: std::cell::Cell::new(windui::platform::overlay_buffer_generation()),
             gif_drag: std::cell::Cell::new(None),
@@ -263,6 +279,7 @@ impl OverlayCanvas {
         let vs = crate::platform::display::virtual_screen();
         if vs != self.vs.get() {
             self.vs.set(vs);
+            self.trail_region.set(None);
             // 模块侧（拖尾边界、放大镜取样）用的是 Runtime 里那份，一并刷新。
             self.runtime.borrow_mut().set_screen(vs);
         }
@@ -581,6 +598,7 @@ impl Widget for OverlayCanvas {
             let gen = windui::platform::overlay_buffer_generation();
             if gen != self.buf_gen.get() {
                 self.buf_gen.set(gen);
+                self.trail_region.set(None);
                 rt.invalidate_spotlight();
             }
             rt.frame();
@@ -593,8 +611,58 @@ impl Widget for OverlayCanvas {
         // 区域**下一帧生效**：换区域要重建后备缓冲（画布尺寸变了），不能在一帧
         // 画到一半时换。故本帧读到的仍是 windui 正在用的那块（`sync_view` 已按
         // 它对齐平移量），这里发布的是"下一帧要用的那块"。
+        let mut wait_for_region = false;
         {
-            let region = self.runtime.borrow().overlay_content_region();
+            let rt = self.runtime.borrow();
+            let mut region = rt.overlay_content_region();
+            if rt.overlay_live_effect_context() {
+                match rt.overlay_live_effect_bounds() {
+                    Ok(Some(current)) => {
+                        // 特效在动：区域只能沿上一帧向外扩，不能追着粒子收缩——
+                        // 窗口要下一帧才重建，这帧画的内容必须始终落在上一块缓冲里。
+                        let merged = match self.trail_region.get() {
+                            Some(prev) => {
+                                let x0 = i64::from(prev.x).min(i64::from(current.x));
+                                let y0 = i64::from(prev.y).min(i64::from(current.y));
+                                let x1 = (i64::from(prev.x) + i64::from(prev.w))
+                                    .max(i64::from(current.x) + i64::from(current.w));
+                                let y1 = (i64::from(prev.y) + i64::from(prev.h))
+                                    .max(i64::from(current.y) + i64::from(current.h));
+                                ScreenRect::new(
+                                    x0 as i32,
+                                    y0 as i32,
+                                    (x1 - x0) as i32,
+                                    (y1 - y0) as i32,
+                                )
+                            }
+                            None => current,
+                        };
+                        // 当前画布(上一帧的区域)装不下这一帧的内容时不能先裁掉：
+                        // 区域下一帧才生效，本帧先空一拍，等新缓冲就位再画。
+                        if !Self::screen_contains(self.client.get(), current) {
+                            wait_for_region = true;
+                        }
+                        self.trail_region.set(Some(merged));
+                        region = merged;
+                    }
+                    Ok(None) => {
+                        // 特效还活着但这帧没有可测绘制内容：保留上一块区域，别让
+                        // 刚淡出的上一帧残留被 1×1 缓冲瞬间裁掉。
+                        if let Some(prev) = self.trail_region.get() {
+                            region = prev;
+                        }
+                    }
+                    Err(()) => {
+                        // 出现无法安全估界的指令（描边/文字等），立刻回到整屏。
+                        if !Self::screen_contains(self.client.get(), region) {
+                            wait_for_region = true;
+                        }
+                        self.trail_region.set(None);
+                    }
+                }
+            } else {
+                self.trail_region.set(None);
+            }
             let region = windui::platform::OverlayContentRegion {
                 x: region.x,
                 y: region.y,
@@ -608,6 +676,11 @@ impl Widget for OverlayCanvas {
                 // 区域也就没人去应用（窗口会一直停在旧尺寸）。
                 request_repaint();
             }
+        }
+        if wait_for_region {
+            // 让选中的新区域下一帧生效；这一帧不往旧缓冲区里画（避免把特效裁掉）。
+            request_repaint();
+            return;
         }
 
         // 绘制 DrawList。增量帧（聚光灯挪洞）跳过整窗清屏、只画脏区，并请后端
@@ -698,7 +771,7 @@ impl Widget for OverlayCanvas {
 
         // 续帧
         let window = Rect::new(0, 0, bounds.w, bounds.h);
-        match rt.frame_demand() {
+        match rt.overlay_frame_demand() {
             FrameDemand::Now => request_repaint_in(window),
             // 定时变化（按键弹窗/标注提示的淡出）：报出截止时刻，平台睡到那时再唤醒，
             // 中间一帧都不出。

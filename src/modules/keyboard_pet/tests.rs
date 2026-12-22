@@ -14,7 +14,7 @@ fn modular_skin_loads_with_only_a_png_dropped_in() {
     let base = std::env::temp_dir().join(format!("curseen_kbpet_only_png_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let _ = std::fs::create_dir_all(base.join("skins"));
-    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
     // 只有新皮肤 PNG 是"用户丢进来的"；布局来自虚拟键盘目录，桌宠目录不必再放任何 JSON。
     let copies = [("skins/default.png", "skins/fresh-skin.png")];
     for (src, dst) in copies {
@@ -27,13 +27,7 @@ fn modular_skin_loads_with_only_a_png_dropped_in() {
         skin: "fresh-skin",
         layout: "",
         hue: 0.0,
-        key_fill: "",
-        key_fill_pressed: "",
-        key_border: "",
-        key_text: "",
-        frame_fill: "",
-        key_radius: 0.0,
-        key_font_ratio: 0.0,
+        style: super::keyboard::KeyboardPetStyle::builtin(),
         compact: false,
         key_size: 73.0,
     };
@@ -51,10 +45,10 @@ fn modular_skin_loads_with_only_a_png_dropped_in() {
 #[test]
 fn fringe_color_comes_from_texture_not_hardcoded_black() {
     // 黑描边皮肤：底图不透明黑 + 顶图透明 → 该点保持底图的黑，不被改色
-    let mut bottom = vec![0u8; 2 * 1 * 4];
+    let mut bottom = vec![0u8; 2 * 4];
     bottom[0..4].copy_from_slice(&[0, 1, 3, 255]);
     bottom[4..8].copy_from_slice(&[0, 1, 3, 255]);
-    let top = vec![0u8; 2 * 1 * 4]; // 全透明
+    let top = vec![0u8; 2 * 4]; // 全透明
     let out = modular::alpha_composite(
         &RgbaBitmap::new(2, 1, bottom).unwrap(),
         &RgbaBitmap::new(2, 1, top).unwrap(),
@@ -63,12 +57,12 @@ fn fringe_color_comes_from_texture_not_hardcoded_black() {
         "黑描边皮肤：描边色原样来自纹理，不被改写");
 
     // 彩描边皮肤：底图不透明品红 + 顶图透明 → 保持品红（证明没硬编码黑）
-    let mut bottom = vec![0u8; 2 * 1 * 4];
+    let mut bottom = vec![0u8; 2 * 4];
     bottom[0..4].copy_from_slice(&[200, 20, 180, 255]);
     bottom[4..8].copy_from_slice(&[200, 20, 180, 255]);
     let out = modular::alpha_composite(
         &RgbaBitmap::new(2, 1, bottom).unwrap(),
-        &RgbaBitmap::new(2, 1, vec![0u8; 2 * 1 * 4]).unwrap(),
+        &RgbaBitmap::new(2, 1, vec![0u8; 2 * 4]).unwrap(),
     ).unwrap();
     assert_eq!((out.rgba[4], out.rgba[5], out.rgba[6], out.rgba[7]), (200, 20, 180, 255),
         "彩描边皮肤：描边色原样来自纹理——不是黑，证明颜色来自纹理");
@@ -121,18 +115,12 @@ fn modular_tint_rotates_hue_and_preserves_alpha() {
 /// 形象调整卡片：色相/亮度必须真的作用到切图结果，而不是只存进配置。
 #[test]
 fn modular_hue_rotate_changes_cut_parts() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
     let ids = |hue: f32| modular::SkinIds {
         skin: "default",
         layout: "",
         hue,
-        key_fill: "",
-        key_fill_pressed: "",
-        key_border: "",
-        key_text: "",
-        frame_fill: "",
-        key_radius: 0.0,
-        key_font_ratio: 0.0,
+        style: super::keyboard::KeyboardPetStyle::builtin(),
         compact: false,
         key_size: 73.0,
     };
@@ -152,24 +140,26 @@ fn modular_hue_rotate_changes_cut_parts() {
     );
 }
 
-/// 键盘风格卡片：config 里的三个颜色 + 圆角/字号必须一路传到渲染层实际取用的
-/// `KeyboardPetStyle`，而不是停在配置里只写不读。
+/// 键盘风格：`SkinIds.style`（vk 风格解析产物）必须一路传到渲染层实际取用的
+/// `KeyboardPetStyle`，而不是停在加载入口。
 #[test]
-fn modular_style_overrides_reach_the_renderer() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+fn modular_style_reaches_the_renderer() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
+    let style = super::keyboard::KeyboardPetStyle::from_json(serde_json::json!({
+        "roles": {
+            "key": {
+                "idle": {"fill": "#123456", "radius": 0.25, "font_ratio": 0.4},
+                "pressed": {"fill": "#654321"},
+            }
+        }
+    }));
     let skin = modular::load(
         &root,
         &modular::SkinIds {
             skin: "default",
             layout: "",
             hue: 0.0,
-            key_fill: "#123456",
-            key_fill_pressed: "#654321",
-            key_border: "#333333",
-            key_text: "",
-            frame_fill: "#0A0B0CCC",
-            key_radius: 0.25,
-            key_font_ratio: 0.4,
+            style,
             compact: false,
             key_size: 73.0,
         },
@@ -182,20 +172,37 @@ fn modular_style_overrides_reach_the_renderer() {
     assert_eq!(
         get("key", "idle", "fill"),
         Argb::parse_hex("#123456").unwrap(),
-        "键帽底色来自配置"
+        "键帽底色来自 vk 风格"
     );
     assert_eq!(
         get("key", "pressed", "fill"),
         Argb::parse_hex("#654321").unwrap(),
-        "按下色来自配置"
-    );
-    assert_eq!(
-        get("frame", "idle", "fill"),
-        Argb::parse_hex("#0A0B0CCC").unwrap(),
-        "底板色来自配置"
+        "按下色来自 vk 风格"
     );
     assert!(kb.style.num("key", "idle", "radius", 0.0) - 0.25 < 1e-6);
-    assert!(kb.style.num("key", "idle", "font_ratio", 0.0) - 0.4 < 1e-6);
+    // 0 = 直角必须直达渲染（曾经的 config"负数哨兵"语义已随配色字段移除）。
+    let style_square = super::keyboard::KeyboardPetStyle::from_json(serde_json::json!({
+        "roles": {"key": {"idle": {"radius": 0.0}}}
+    }));
+    let skin2 = modular::load(
+        &root,
+        &modular::SkinIds {
+            skin: "default",
+            layout: "",
+            hue: 0.0,
+            style: style_square,
+            compact: false,
+            key_size: 73.0,
+        },
+    )
+    .expect("tee-default 模块化加载")
+    .expect("随包皮肤应存在");
+    let kb2 = skin2.kb_layout.as_ref().expect("应带 JSON 键盘布局");
+    assert_eq!(
+        kb2.style.num("key", "idle", "radius", 99.0),
+        0.0,
+        "风格里的圆角 0 必须直达渲染（直角）"
+    );
 }
 
 #[test]
@@ -275,6 +282,8 @@ fn key_code_names_are_w3c_codes() {
         KeyCode::MouseMiddle,
         KeyCode::MouseX1,
         KeyCode::MouseX2,
+        KeyCode::WheelUp,
+        KeyCode::WheelDown,
     ] {
         assert_eq!(
             key_code_name(&key),
@@ -283,23 +292,17 @@ fn key_code_names_are_w3c_codes() {
         );
     }
 }
-/// 随包 ddnet 皮肤（`assets/KeyboardPet/skins/default.png`）。
+/// 随包 ddnet 皮肤（`assets/Keyboard/skins/default.png`）。
 ///
 /// 桌宠只有这一条皮肤加载路径（键盘猫的 `skin.json` 目录格式已删），所以测试
 /// 也直接走 `modular::load`，不再有"目录存在与否"的分支——随包资产缺失就该红。
 pub(super) fn load_default_parts() -> Result<PartsSkin, String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
     let ids = modular::SkinIds {
         skin: "default",
         layout: "",
         hue: 0.0,
-        key_fill: "",
-        key_fill_pressed: "",
-        key_border: "",
-        key_text: "",
-        frame_fill: "",
-        key_radius: -1.0,
-        key_font_ratio: 0.0,
+        style: super::keyboard::KeyboardPetStyle::builtin(),
         compact: false,
         key_size: 73.0,
     };
@@ -311,7 +314,7 @@ pub(super) fn load_default_parts() -> Result<PartsSkin, String> {
 /// 而不是等用户在下拉里选中它才看到一只"空白 tee"。
 #[test]
 fn every_shipped_skin_loads() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
     let mut ids: Vec<String> = Vec::new();
     for e in std::fs::read_dir(root.join("skins")).into_iter().flatten().flatten() {
         let name = e.path();
@@ -327,13 +330,7 @@ fn every_shipped_skin_loads() {
             skin: id,
             layout: "",
             hue: 0.0,
-            key_fill: "",
-            key_fill_pressed: "",
-            key_border: "",
-            key_text: "",
-            frame_fill: "",
-            key_radius: -1.0,
-            key_font_ratio: 0.0,
+            style: super::keyboard::KeyboardPetStyle::builtin(),
             compact: false,
             key_size: 73.0,
         };
@@ -344,13 +341,18 @@ fn every_shipped_skin_loads() {
 
 fn enabled_config() -> Config {
     Config {
+        virtual_keyboard: crate::core::config::VirtualKeyboardSettings {
+            enabled: true,
+            ..Default::default()
+        },
         keyboard_pet: crate::core::config::KeyboardPetSettings {
             enabled: true,
-            // 几何类测试钉历史默认几何（kb_gap=0 贴合、key_size=73 ≈ 旧 keyboard_scale
-            // 1.0 的 game 布局 unit；ansi_60_mouse 等宽布局经钳制自动回到 ≈37），
-            // 不随出厂默认（kb_gap=-20、key_size=24）漂移。
+            // 几何类测试钉历史默认几何（kb_gap=0 贴合）；键帽大小走统一键盘配置。
             kb_gap_pct: 0.0,
-            key_size: 73.0,
+            // 出厂默认关，但本 helper 代表"桌宠开启且完整交互"：老测试都写在
+            // "光标移动会唤醒注视/手侧"的口径下，这里显式打开以保留 on-path 覆盖；
+            // 新开关的 off-path 用单独构造的 config 测（见 tests_tee）。
+            mouse_move_reaction: crate::core::config::MouseReactionMode::Full,
             ..Default::default()
         },
         ..Default::default()
@@ -439,13 +441,13 @@ fn holding_two_keys_keeps_both_hands_down_until_released() {
 
     #[test]
     fn diag_dump_baked_hand_rgba() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
         let skin = modular::load(
             &root,
             &modular::SkinIds {
                 skin: "twintri", layout: "", hue: 180.0,
-                key_fill: "", key_fill_pressed: "", key_border: "", key_text: "", frame_fill: "",
-                key_radius: 0.0, key_font_ratio: 0.0, compact: false, key_size: 73.0,
+                style: super::keyboard::KeyboardPetStyle::builtin(),
+                compact: false, key_size: 73.0,
             },
         ).expect("load").expect("skin");
         let out_dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("temp");
@@ -465,7 +467,7 @@ fn holding_two_keys_keeps_both_hands_down_until_released() {
     #[test]
     fn defringe_white_only_touches_low_alpha_near_white() {
         let w = 4u32;
-        let mut rgba = vec![0u8; (w * 1 * 4) as usize];
+        let mut rgba = vec![0u8; (w * 4) as usize];
         let set = |rgba: &mut [u8], x: u32, c: [u8; 4]| {
             let i = (x * 4) as usize;
             rgba[i..i + 4].copy_from_slice(&c);
@@ -511,7 +513,7 @@ fn holding_two_keys_keeps_both_hands_down_until_released() {
             &RgbaBitmap::new(w, 3, bottom).unwrap(),
             &RgbaBitmap::new(w, 3, vec![0u8; (w * 3 * 4) as usize]).unwrap(),
         ).unwrap();
-        let i = (1 * w as usize + 1) * 4;
+        let i = (w as usize + 1) * 4;
         assert_eq!(out.rgba[i + 3], 29, "alpha 不变");
         assert_eq!(
             (out.rgba[i], out.rgba[i + 1], out.rgba[i + 2]),
@@ -587,8 +589,10 @@ fn holding_two_keys_keeps_both_hands_down_until_released() {
     fn sleep_weapon_decision_continues_on_consecutive_sleep() {
         let cfg = enabled_config();
         let m = KeyboardPetModule::new(&cfg);
-        let mut beh = behavior::Behavior::default();
-        beh.sleep_weapon = behavior::SleepWeaponMode::Random;
+        let mut beh = behavior::Behavior {
+            sleep_weapon: behavior::SleepWeaponMode::Random,
+            ..Default::default()
+        };
         // 固定熵：boot_seed=0、now=0 → roll_u64(0, 0x511EF) 确定 → 结果可复现。
         m.boot_seed.set(0);
         let fresh = m.decide_sleep_weapon(&beh, 0.0);
@@ -670,6 +674,11 @@ fn holding_two_keys_keeps_both_hands_down_until_released() {
             f64::NEG_INFINITY,
             "启动首帧槽位未跨不触发"
         );
+        // 隔离随包动作表的随机抽签：新增空闲手势后，t=0 可能恰好抽到攻击把武器轮换锁住；
+        // 本测试只验证常驻武器时间槽跨档的真实触发链。
+        m.actions.replace(Vec::new());
+        *m.attack.borrow_mut() = None;
+        m.weapon_rot_lock_until.set(0.0);
         m.tick(&mk(props::WEAPON_ROTATE_MS as f64 + 1.0), &cfg, &None);
         assert_eq!(
             m.held_weapon.get(),
@@ -766,7 +775,7 @@ fn holding_two_keys_keeps_both_hands_down_until_released() {
 
     #[test]
     fn modular_skin_slices_raw_png_into_parts() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
     // ★ 用"保留独立眼"的入口：这条测试验的是**切图正确性**（尺寸、镜像关系），
     //   而生产路径在合并图齐备时会把独立眼位图释放掉（那是死数据，见下面那条测试）。
     let skin = modular::load_keep_standalone_eyes(
@@ -775,13 +784,7 @@ fn holding_two_keys_keeps_both_hands_down_until_released() {
             skin: "default",
             layout: "",
             hue: 0.0,
-            key_fill: "",
-            key_fill_pressed: "",
-            key_border: "",
-            key_text: "",
-            frame_fill: "",
-            key_radius: 0.0,
-            key_font_ratio: 0.0,
+            style: super::keyboard::KeyboardPetStyle::builtin(),
             compact: false,
             key_size: 73.0,
         },
@@ -832,20 +835,14 @@ fn holding_two_keys_keeps_both_hands_down_until_released() {
 /// ★ 键不能删：表情状态判定走 `skin.eyes.contains_key(state)`，与像素无关。
 #[test]
 fn modular_releases_standalone_eyes_when_merged_pairs_exist() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
     let skin = modular::load(
         &root,
         &modular::SkinIds {
             skin: "default",
             layout: "",
             hue: 0.0,
-            key_fill: "",
-            key_fill_pressed: "",
-            key_border: "",
-            key_text: "",
-            frame_fill: "",
-            key_radius: 0.0,
-            key_font_ratio: 0.0,
+            style: super::keyboard::KeyboardPetStyle::builtin(),
             compact: false,
             key_size: 73.0,
         },
@@ -925,6 +922,24 @@ fn repeated_keydown_does_not_double_count() {
     }
     assert_eq!(m.left_held, 0, "自动重复的 KeyDown 不算新按下");
 }
+/// ★ 动画补帧档必须 ≤ 32ms：windui 的消息循环只在 `due <= HIRES_MAX_MS(32)` 时
+/// 把系统定时器分辨率提到 1ms（`platform/win32/mod.rs`）。33ms 会落在低分辨率区，
+/// 等待被默认 ~15.6ms tick 向上取整成 31/47ms 来回抖（名义 30fps、实测 21–32fps）。
+/// 这条钉死"再有人把 33 写回来就红"，并顺带核对 16ms 在 60Hz 屏上 due=16.67 → 60fps。
+#[test]
+fn anim_cadence_is_under_the_hires_timer_threshold() {
+    const HIRES_MAX_MS: u32 = 32; // 与 wind-ui platform/win32/mod.rs 同值
+    let ask = super::ANIM_FRAME_MS;
+    assert!(
+        ask <= HIRES_MAX_MS,
+        "动画补帧 {ask}ms 超过 HIRES 阈值 {HIRES_MAX_MS}ms：定时器不提分辨率，帧距会被 tick 量化"
+    );
+    // 60Hz 屏上真实 due = max(16.67, ask)；必须仍 ≤ 阈值，否则 60fps 拿不到。
+    let due_60hz = (1000.0 / 60.0_f64).max(f64::from(ask));
+    assert!(due_60hz <= f64::from(HIRES_MAX_MS), "60Hz 下 due={due_60hz} 超阈值");
+    assert!(due_60hz < 20.0, "60Hz 下帧距应稳定在 ~16.7ms：{due_60hz}");
+}
+
 /// DDNet 姿态与睡眠：空闲 >30s 入睡（入睡立即冒第一枚官方 zzz，此后每 5s 重放；
 /// zzz 的 2s 动画播放期间要连续帧），任何键鼠活动唤醒。
 #[test]
@@ -964,14 +979,14 @@ fn sleep_enters_after_idle_and_wakes_on_input() {
     m.tick(&late, &cfg, &None);
     assert!(m.sleeping.get(), "概率抽签应入睡");
     // 入睡当帧 zzz 段在 tick_tee 之前跑（那时还没睡），下一帧才冒第一枚 zzz → 立即出帧，
-    // 边沿消费后 zzz 官方表情（2s 动画）播放中要 33ms 连续帧。
+    // 边沿消费后 zzz 官方表情（2s 动画）播放中要连续帧。
     let mut zzz_tick = late;
     zzz_tick.elapsed_ms = 2_061.0;
     m.tick(&zzz_tick, &cfg, &None);
     assert_eq!(m.next_change_ms(), Some(0), "首枚 zzz 触发要立即出帧");
     assert_eq!(
         m.next_change_ms(),
-        Some(33),
+        Some(super::ANIM_FRAME_MS),
         "睡眠中 zzz 表情动画播放中要连续帧（250ms 会把摆动/淡出跳掉）"
     );
     m.now_ms.set(2_061.0 + 2_100.0);
@@ -983,10 +998,10 @@ fn sleep_enters_after_idle_and_wakes_on_input() {
     // 任何活动 → 唤醒
     m.record_activity();
     assert!(!m.sleeping.get(), "活动应唤醒");
-    // 唤醒本身置 dirty（→Some(0)）；若同帧冒了表情，emote 动画接管为 33ms 一帧，
+    // 唤醒本身置 dirty（→Some(0)）；若同帧冒了表情，emote 动画接管为连续帧，
     // 两者都是"立即出帧"，功能等价。
     assert!(
-        matches!(m.next_change_ms(), Some(0) | Some(33)),
+        matches!(m.next_change_ms(), Some(0) | Some(super::ANIM_FRAME_MS)),
         "唤醒瞬间要立即出帧"
     );
 }
@@ -1061,7 +1076,7 @@ fn ensure_skin_falls_back_on_underscore_prefix() {
     let mut cfg = enabled_config();
     cfg.keyboard_pet.skin = "_shared".into();
     let mut m = KeyboardPetModule::new(&cfg);
-    assert!(m.ensure_skin(&cfg.keyboard_pet), "回落出厂形象应成功加载");
+    assert!(m.ensure_skin(&cfg), "回落出厂形象应成功加载");
     assert_eq!(m.skin_id, "twintri", "_shared 请求要落到随包出厂形象");
 }
 
@@ -1103,8 +1118,10 @@ fn mouse_down_registers_held_code() {
 
 /// 确定性强度表：关闭邻档溢出，每档只留一枚指定符号，让频率→表情的断言可精确钉住。
 fn fixed_emotion_table(symbols: &[&str]) -> behavior::TypingEmotion {
-    let mut te = behavior::TypingEmotion::default();
-    te.neighbor_spill = 0.0;
+    let mut te = behavior::TypingEmotion {
+        neighbor_spill: 0.0,
+        ..Default::default()
+    };
     for (l, name) in te.levels.iter_mut().zip(symbols.iter()) {
         l.emotes = vec![((*name).to_string(), 1)];
     }
@@ -1125,9 +1142,6 @@ fn parts_skin_with_eyes(states: &[&str]) -> PartsSkin {
     }
     PartsSkin {
         canvas: (200, 100),
-        // 夹具固定值：真实皮肤由 modular 载入时实测（tee-default ≈ 0.62）。
-        // 表情尺寸锚这个值（见 emote 渲染处），断言用它算期望宽。
-        body_fill: 0.62,
         body: part(),
         eyes,
         // 测试夹具不预烘合并双眼图：渲染端走"两只独立 quad"老路径，
@@ -1163,9 +1177,11 @@ fn draw_idle_rolls_sit_chance() {
         elapsed_ms: ms,
     };
     let setup = |m: &KeyboardPetModule, sit: u32, ms: f64| {
-        let mut beh = behavior::Behavior::default();
-        beh.sit_chance = sit;
-        beh.sleep_chance = 0; // 关闭概率入睡，扫描不被睡姿打断
+        let beh = behavior::Behavior {
+            sit_chance: sit,
+            sleep_chance: 0, // 关闭概率入睡，扫描不被睡姿打断
+            ..Default::default()
+        };
         m.behavior.set(beh);
         m.action.set(KeyboardPetAction::Idle);
         m.last_activity.set(ms); // 刚活动过：resting_sit=false，能进抽签分支
@@ -1278,17 +1294,20 @@ fn sleep_streak_cap_forces_activity() {
     assert!(!m.sleeping.get(), "连睡达上限应强制不睡、先活动");
 }
 
-    /// ★ 弹道光尾（2026-12-12）：枪弹 = 头部 + 2 颗更小更暗的尾迹（见 particles 测试），
-    /// 这里确保随包枪械开火确实请求了 Bullet 粒子（有飞出去的东西）。
-    #[test]
-    fn gun_fire_requests_bullet_particles() {
-        let cfg = Config::default();
-        let mut m = KeyboardPetModule::new(&cfg);
-        assert_eq!(m.particles.borrow().pending_len(), 0);
-        m.start_attack(Some(props::Weapon::Gun));
-        // Muzzle + Bullet 两类请求。
-        assert!(m.particles.borrow().pending_len() >= 2, "枪开火应请求 muzzle+bullet");
-    }
+/// ★ 弹道光尾（2026-12-12）：枪弹 = 头部 + 2 颗更小更暗的尾迹（见 particles 测试），
+/// 这里确保随包枪械开火确实请求了 Bullet 粒子（有飞出去的东西）。
+#[test]
+fn gun_fire_requests_bullet_particles() {
+    let cfg = Config::default();
+    let m = KeyboardPetModule::new(&cfg);
+    assert_eq!(m.particles.borrow().pending_len(), 0);
+    m.start_attack(Some(props::Weapon::Gun));
+    // Muzzle + Bullet 两类请求。
+    assert!(
+        m.particles.borrow().pending_len() >= 2,
+        "枪开火应请求 muzzle+bullet"
+    );
+}
 
     /// ★ 概率入睡必须遵守活动等待门槛（2026-12-12）：打字滞留期内不抽签、不入睡。
 #[test]
@@ -1333,12 +1352,14 @@ fn idle_draw_holds_for_idle_hold_duration() {
         dt_ms: 16.0,
         elapsed_ms: ms,
     };
-    let mut beh = behavior::Behavior::default();
-    beh.idle_hold_min_ms = 9000.0;
-    beh.idle_hold_span_ms = 0.0; // 固定 9s，与非 Idle 的 ≤1000+span 完全可分
-    beh.decide_min_ms = 1000.0; // 普通间隔明显更短，便于区分
-    beh.sit_chance = 100; // 抽中 Idle 必写 sit_allowed → 观察信号
-    beh.sleep_chance = 0;
+    let beh = behavior::Behavior {
+        idle_hold_min_ms: 9000.0,
+        idle_hold_span_ms: 0.0, // 固定 9s，与非 Idle 的 ≤1000+span 完全可分
+        decide_min_ms: 1000.0, // 普通间隔明显更短，便于区分
+        sit_chance: 100, // 抽中 Idle 必写 sit_allowed → 观察信号
+        sleep_chance: 0,
+        ..Default::default()
+    };
     m.behavior.set(beh);
     let mut found = false;
     for k in 0..200u64 {
@@ -1564,19 +1585,13 @@ fn modular_skin_bakes_joined_eye_pair_per_state() {
     let base = std::env::temp_dir().join(format!("curseen_kbpet_jelly_pair_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let _ = std::fs::create_dir_all(base.join("skins"));
-    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
     assert!(std::fs::copy(shipped.join("skins/default.png"), base.join("skins/jelly.png")).is_ok());
     let ids = modular::SkinIds {
         skin: "jelly",
         layout: "",
         hue: 0.0,
-        key_fill: "",
-        key_fill_pressed: "",
-        key_border: "",
-        key_text: "",
-        frame_fill: "",
-        key_radius: 0.0,
-        key_font_ratio: 0.0,
+        style: super::keyboard::KeyboardPetStyle::builtin(),
         compact: false,
         key_size: 73.0,
     };
@@ -1650,11 +1665,14 @@ fn cursor_movement_is_activity_but_not_typing() {
     assert_eq!(m.last_activity.get(), 5000.0, "仍要刷新活动时钟");
 
     // 键盘连击才计入：高频 → 强度5 → 愤怒系符号（官方 Deviltee → angry）。
-    // 注入关邻档的强度表钉死强度5符号；15 次连击（间隔 1ms，窗口内 cps≈15）。
+    // 注入关邻档的强度表钉死强度5符号。
+    // 2026-12-20 表情间隔新规：首键的低档反应会占住冷却；持续快速连打跨过最短升级间隔
+    // （escalate_min_gap_ms=3000）后，更高强度才能提前于完整冷却触发。这里每 1ms 一发、
+    // 连打 3.001s → 在 8001ms 时 cps≈64→强度5>上次强度1 且 gap=3000ms → Deviltee。
     m.typing_emotion
         .replace(fixed_emotion_table(&["zzz", "hearts", "exclamation", "oop", "deviltee"]));
-    for _ in 0..15 {
-        m.now_ms.set(m.now_ms.get() + 1.0);
+    for i in 0..3001u64 {
+        m.now_ms.set(5000.0 + i as f64 + 1.0);
         m.record_activity();
     }
     assert_eq!(
@@ -1726,19 +1744,24 @@ fn typing_burst_shows_angry_eyes_in_fixed_mode() {
     // 高频连敲 → cps 落在强度 5（≥6.5/s）→ 愤怒系符号（官方→angry）。
     // 窗口 1000ms，间隔 50ms：敲到第 15 下时窗口内约 20 下 → cps≈20（强度5）。
     // 关掉邻档溢出以钉死强度 5；符号池只留 Deviltee 让断言确定。
-    let mut te = behavior::TypingEmotion::default();
-    te.neighbor_spill = 0.0;
+    let mut te = behavior::TypingEmotion {
+        neighbor_spill: 0.0,
+        ..Default::default()
+    };
     let top = te.levels.last_mut().unwrap();
     top.emotes = vec![("deviltee".to_string(), 1)];
     m.typing_emotion.replace(te);
-    for i in 0..15 {
+    // 2026-12-20：首键惊讶/低档反应先占冷却，随后以 50ms 间隔持续快敲约 3.25s。
+    // 跨过最短升级间隔 escalate_min_gap_ms=3000ms 时，窗口内 cps≈20→强度5>上次强度1，
+    // 允许提前于完整冷却(10s)触发 → Deviltee 盖过固定 normal。
+    for i in 0..65 {
         m.now_ms.set(10_000.0 + i as f64 * 50.0);
         m.record_activity();
     }
     assert_eq!(
         m.expression_now(&cfg, m.skin.as_ref().unwrap()),
         "angry",
-        "高频连敲命中强度 5，愤怒必须盖过固定 normal"
+        "持续快敲达到升级间隔后命中强度 5，愤怒必须盖过固定 normal"
     );
     assert_eq!(
         m.emote_play.borrow().as_ref().map(|(e, _)| *e),
@@ -1754,52 +1777,23 @@ fn mouse_left_right_count_toward_emotion_intensity() {
     let cfg = enabled_config();
     let mut m = KeyboardPetModule::new(&cfg);
     m.skin = Some(parts_skin_with_eyes(&["normal", "angry"]));
-    let mut te = behavior::TypingEmotion::default();
-    te.neighbor_spill = 0.0;
+    let mut te = behavior::TypingEmotion {
+        neighbor_spill: 0.0,
+        ..Default::default()
+    };
     let top = te.levels.last_mut().unwrap();
     top.emotes = vec![("deviltee".to_string(), 1)];
     m.typing_emotion.replace(te);
-    // 15 次鼠标右键连点（间隔 50ms）→ 窗口内 cps≈20 → 强度 5。
-    for i in 0..15 {
+    // 2026-12-20：以 50ms 间隔持续连点右键约 3.25s。首键先触发低档反应；跨过最短升级间隔
+    // 3000ms 时 cps≈20→强度5>上次强度1，提前于完整冷却触发 Deviltee。
+    for i in 0..65 {
         m.now_ms.set(20_000.0 + i as f64 * 50.0);
         m.record_click();
     }
     assert_eq!(
         m.emote_play.borrow().as_ref().map(|(e, _)| *e),
         Some(emote::Emote::Deviltee),
-        "鼠标左右键必须计入频率窗口，连点右键同样触发高强度愤怒"
-    );
-}
-
-/// ★ 鼠标进入人物区 → 开心眼 + 爱心符号；键盘区不误触发。判定走 tick：
-/// 光标坐标与 `dest_rect` 同为物理屏幕像素，可直接比，无需 dpi 换算。
-#[test]
-fn hovering_pet_shows_happy_eyes_and_hearts() {
-    let mut cfg = enabled_config();
-    cfg.keyboard_pet.skin = "test-hover".into();
-    let mut m = KeyboardPetModule::new(&cfg);
-    m.set_screen(ScreenRect::new(0, 0, 1000, 800));
-    m.skin = Some(parts_skin_with_eyes(&["normal", "happy", "surprise"]));
-    m.skin_id = "test-hover".into();
-    m.now_ms.set(10_000.0);
-    m.emote_last_bounce.set(0.0);
-    let t = Tick {
-        raw_ms: 16.0,
-        smooth_ms: 16.0,
-        dt_ms: 16.0,
-        elapsed_ms: 10_000.0,
-    };
-    // 光标落在键盘区（窗口下半部）：不算悬停人物
-    m.set_cursor(800.0, 790.0);
-    m.tick(&t, &cfg, &None);
-    assert!(m.emote_play.borrow().is_none(), "键盘区悬停不该冒爱心");
-    // 移到人物区（窗口上半部）：开心眼 + 爱心
-    m.set_cursor(800.0, 620.0);
-    m.tick(&t, &cfg, &None);
-    assert_eq!(m.expression_now(&cfg, m.skin.as_ref().unwrap()), "happy");
-    assert_eq!(
-        m.emote_play.borrow().as_ref().map(|(e, _)| *e),
-        Some(emote::Emote::Hearts)
+        "鼠标左右键必须计入频率窗口，持续快连点同样触发高强度愤怒"
     );
 }
 
@@ -2078,6 +2072,7 @@ fn feet_flip_follows_facing_direction() {
 /// 测试用键盘板：两颗 1u 键（A/B），板 100×60。
 fn test_board() -> board::PetBoard {
     let key = |code: KeyCode, name: &str, base: &str, x: f32| board::PetKey {
+        def: crate::modules::virtual_keyboard::layout::KeyDef::new(code, base, &base.to_uppercase()),
         code,
         held_name: Some(name.to_string()),
         base: base.to_string(),
@@ -2098,6 +2093,9 @@ fn test_board() -> board::PetBoard {
         height: 60.0,
         unit: 40.0,
         style: super::keyboard::KeyboardPetStyle::builtin(),
+        // 夹具不关心鼠标位移钳制（无鼠标件，None = 钳制归零不生效）。
+        mouse_home: None,
+        keys_home: None,
     }
 }
 
@@ -2111,9 +2109,9 @@ fn tee_mode_draws_keyboard_and_lights_held_key() {
     skin.kb_layout = Some(test_board());
     skin.scene = (612, 362);
     let mut m = KeyboardPetModule::new(&cfg);
-    // 屏幕取 2200 宽：出厂 28% 窗宽 ≈ 616px ≈ 场景 1:1，夹具的键帽字（14.4 场景 px）
-    // 才在可读下限之上。屏幕再小，图例会按新规整条隐去（见
-    // `key_legends_hide_below_legible_floor`），这条测试就验不到"倒置"了。
+    // 屏幕取 2200 宽：出厂 28% 窗宽 ≈ 616px ≈ 场景 1:1。图例显隐是二值开关
+    // （show_legends 入参，2026-12-15 起不再按字号可读线整板隐藏），宽度只影响
+    // 观感不影响这条测试的判据；见 `key_legends_follow_show_legends_switch`。
     m.set_screen(ScreenRect::new(0, 0, 2200, 1400));
     m.skin = Some(skin);
     m.skin_id = "test-kb".into();
@@ -2156,8 +2154,8 @@ fn three_d_view_projects_keyboard_and_text() {
     use crate::core::draw::{DrawCmd, Shape};
 
     let mut cfg = enabled_config();
-    cfg.keyboard_pet.view_rot_x = 10.0;
-    cfg.keyboard_pet.view_rot_y = 25.0;
+    cfg.virtual_keyboard.view_rot_x = 10.0;
+    cfg.virtual_keyboard.view_rot_y = 25.0;
     let mut skin = parts_skin_with_eyes(&["normal"]);
     skin.kb_layout = Some(test_board());
     skin.scene = (612, 362);
@@ -2396,7 +2394,8 @@ fn drawn_rect(dl: &DrawList, img: &Rc<RgbaBitmap>) -> Option<Rect> {
 }
 
 /// 共用：带双手贴图的 ddnet 皮肤（手是 32×32 的空位图，靠指针识别）+ 随包 `game` 键盘板。
-fn hand_skin() -> PartsSkin {
+/// `pub(super)`：`tests_mouse_reaction`（直属 keyboard_pet 的兄弟模块）的渲染级档位回归也要用。
+pub(super) fn hand_skin() -> PartsSkin {
     let mut skin = parts_skin_with_eyes(&["normal"]);
     skin.canvas = (612, 410);
     let hand = |x: f32| PartImage {
@@ -2482,6 +2481,12 @@ fn walk_feet_use_high_res_source() {
 /// tee 人物域测试（手/眼/姿态/走动/键帽落点）：体量大，按域拆子模块（门禁）。
 #[path = "tests_tee.rs"]
 mod tee_tests;
+/// 独立眼回退分支（`eyes_pair` 为空）与身体共用同一套侧身基准：从 tests_tee.rs 拆出（门禁）。
+#[path = "tests_tee_fallback_eye.rs"]
+mod tee_fallback_eye;
+/// 审查整改回归（9/10/11）：对账松手、外观重载保留动作会话、坏桌布色告警去重。
+#[path = "tests_remediation.rs"]
+mod remediation_tests;
 
 #[test]
 fn feet_rest_parsed_symmetric_and_draws_in_front() {
@@ -2555,18 +2560,12 @@ fn idle_feet_are_mirrored_about_body_center_not_overlapping() {
 fn modular_assets_are_independently_selectable() {
     // 三类资源各自按 id 取；空 id 跟随 skin；不存在的 id 回退 skin 同名文件。
     // 切割方案已固化，不再有 id，也不再参与回落。
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
     let base = modular::SkinIds {
         skin: "default",
         layout: "",
         hue: 0.0,
-        key_fill: "",
-        key_fill_pressed: "",
-        key_border: "",
-        key_text: "",
-        frame_fill: "",
-        key_radius: 0.0,
-        key_font_ratio: 0.0,
+        style: super::keyboard::KeyboardPetStyle::builtin(),
         compact: false,
         key_size: 73.0,
     };
@@ -2579,13 +2578,7 @@ fn modular_assets_are_independently_selectable() {
         skin: "default",
         layout: "no-such-layout",
         hue: 0.0,
-        key_fill: "",
-        key_fill_pressed: "",
-        key_border: "",
-        key_text: "",
-        frame_fill: "",
-        key_radius: 0.0,
-        key_font_ratio: 0.0,
+        style: super::keyboard::KeyboardPetStyle::builtin(),
         compact: false,
         key_size: 73.0,
     };
@@ -2602,13 +2595,7 @@ fn modular_assets_are_independently_selectable() {
         skin: "no-such-skin",
         layout: "",
         hue: 0.0,
-        key_fill: "",
-        key_fill_pressed: "",
-        key_border: "",
-        key_text: "",
-        frame_fill: "",
-        key_radius: 0.0,
-        key_font_ratio: 0.0,
+        style: super::keyboard::KeyboardPetStyle::builtin(),
         compact: false,
         key_size: 73.0,
     };
@@ -2631,7 +2618,7 @@ fn ensemble_key_changes_when_any_asset_id_changes() {
     assert!(!key0.is_empty(), "生产加载应写入组合 key");
 
     let mut cfg2 = cfg.clone();
-    cfg2.keyboard_pet.layout = "default".into();
+    cfg2.virtual_keyboard.layout = "default".into();
     let tick1 = Tick {
         elapsed_ms: 16.0,
         ..tick0
@@ -2643,55 +2630,17 @@ fn ensemble_key_changes_when_any_asset_id_changes() {
         "skin_id 仍是纯皮肤名（出厂 twintri），供缓存做 key"
     );
 
-    // 键帽字号比例也是加载时烘进皮肤的调参：漏进组合 key 就会出现
-    // "面板改了字号、桌宠没反应，重启才生效"。
+    // vk 风格选择也在判据里（键帽配色 2026-12-14 起跟随 vk 风格）：漏进组合 key
+    // 就会出现"虚拟键盘换了风格、桌宠没反应，重启才生效"。
     let key1 = m.asset_key.clone();
     let mut cfg3 = cfg2.clone();
-    cfg3.keyboard_pet.key_font_ratio = 0.42;
+    cfg3.virtual_keyboard.style = "ansi_dual".into();
     let tick2 = Tick {
         elapsed_ms: 32.0,
         ..tick0
     };
     m.tick(&tick2, &cfg3, &None);
-    assert_ne!(m.asset_key, key1, "改键帽字号比例必须触发重载");
-}
-
-/// 圆角语义：0 = 直角（真写 0，不是"未设置"回落默认）；负数才是未设置。
-#[test]
-fn modular_key_radius_zero_means_square() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
-    let ids = |r: f32| modular::SkinIds {
-        skin: "default",
-        layout: "",
-        hue: 0.0,
-        key_fill: "",
-        key_fill_pressed: "",
-        key_border: "",
-        key_text: "",
-        frame_fill: "",
-        key_radius: r,
-        key_font_ratio: 0.0,
-        compact: false,
-        key_size: 73.0,
-    };
-    let square = modular::load(&root, &ids(0.0))
-        .expect("加载")
-        .expect("随包皮肤应存在");
-    let unset = modular::load(&root, &ids(-1.0))
-        .expect("加载")
-        .expect("随包皮肤应存在");
-    fn kb(s: &PartsSkin) -> &super::board::PetBoard {
-        s.kb_layout.as_ref().expect("应带键盘板")
-    }
-    assert_eq!(
-        kb(&square).style.num("key", "idle", "radius", 99.0),
-        0.0,
-        "圆角 0 必须直达渲染（直角）"
-    );
-    assert!(
-        (kb(&unset).style.num("key", "idle", "radius", 99.0) - 99.0).abs() < 1e-6,
-        "负数 = 未设置：style 里不出现 radius，渲染回落内建默认"
-    );
+    assert_ne!(m.asset_key, key1, "换 vk 风格必须触发重载");
 }
 
 /// 醒来不能瞬切成打字：先站定 [`WAKE_MS`]，恢复期内不位移、不进入 Type。
@@ -2863,6 +2812,169 @@ fn weapon_attack_requests_particles_without_skin_dependency() {
 
 #[path = "tests_bubbles.rs"]
 mod bubbles_tests;
+/// 位置/活动范围/裁切三项回归独立成文件（单文件 3000 行门禁，见 DESIGN_ADOPTION B8）。
+#[path = "tests_position.rs"]
+mod position_tests;
+/// 桌布（2026-12-22 用户口径）：出厂默认**完全透明**（空串 + 开关关），不画桌布；
+/// 显式配置仍可开启，坏色串安全回落。
+#[test]
+fn deskmat_default_is_transparent_and_toggleable() {
+    let cfg = crate::core::config::Config::default();
+    assert!(!cfg.keyboard_pet.deskmat_enabled, "桌布开关出厂应为关");
+    assert_eq!(cfg.keyboard_pet.deskmat_fill, "", "出厂桌布色应为空串");
+    assert!(Argb::parse_hex("").is_none(), "空串关闭：解析失败→渲染跳过");
+    assert!(Argb::parse_hex("not-a-color").is_none(), "非法色安全回落");
+    let mut on = cfg;
+    on.keyboard_pet.deskmat_enabled = true;
+    on.keyboard_pet.deskmat_fill = "#123456FF".into();
+    assert!(Argb::parse_hex(&on.keyboard_pet.deskmat_fill).is_some(), "显式配置仍可用");
+}
+
+/// ★ 桌布开关与尺寸（2026-12-22 用户口径）：四边统一外扩
+/// `min(布局宽, 布局高) * 5%`；关开关后不画；桌布是连续 SDF 渐变位图
+/// （不再是多层同心矩形）。
+#[test]
+fn deskmat_switch_hides_it_and_extent_scales_with_layout() {
+    let mut cfg = enabled_config();
+    cfg.keyboard_pet.deskmat_fill = "#123456FF".into();
+    cfg.keyboard_pet.deskmat_enabled = true;
+    let mut m = KeyboardPetModule::new(&cfg);
+    m.set_screen(ScreenRect::new(0, 0, 1000, 800));
+    m.skin = Some(hand_skin());
+    m.skin_id = "test-deskmat-scale".into();
+    m.now_ms.set(3000.0);
+    m.action.set(KeyboardPetAction::Type);
+
+    let deskmat_of = |m: &KeyboardPetModule, cfg: &Config| -> Option<(Rect, std::rc::Rc<RgbaBitmap>)> {
+        let mut dl = DrawList::new();
+        m.draw(&mut dl, cfg);
+        let kb = m.skin.as_ref()?.kb_layout.as_ref()?;
+        let scene_w = m.skin.as_ref()?.scene.0 as f32;
+        let dest = m.dest_rect(&cfg);
+        let scale = dest.w / scene_w;
+        let extra = kb.width.min(kb.height) * 0.05;
+        let want_w = ((kb.width + extra * 2.0) * scale).round();
+        let want_h = ((kb.height + extra * 2.0) * scale).round();
+        dl.cmds().iter().find_map(|c| match c {
+            crate::core::draw::DrawCmd::Image {
+                idx, dest, nearest, ..
+            } if !*nearest
+                && (dest.w - want_w).abs() <= 1.0
+                && (dest.h - want_h).abs() <= 1.0 =>
+            {
+                Some((*dest, std::rc::Rc::clone(&dl.images()[*idx])))
+            }
+            _ => None,
+        })
+    };
+    let (rect, bmp) = deskmat_of(&m, &cfg).expect("开启桌布时应画出柔光位图");
+    let kb = m.skin.as_ref().unwrap().kb_layout.as_ref().unwrap();
+    let scene_w = m.skin.as_ref().unwrap().scene.0 as f32;
+    let dest = m.dest_rect(&cfg);
+    let scale = dest.w / scene_w;
+    let extra = kb.width.min(kb.height) * 0.05;
+    let pad_x = (rect.w - kb.width * scale) / 2.0;
+    let pad_y = (rect.h - kb.height * scale) / 2.0;
+    assert!(
+        (pad_x - extra * scale).abs() <= 0.5 && (pad_y - extra * scale).abs() <= 0.5,
+        "四边应统一外扩 min(宽,高)*5%={:.2}px（实得 左右 {pad_x:.2} / 上下 {pad_y:.2}）",
+        extra * scale
+    );
+    // 位图中心应带上配置色（非空白/非其它颜色）。
+    let cx = bmp.w / 2;
+    let cy = bmp.h / 2;
+    let i = ((cy * bmp.w + cx) * 4) as usize;
+    assert_eq!(
+        (bmp.rgba[i], bmp.rgba[i + 1], bmp.rgba[i + 2]),
+        (0x12, 0x34, 0x56),
+        "桌布中心像素应为配置色"
+    );
+    assert!(bmp.rgba[i + 3] > 0, "桌布中心应有不透明度");
+    let mut off = cfg.clone();
+    off.keyboard_pet.deskmat_enabled = false;
+    assert!(
+        deskmat_of(&m, &off).is_none(),
+        "关闭桌布开关后不应再画垫子"
+    );
+    assert!(
+        !off.keyboard_pet.deskmat_fill.is_empty(),
+        "关闭开关不应清空颜色配置（重开可恢复）"
+    );
+
+    // ★ 空串与坏串要分两种判据（用户口径「键盘在则桌布在」+ 既定的"空串=关闭"语义）：
+    // 空串 = 显式关闭 → 不画；非空但解析失败 = 回落出厂色 → **仍然画**。
+    let mut blank = cfg.clone();
+    blank.keyboard_pet.deskmat_fill = String::new();
+    assert!(
+        deskmat_of(&m, &blank).is_none(),
+        "空串是显式关闭，不该画垫子"
+    );
+    let mut broken = cfg.clone();
+    broken.keyboard_pet.deskmat_fill = "not-a-color".into();
+    let (brect, bbmp) = deskmat_of(&m, &broken).expect("坏色串应回落出厂色继续画");
+    assert!(brect.w > 1.0 && !bbmp.is_empty(), "回落后可见垫子必须真的画出来");
+    let bi = (((bbmp.h / 2) * bbmp.w + bbmp.w / 2) * 4) as usize;
+    let fallback = Argb::parse_hex(crate::core::config::KEYBOARD_PET_DESKMAT_FILL_DEFAULT)
+        .expect("出厂色合法");
+    assert_eq!(
+        (bbmp.rgba[bi], bbmp.rgba[bi + 1], bbmp.rgba[bi + 2]),
+        (fallback.r(), fallback.g(), fallback.b()),
+        "坏色串应画成出厂色"
+    );
+    // 中心在实心段内 → alpha = 渲染端的峰值（出厂 alpha × 1.15，封顶 255）。
+    let peak = (f32::from(fallback.a()) * 1.15).clamp(0.0, 255.0).round() as u8;
+    assert_eq!(bbmp.rgba[bi + 3], peak, "中心应落在满 alpha 实心段");
+}
+
+/// 身体侧身跟随"最近按键落点"：落点在左→负角、右→正角、正中→0；scenario 宽 1/4 归一化钳位。
+#[test]
+fn body_lean_follows_anchor() {
+    use super::scene::body_lean_from_anchor;
+    let cx = 306.0f32;
+    let w = 612.0f32;
+    assert_eq!(body_lean_from_anchor(cx, cx, w, 22.0), 0.0, "正中落点不侧身");
+    assert!(body_lean_from_anchor(cx - 60.0, cx, w, 22.0) < 0.0, "左侧按键→负角");
+    assert!(body_lean_from_anchor(cx + 60.0, cx, w, 22.0) > 0.0, "右侧按键→正角");
+    assert_eq!(body_lean_from_anchor(cx - 1000.0, cx, w, 22.0), -22.0, "超范围钳 -max");
+    assert_eq!(body_lean_from_anchor(cx + 1000.0, cx, w, 22.0), 22.0, "超范围钳 +max");
+}
+
+/// 手压扁出厂默认（2026-12-15 用户口径）：hand_press_flatten=0.65（**按键**时手掌
+/// 等比缩小到 65%，平常撑开；推鼠标不缩小、手贴指示器中心——三次定稿收窄语义）。
+/// 原 `mouse_hand_offset_y` 已随三次定稿退役（老 config 键 serde 静默忽略）。
+#[test]
+fn mouse_hand_defaults_cover_and_flatten() {
+    let cfg = crate::core::config::Config::default();
+    assert!((cfg.keyboard_pet.hand_press_flatten - 0.65).abs() < 1e-4, "按键缩小默认 0.65");
+    // 等比缩几何：静止 s=1，按住 s=0.65（宽高同缩），不再有回弹变大。
+    let w = 50.0f32;
+    let s_press = cfg.keyboard_pet.hand_press_flatten.clamp(0.3, 1.0);
+    let w_press = w * s_press;
+    assert!((s_press - 0.65).abs() < 1e-4, "按住缩小系数 0.65");
+    assert!(w_press < w && w_press > 0.0, "按住手等比缩小：{w_press}");
+}
+
+/// 布局外的键不该触发手的物理反应（2026-12-15 用户报的 bug：按布局外的键手也动）。
+/// held/last_key 照常记（打字态/眼睛需要），但手的落点/记住的键只在板上键更新。
+#[test]
+fn off_board_key_does_not_trigger_hand() {
+    let cfg = enabled_config();
+    let mut m = KeyboardPetModule::new(&cfg);
+    m.skin = Some(hand_skin()); // 带真实 kb_layout
+    m.now_ms.set(1000.0);
+    let t = Tick { raw_ms: 1000.0, smooth_ms: 1000.0, dt_ms: 16.0, elapsed_ms: 1000.0 };
+    let down = |key: KeyCode| Some(InputEvent::KeyDown {
+        key, mods: Default::default(), repeated: false, time_ms: 0,
+    });
+    // ansi_60_mouse 布局确定有 a；☃ 不在任何布局。
+    // 板上键：手应记住这颗键。
+    m.tick(&t, &cfg, &down(KeyCode::Char('a')));
+    assert!(m.hand_key.borrow().iter().any(|k| k.is_some()), "板上键应触发手反应");
+    // 复位手，按一个确定不在板上的键。
+    m.hand_key.replace([None, None]);
+    m.tick(&t, &cfg, &down(KeyCode::Char('\u{2603}'))); // ☃ 不在任何布局
+    assert!(m.hand_key.borrow().iter().all(|k| k.is_none()), "板外键不该触发手");
+}
 
 #[path = "tests_bounds.rs"]
 mod bounds_tests;

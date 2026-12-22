@@ -35,8 +35,8 @@
 //! ## 跑法（**不进日常编译**，见 `Cargo.toml` 探针说明）
 //!
 //! ```text
-//! python build/probe.py run soak_link                    # 默认 300 秒
-//! SOAK_LINK_SECS=7200 python build/probe.py run soak_link  # 120 分钟长录
+//! python tools/build/probe.py run soak_link                    # 默认 300 秒
+//! SOAK_LINK_SECS=7200 python tools/build/probe.py run soak_link  # 120 分钟长录
 //! SOAK_LINK_AV_MARKER=1 ...                              # 同时起参考音+白闪驱动
 //! ```
 //!
@@ -169,8 +169,8 @@ fn everything_runs_together_without_wedging() {
     let mut driver: Option<std::process::Child> = None;
     if av_marker {
         match std::process::Command::new("python")
-            // ★ cwd = main/（cargo test 的包根目录）：build/ 在 main 下，不是仓库根。
-            .arg("build/av_marker_driver.py")
+            // ★ cwd = main/（cargo test 的包根目录）：脚本在 tools/build/ 下，不是仓库根。
+            .arg("tools/build/av_marker_driver.py")
             .env("MARKER_SECS", (secs + 120).to_string())
             .spawn()
         {
@@ -178,7 +178,7 @@ fn everything_runs_together_without_wedging() {
                 println!("  音画标记驱动已启动（pid {}，{}s 后自退）", c.id(), secs + 120);
                 driver = Some(c);
             }
-            Err(e) => panic!("音画标记驱动拉不起来（python ../build/av_marker_driver.py）: {e}"),
+            Err(e) => panic!("音画标记驱动拉不起来（python ../tools/build/av_marker_driver.py）: {e}"),
         }
     }
 

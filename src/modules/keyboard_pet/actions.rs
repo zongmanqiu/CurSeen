@@ -60,15 +60,17 @@ impl Default for EmotionDefaults {
     }
 }
 
-/// 触发方式：只有这三种，未知值整条动作丢弃（宁可不播，也不要"猜错语义"）。
+/// 触发方式：未知值整条动作丢弃（宁可不播，也不要"猜错语义"）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum TriggerKind {
-    /// 站着且空闲够 `after_ms` 才判定。
+    /// 待机空闲够 `after_ms` 才判定（站姿或旁观坐姿都算）。
     Idle,
     /// 按 `every_ms` 周期判定，不看姿态。
     Interval,
     /// 每次按键边沿判定。
     Key,
+    /// 只在「正面坐着」状态（`sit_front` 活动生效期间）判定；前置状态不成立就不进抽签池。
+    SitFront,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -87,16 +89,31 @@ pub(super) struct Trigger {
 /// 官方动作原语（动作库在代码里，JSON 只引用名字）。
 #[derive(Clone, Debug)]
 pub(super) enum Op {
-    /// 挥武器；`weapon: None` = 用当前常驻武器（官方自动轮换）。
-    Attack { weapon: Option<props::Weapon> },
+    /// 挥武器；`weapon` 字段仅作旧配置兼容/解析校验保留，开火一律用当前常驻武器。
+    Attack {
+        #[allow(dead_code)]
+        weapon: Option<props::Weapon>,
+    },
     /// 钩锁。
     Hook,
+    /// 切换常驻武器：`Some(w)` 指定目标，`None` = 下一把（锤→枪→散弹→榴弹→激光→手里剑循环）。
+    /// 起播时换成目标武器并播放 `weapon_switch` 动画（旋转/弹出收回），手动选择后锁定自动轮换 15 秒。
+    SwitchWeapon {
+        weapon: Option<props::Weapon>,
+    },
+    /// 放下武器、保持空手（状态型活动）：不再参与自动轮换；之后 `attack` 会改出向前连环拳，
+    /// 直到某次 `switch_weapon` 重新拿起一把武器。
+    Unarmed,
     /// 头顶表情。
     Emote(Emote),
     /// 眼睛状态覆盖（normal/angry/pain/happy/dead/surprise）。
     Eyes { state: String },
     /// 强制坐姿，直到 `duration_ms` 结束或输入打断。
     Sit,
+    /// 正面坐着（第二大类前坐姿：居中、轴对称双脚在前、目光正前、不持武器）。
+    /// 生效期间进入 `Ctx::front_sit`，只有 `trigger:"sit_front"` 的活动（挥挥手/伸伸懒腰）
+    /// 才有资格抽签；普通走跑跳/攻击钩锁暂停，输入或到时即起立恢复。
+    SitFront,
     /// 强制睡眠，直到 `duration_ms` 结束或输入打断。
     Sleep,
 }
@@ -104,7 +121,7 @@ pub(super) enum Op {
 impl Op {
     /// 攻击/钩锁是"站起来做"的动作，抽签时要求 `Ctx::standing`。
     fn needs_standing(&self) -> bool {
-        matches!(self, Op::Attack { .. } | Op::Hook)
+        matches!(self, Op::Attack { .. } | Op::Hook | Op::SwitchWeapon { .. } | Op::Unarmed)
     }
 }
 
@@ -240,6 +257,8 @@ pub(super) struct Ctx {
     pub idle_pose: bool,
     /// 当前是否"真正站着"（不含坐姿/恢复期）：攻击/钩锁的必要条件。
     pub standing: bool,
+    /// 是否正处在「正面坐着」活动状态：`sit_front` 触发器的唯一门槛。
+    pub front_sit: bool,
     /// 是否允许起播（睡眠 / 恢复期 / 攻击 / 钩锁 / 关闭时为 false）。
     pub can_play: bool,
 }
@@ -363,6 +382,7 @@ impl Actions {
             let time_gate = match t.kind {
                 TriggerKind::Idle => ctx.idle_pose && ctx.idle_ms >= t.after_ms,
                 TriggerKind::Interval => true,
+                TriggerKind::SitFront => ctx.front_sit,
                 TriggerKind::Key => continue,
             };
             if !time_gate || t.weight == 0 {
@@ -401,6 +421,7 @@ impl Actions {
                 let time_gate = match t.kind {
                     TriggerKind::Idle => ctx.idle_pose && ctx.idle_ms >= t.after_ms,
                     TriggerKind::Interval => true,
+                    TriggerKind::SitFront => ctx.front_sit,
                     TriggerKind::Key => continue,
                 };
                 if !time_gate || t.weight == 0 {
@@ -475,6 +496,49 @@ impl Actions {
         was
     }
 
+    /// 当前正在播放的关键帧动作是否带有左手/右手轨道（供非打字待机手势补画双手）。
+    /// 打字态的双手本来就一直画；待机时普通 Tee 没有自定义手，只有带手部轨道的动作
+    /// （如挥挥手、伸伸懒腰）才需要把两只手请出来做动作。
+    pub(super) fn active_hand_tracks(&self) -> [bool; 2] {
+        let Some(a) = self.active.get() else {
+            return [false, false];
+        };
+        let clips = self.clips.borrow();
+        let Some(c) = clips.get(a.idx) else {
+            return [false, false];
+        };
+        // 只认纯关键帧手势（op 为空）；带攻击/钩锁等语义的动作即使有手轨道也走各自的
+        // 武器/钩锁渲染，不能在坐姿上另叠一对爪。
+        if c.op.is_some() {
+            return [false, false];
+        }
+        [
+            !c.tracks.hand_left.is_empty(),
+            !c.tracks.hand_right.is_empty(),
+        ]
+    }
+
+    /// 待机手势双手的淡入淡出系数（0..1）：动作开头约 10% 淡入、结尾约 14% 淡出，
+    /// 避免待机时平时不画的手突然"啪"地出现/消失；只对带手部轨道的动作有意义。
+    pub(super) fn gesture_hand_alpha(&self, now: f64) -> f32 {
+        let Some(a) = self.active.get() else {
+            return 0.0;
+        };
+        let clips = self.clips.borrow();
+        let Some(c) = clips.get(a.idx) else {
+            return 0.0;
+        };
+        if c.op.is_some() || (c.tracks.hand_left.is_empty() && c.tracks.hand_right.is_empty()) {
+            return 0.0;
+        }
+        let p = if c.duration_ms > 0.0 {
+            ((now - a.start) / c.duration_ms).clamp(0.0, 1.0) as f32
+        } else {
+            1.0
+        };
+        ((p / 0.10).min(((1.0 - p) / 0.14).max(0.0))).clamp(0.0, 1.0)
+    }
+
     /// 当前帧的叠加量。没有关键帧动作在播时返回 [`Pose::NEUTRAL`]（全零 / 倍率 1）。
     pub(super) fn pose(&self, now: f64) -> Pose {
         let Some(a) = self.active.get() else {
@@ -518,25 +582,134 @@ fn roulette(now: f64, pool: &[(usize, u64)]) -> Option<usize> {
     None
 }
 
-/// 从 `behaviors/<id>.json` 的 `actions` 数组读动作表。文件缺失、坏 JSON、
-/// 没有 `actions` 都返回空表（动作是可选增强，不该让桌宠黑屏）。
+/// 安全方案名：只允许 ASCII 字母数字、`_` 与 `-`，杜绝 `../` 之类路径穿越。
+pub(super) fn valid_recipe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+pub(super) fn recipe_base(v: &Value) -> Option<&str> {
+    if v.get("schema").and_then(Value::as_i64) != Some(2) {
+        return None;
+    }
+    v.get("based_on").and_then(Value::as_str)
+}
+
+/// 配置来源资产 id 的统一读盘判据：只要求是**单段文件名**
+/// （无路径分隔符 / 盘符 / Windows 保留字符 / `..` / 控制符，且不以点或空格结尾）。
+///
+/// ★ 与 [`valid_recipe_id`] 分开：ASCII 规则是**新配方命名**的规范，不能追溯否定
+/// 旧资产——2.4.0 及以前允许 `我的方案.json`、`my pet.json`，用 ASCII 规则读盘会让
+/// 老用户已选中的方案动作表整张静默消失。
+pub(super) fn readable_asset_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.contains("..")
+        && !id.chars().any(|c| {
+            matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*') || c.is_control()
+        })
+        && !(id.ends_with('.') || id.ends_with(' '))
+}
+
+pub(super) fn read_behavior_value(root: &Path, id: &str) -> Option<Value> {
+    if !readable_asset_id(id) {
+        return None;
+    }
+    let path = root.join("behaviors").join(format!("{id}.json"));
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+}
+
+/// 校验极简配方：只认 schema=2 / based_on / weights，且权重必须是 0..10000 的数字，
+/// 动作 ID 必须存在于基础方案的动作库里。返回配方实际覆盖到的动作 ID（有序）。
+pub(super) fn validate_recipe(root: &Path, text: &str) -> Result<Vec<String>, String> {
+    let v: Value = serde_json::from_str(text)
+        .map_err(|e| format!("配方不是合法 JSON：{e}"))?;
+    validate_recipe_value(root, &v)
+}
+
+/// [`validate_recipe`] 的已解析版本：保存校验与生产加载路径共用同一口径。
+fn validate_recipe_value(root: &Path, v: &Value) -> Result<Vec<String>, String> {
+    let Some(base_id) = recipe_base(v) else {
+        return Err("配方缺少 schema:2 或 based_on：它不是可继承的极简配方".into());
+    };
+    let base = read_behavior_value(root, base_id)
+        .ok_or_else(|| format!("基础方案 `{base_id}` 不存在或损坏"))?;
+    let clips = parse_value(&base);
+    if clips.is_empty() {
+        return Err(format!("基础方案 `{base_id}` 没有可继承的动作表"));
+    }
+    let weights = v
+        .get("weights")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "配方缺少 weights 对象（可以写 {} 表示保持基础方案）".to_string())?;
+    let mut out = Vec::new();
+    for (id, val) in weights {
+        if !clips.iter().any(|c| c.id == *id) {
+            return Err(format!("未知动作 ID `{id}`：请先查《行为方案自定义说明》"));
+        }
+        let n = val
+            .as_f64()
+            .filter(|n| n.is_finite() && *n >= 0.0 && *n <= 10_000.0)
+            .ok_or_else(|| format!("动作 `{id}` 的权重必须是 0..10000 的数字"))?;
+        if !n.fract().eq(&0.0) {
+            return Err(format!("动作 `{id}` 的权重必须是整数"));
+        }
+        out.push(id.clone());
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// 从 `behaviors/<id>.json` 读动作表。新配方（schema=2）只继承基础方案的
+/// 动作与坐标，按 `weights` 覆盖权重；旧式带坐标方案继续原样读取。
 pub(super) fn load(root: &Path, id: &str) -> Vec<Clip> {
     let id = if id.is_empty() {
         DEFAULT_BEHAVIOR_ID
     } else {
         id
     };
-    let path = root.join("behaviors").join(format!("{id}.json"));
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Some(v) = read_behavior_value(root, id) else {
         return Vec::new();
     };
-    parse(&text)
+    let Some(base_id) = recipe_base(&v) else {
+        return parse_value(&v);
+    };
+    let Some(base) = read_behavior_value(root, base_id) else {
+        return Vec::new();
+    };
+    let mut clips = parse_value(&base);
+    // ★ M4：加载必须和保存校验同口径。旧实现只在遍历已有 clip 时赋值，
+    // 未知 ID / 负权重 / 字符串权重全被静默跳过，文档却承诺"按损坏方案回退"。
+    // 整体回退 = 保留基础方案的动作表，绝不部分应用。
+    if let Err(e) = validate_recipe_value(root, &v) {
+        log::warn!("键盘桌宠行为配方 `{id}` 无效，整体回退到基础方案 `{base_id}`：{e}");
+        return clips;
+    }
+    if let Some(weights) = v.get("weights").and_then(Value::as_object) {
+        for clip in &mut clips {
+            if let Some(n) = weights.get(&clip.id).and_then(Value::as_f64) {
+                if n.is_finite() && n >= 0.0 && n <= 10_000.0 {
+                    clip.trigger.weight = n.round() as u32;
+                }
+            }
+        }
+    }
+    clips
 }
 
+#[cfg(test)]
 fn parse(text: &str) -> Vec<Clip> {
     let Ok(v) = serde_json::from_str::<Value>(text) else {
         return Vec::new();
     };
+    parse_value(&v)
+}
+
+fn parse_value(v: &Value) -> Vec<Clip> {
     let Some(list) = v.get("actions").and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -556,6 +729,11 @@ fn parse(text: &str) -> Vec<Clip> {
     list.iter().filter_map(|c| parse_clip(c, &defaults)).collect()
 }
 
+/// 动作/关键帧时间字段上限（ms）：与 `behavior::get_f` 的 3_600_000ms 同口径。
+const MAX_TIME_MS: f64 = 3_600_000.0;
+/// 关键帧位移/角度的安全范围（canonical px / 度）：远大于 612×410 画布，lerp 不会溢出。
+const MAX_KEY_VALUE: f32 = 10_000.0;
+
 fn parse_clip(v: &Value, defaults: &EmotionDefaults) -> Option<Clip> {
     let is_emote = v.get("op").and_then(Value::as_str) == Some("emote");
     let trigger = parse_trigger(v, if is_emote { Some(defaults) } else { None })?;
@@ -572,8 +750,9 @@ fn parse_clip(v: &Value, defaults: &EmotionDefaults) -> Option<Clip> {
     let duration_ms = v
         .get("duration_ms")
         .and_then(Value::as_f64)
+        .filter(|x| x.is_finite())
         .unwrap_or(0.0)
-        .max(0.0);
+        .clamp(0.0, MAX_TIME_MS);
     // 关键帧动作没有时长就没有相位，播放窗口恒空。
     if !tracks.is_empty() && duration_ms <= 0.0 {
         return None;
@@ -604,11 +783,21 @@ fn parse_op(v: &Value) -> Option<Op> {
                 .and_then(props::weapon_from_name),
         }),
         "hook" => Some(Op::Hook),
+        "switch_weapon" => {
+            // weapon 省略或 "next" = 从当前武器切到下一把；写了名字但无效则整条丢弃，不悄悄换错枪。
+            let weapon = match v.get("weapon").and_then(Value::as_str) {
+                None | Some("next") => None,
+                Some(name) => Some(props::weapon_from_name(name)?),
+            };
+            Some(Op::SwitchWeapon { weapon })
+        }
+        "unarmed" => Some(Op::Unarmed),
         "emote" => Some(Op::Emote(Emote::from_name(v.get("name")?.as_str()?)?)),
         "eyes" => Some(Op::Eyes {
             state: v.get("state")?.as_str()?.to_string(),
         }),
         "sit" => Some(Op::Sit),
+        "sit_front" => Some(Op::SitFront),
         "sleep" => Some(Op::Sleep),
         _ => None,
     }
@@ -619,10 +808,16 @@ fn parse_trigger(action: &Value, emote_defaults: Option<&EmotionDefaults>) -> Op
         "idle" => TriggerKind::Idle,
         "interval" => TriggerKind::Interval,
         "key" => TriggerKind::Key,
+        "sit_front" => TriggerKind::SitFront,
         _ => return None,
     };
     let num = |key: &str, default: f64| -> f64 {
-        action.get(key).and_then(Value::as_f64).unwrap_or(default)
+        action
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|x| x.is_finite())
+            .unwrap_or(default)
+            .clamp(0.0, MAX_TIME_MS)
     };
     let default_every = if kind == TriggerKind::Interval {
         5000.0
@@ -631,19 +826,19 @@ fn parse_trigger(action: &Value, emote_defaults: Option<&EmotionDefaults>) -> Op
     };
     // emote 条目缺省时继承顶层 emotion 段（老配置的显式值仍优先、照常生效）。
     let (every_fallback, cooldown_fallback) = match emote_defaults {
-        Some(d) => (d.every_ms, d.cooldown_ms),
+        Some(d) => (d.every_ms.min(MAX_TIME_MS), d.cooldown_ms.min(MAX_TIME_MS)),
         None => (default_every, 0.0),
     };
     Some(Trigger {
         kind,
-        after_ms: num("after_ms", 0.0).max(0.0),
+        after_ms: num("after_ms", 0.0),
         every_ms: num("every_ms", every_fallback).max(1.0),
         weight: action
             .get("weight")
             .and_then(Value::as_u64)
             .unwrap_or(100)
             .min(10_000) as u32,
-        cooldown_ms: num("cooldown_ms", cooldown_fallback).max(0.0),
+        cooldown_ms: num("cooldown_ms", cooldown_fallback),
     })
 }
 
@@ -672,16 +867,24 @@ fn parse_key(v: &Value) -> Option<Key> {
     let num = |key: &str, default: f32| -> f32 {
         v.get(key)
             .and_then(Value::as_f64)
-            // 非有限值（手填 1e307 → as f32 = inf）必须过滤：inf 坐标会污染姿态
-            // 与包围盒计算（2026-12-12 复核 P3-5）。
+            // 1e307 在 f64 里有限，转 f32 却溢出成 inf；必须在 f32 侧过滤，
+            // 否则 inf 坐标会污染姿态与包围盒计算（2026-12-12 复核 P3-5）。
+            .map(|x| x as f32)
             .filter(|x| x.is_finite())
-            .map_or(default, |x| x as f32)
+            .unwrap_or(default)
     };
+    let t = v
+        .get("t")
+        .and_then(Value::as_f64)
+        .map(|x| x as f32)
+        .filter(|x| x.is_finite())
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
     Some(Key {
-        t: v.get("t").and_then(Value::as_f64)? as f32,
-        x: num("x", 0.0),
-        y: num("y", 0.0),
-        rot: num("rot", 0.0),
+        t,
+        x: num("x", 0.0).clamp(-MAX_KEY_VALUE, MAX_KEY_VALUE),
+        y: num("y", 0.0).clamp(-MAX_KEY_VALUE, MAX_KEY_VALUE),
+        rot: num("rot", 0.0).clamp(-MAX_KEY_VALUE, MAX_KEY_VALUE),
         // 旋转/缩放预烘会按目标尺寸分配位图；外部 JSON 的超大 scale 必须在这里
         // 夹住，否则一次异常配置就能触发巨额分配/OOM。
         scale: num("scale", 1.0).clamp(0.0, 8.0),
@@ -769,13 +972,14 @@ mod tests {
             idle_ms: 10_000.0,
             idle_pose: true,
             standing: true,
+            front_sit: false,
             can_play: true,
         }
     }
 
     #[test]
     fn shipped_behavior_has_mood_action_clips() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
         let clips = load(&root, "");
         // calm 现在配了 emote 权重池（心情符号随机触发）+ 攻击/钩锁（单一调度器接管）。
         assert!(!clips.is_empty(), "随包 default.json 应带 actions 权重池");
@@ -966,7 +1170,7 @@ mod tests {
     /// 随包 default.json 的 emote 条目已去掉间隔字段，须靠顶层 emotion 段拿到 5000/10000。
     #[test]
     fn shipped_emotes_get_interval_from_global_section() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
         let clips = load(&root, "");
         let emotes: Vec<_> = clips.iter().filter(|c| matches!(c.op, Some(Op::Emote(_)))).collect();
         assert_eq!(emotes.len(), 16, "随包 16 个间隔表情");
@@ -1092,6 +1296,31 @@ mod tests {
     }
 
     #[test]
+    fn switch_weapon_parses_next_and_named_targets() {
+        let clips = parse(
+            r#"{"actions":[
+                {"id":"next","trigger":"idle","weight":8,"op":"switch_weapon"},
+                {"id":"explicit","trigger":"idle","weight":5,"op":"switch_weapon","weapon":"next"},
+                {"id":"laser","trigger":"interval","weight":3,"op":"switch_weapon","weapon":"laser"},
+                {"id":"fists","trigger":"idle","weight":6,"op":"unarmed"},
+                {"id":"bad","trigger":"idle","weight":9,"op":"switch_weapon","weapon":"banana"}
+            ]}"#,
+        );
+        assert_eq!(clips.len(), 4, "省略/next=下一把，显式有效目标保留，unarmed 独立状态，无效目标整条丢弃");
+        assert!(matches!(clips[3].op, Some(Op::Unarmed)));
+        assert!(clips[3].op.as_ref().is_some_and(Op::needs_standing), "空手放下武器是站立活动");
+        assert!(matches!(clips[0].op, Some(Op::SwitchWeapon { weapon: None })));
+        assert!(matches!(clips[1].op, Some(Op::SwitchWeapon { weapon: None })));
+        assert!(matches!(clips[2].op, Some(Op::SwitchWeapon { weapon: Some(props::Weapon::Laser) })));
+        assert!(clips[0].op.as_ref().is_some_and(Op::needs_standing), "切枪是站立活动，不在打字/坐姿里抢武器");
+        let mut w = props::Weapon::Hammer;
+        let mut seen = Vec::new();
+        for _ in 0..6 { seen.push(w); w = w.next(); }
+        assert_eq!(w, props::Weapon::Hammer, "六把武器循环回锤子");
+        assert_eq!(seen.iter().map(|w| format!("{w:?}")).collect::<Vec<_>>(), ["Hammer", "Gun", "Shotgun", "Grenade", "Laser", "Ninja"]);
+    }
+
+    #[test]
     fn due_reports_eligible_action_without_starting_it() {
         let a = Actions::empty();
         a.replace(parse(SAMPLE));
@@ -1099,4 +1328,173 @@ mod tests {
         assert!(a.due(0.0, &c));
         assert!(!a.is_active(0.0), "due 只查询不起播");
     }
+
+    /// H6：旧版方案名允许中文/空格，读盘不能拿新配方的 ASCII 命名规范去追溯否定。
+    #[test]
+    fn task4a2_h6_legacy_behavior_file_with_cjk_and_space_name_loads() {
+        let root = std::env::temp_dir().join(format!("curseen_h6_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("behaviors")).expect("建行为目录");
+        std::fs::write(
+            root.join("behaviors").join("我的 方案.json"),
+            r#"{"actions":[
+                {"id":"a1","trigger":"idle","weight":10,"op":"attack"},
+                {"id":"a2","trigger":"idle","weight":5,"op":"hook"}
+            ]}"#,
+        )
+        .expect("写旧式方案");
+        let clips = load(&root, "我的 方案");
+        assert_eq!(clips.len(), 2, "中文/空格文件名的旧式动作表必须能读出");
+        assert!(!valid_recipe_id("我的 方案"), "新配方命名仍只允许 ASCII");
+        assert!(load(&root, "../escape").is_empty(), "路径穿越仍必须拒绝");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// M4：加载路径必须和保存校验同一口径——非法配方整体回退，不允许
+    /// "合法的字段照改、非法字段静默跳过"。
+    #[test]
+    fn task4a2_m4_invalid_recipe_falls_back_whole() {
+        let root = std::env::temp_dir().join(format!("curseen_m4_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("behaviors")).expect("建行为目录");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard/behaviors/default.json"),
+            root.join("behaviors/default.json"),
+        )
+        .expect("复制基础方案");
+        std::fs::write(
+            root.join("behaviors/bad.json"),
+            r#"{"schema":2,"based_on":"default","weights":{"wave":0,"not-an-action":3}}"#,
+        )
+        .expect("写非法配方");
+        let base = load(&root, "default");
+        let bad = load(&root, "bad");
+        assert_eq!(bad.len(), base.len(), "非法配方应整体回退到基础方案");
+        let weight = |v: &[Clip], id: &str| {
+            v.iter().find(|c| c.id == id).map(|c| c.trigger.weight)
+        };
+        assert_eq!(
+            weight(&bad, "wave"),
+            weight(&base, "wave"),
+            "合法字段也不得被部分应用（整体回退）"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// M4：文档里的每条配方示例只能引用 default.json 真实存在的动作 ID。
+    #[test]
+    fn task4a2_m4_doc_recipe_examples_reference_real_clips() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let doc = std::fs::read_to_string(root.join("assets/docs/行为方案自定义.md"))
+            .expect("行为方案文档");
+        let base = load(&root.join("assets/Keyboard"), "");
+        let ids: Vec<&str> = base.iter().map(|c| c.id.as_str()).collect();
+        let mut checked = 0usize;
+        for line in doc.lines() {
+            let line = line.trim();
+            if !line.starts_with(r#"{"schema":2"#) {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if v.get("based_on").and_then(Value::as_str) != Some("default") {
+                continue;
+            }
+            let Some(weights) = v.get("weights").and_then(Value::as_object) else {
+                continue;
+            };
+            for id in weights.keys() {
+                assert!(
+                    ids.contains(&id.as_str()),
+                    "文档示例引用了不存在的动作 ID `{id}`"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "至少要检查到一条文档配方示例");
+    }
+
+    #[test]
+    fn extreme_duration_and_trigger_times_are_finite_and_bounded() {
+        let clips = parse(
+            r#"{"actions":[{"id":"extreme","trigger":"idle",
+                "after_ms":1e308,"every_ms":1e308,"cooldown_ms":1e308,
+                "duration_ms":1e308,
+                "tracks":{"body":[{"t":0,"y":0},{"t":1,"y":4}]}}]}"#,
+        );
+        assert_eq!(clips.len(), 1, "带合法关键帧的动作不得被丢弃");
+        let c = &clips[0];
+        assert!(
+            c.duration_ms.is_finite() && c.duration_ms <= 3_600_000.0,
+            "duration_ms 必须有限且与 behavior::get_f 同上限：{}",
+            c.duration_ms
+        );
+        for (name, v) in [
+            ("after_ms", c.trigger.after_ms),
+            ("every_ms", c.trigger.every_ms),
+            ("cooldown_ms", c.trigger.cooldown_ms),
+        ] {
+            assert!(
+                v.is_finite() && v <= 3_600_000.0,
+                "{name} 必须有限且 ≤3_600_000：{v}"
+            );
+        }
+        let a = Actions::empty();
+        a.replace(clips);
+        let mut c = ctx();
+        c.idle_ms = 4_000_000.0; // after_ms 已被夹到上限，需越过上限才允许起播
+        assert!(a.tick(4_000_000.0, &c).fired.is_some());
+        assert!(
+            !a.is_active(4_000_000.0 + 3_700_000.0),
+            "超大 duration 不得让 active 永不到期、锁死动作调度"
+        );
+    }
+
+    #[test]
+    fn extreme_keyframe_values_are_finite_and_bounded() {
+        let clips = parse(
+            r#"{"actions":[{"id":"extreme-key","trigger":"idle","duration_ms":1000,
+                "tracks":{"body":[{"t":1e307,"x":1e307,"y":-1e307,"rot":1e307,
+                    "scale":1e307,"alpha":1e307}]}}]}"#,
+        );
+        assert_eq!(clips.len(), 1, "1e307 是有限 f64，不得让关键帧整条消失");
+        let k = clips[0].tracks.body[0];
+        for (name, v) in [
+            ("t", k.t),
+            ("x", k.x),
+            ("y", k.y),
+            ("rot", k.rot),
+            ("scale", k.scale),
+            ("alpha", k.alpha),
+        ] {
+            assert!(v.is_finite(), "{name} 转为 f32 后溢出成 inf：{v}");
+        }
+        assert!((0.0..=1.0).contains(&k.t), "t 必须限在 [0,1]：{}", k.t);
+        assert!(
+            k.x.abs() <= 10_000.0 && k.y.abs() <= 10_000.0 && k.rot.abs() <= 10_000.0,
+            "x/y/rot 必须钳到安全范围以免 lerp 溢出：{:?}",
+            (k.x, k.y, k.rot)
+        );
+        assert!(k.scale <= 8.0 && k.alpha <= 1.0);
+    }
+}
+
+#[cfg(test)]
+impl Actions {
+    pub(super) fn weight_for(&self, id: &str) -> Option<u32> {
+        self.clips
+            .borrow()
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.trigger.weight)
+    }
+}
+
+/// 测试/工具用：读取指定方案里某动作的当前触发权重。
+pub fn action_weight(root: &Path, id: &str, action_id: &str) -> Option<u32> {
+    load(root, id)
+        .into_iter()
+        .find(|c| c.id == action_id)
+        .map(|c| c.trigger.weight)
 }

@@ -21,7 +21,7 @@
 //!   取帧（`TryGetNextFrame` + staging `Map`）也在这条线程里做完，
 //!   主线程只轮询结果 —— 免掉跨线程传COM 对象的 `Send` 问题。
 //!
-//! 用法：`python build/probe.py run wgc_proto`
+//! 用法：`python tools/build/probe.py run wgc_proto`
 
 #![allow(dead_code)]
 

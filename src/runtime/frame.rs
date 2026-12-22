@@ -8,9 +8,63 @@
 
 use super::*;
 
+/// 直播覆盖层按鼠标特效实际外接框缩窗时，四周留出的物理像素余量。
+/// 抗锯齿边缘和鼠标抖动都会让像素略微伸出几何外接框；余量宁可略大，
+/// 也不能因为裁掉一帧就让特效（尤其带拖尾的）在屏幕上突然缺角。
+const OVERLAY_EFFECT_REGION_MARGIN_PX: f32 = 8.0;
+
+/// 把特效内容的世界坐标外接框钳进屏幕物理区域，并留出抗锯齿/位移余量。
+/// 完全在屏幕外时返回 `None`，调用方回退到整屏/原区域。
+fn overlay_effect_region_from_bounds(
+    bounds: Rect,
+    screen: ScreenRect,
+    margin: f32,
+) -> Option<ScreenRect> {
+    if !(bounds.x.is_finite() && bounds.y.is_finite() && bounds.w.is_finite() && bounds.h.is_finite())
+        || !margin.is_finite()
+    {
+        return None;
+    }
+    let bx0 = bounds.x.min(bounds.x + bounds.w);
+    let bx1 = bounds.x.max(bounds.x + bounds.w);
+    let by0 = bounds.y.min(bounds.y + bounds.h);
+    let by1 = bounds.y.max(bounds.y + bounds.h);
+    let screen_right = i64::from(screen.x) + i64::from(screen.w);
+    let screen_bottom = i64::from(screen.y) + i64::from(screen.h);
+    let left = ((bx0 - margin).floor() as i64).max(i64::from(screen.x));
+    let top = ((by0 - margin).floor() as i64).max(i64::from(screen.y));
+    let right = ((bx1 + margin).ceil() as i64).min(screen_right);
+    let bottom = ((by1 + margin).ceil() as i64).min(screen_bottom);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some(ScreenRect::new(
+        left as i32,
+        top as i32,
+        (right - left) as i32,
+        (bottom - top) as i32,
+    ))
+}
+
 impl Runtime {
+    /// 全屏放大挡住覆盖层、跳过整屏软栅格时，直播呈现面仍需按拍收到空帧。
+    fn mark_live_frame_pending_for_skip(&self) {
+        if self.config.live.any_surface() {
+            self.live_frame_pending.set(true);
+            #[cfg(feature = "probe-metrics")]
+            super::probe_metrics::count_live_frame();
+        }
+    }
+
     /// 帧推进：tick 时钟、更新模块状态。
     pub fn frame(&mut self) {
+        #[cfg(feature = "probe-metrics")]
+        let _stage = super::probe_metrics::stage(
+            &super::probe_metrics::STAGE_FRAME_NS,
+            &super::probe_metrics::STAGE_FRAME_CALLS,
+        );
+        #[cfg(feature = "probe-metrics")]
+        super::probe_metrics::count_frame();
         let tick = self.clock.tick();
 
         // 虚拟桌面矩形（物理像素）注入各模块，替换硬编码 1920×1080。
@@ -71,7 +125,13 @@ impl Runtime {
         // ★ 只按 `enabled` / `click_through` 发布，**不看控制面板开没开**：给面板让路
         // 改成按**落点**让（`hit::claim` 里的 `over_our_window`）。用"面板开着就整体
         // 关掉命中区"的话，用户在面板开着时永远点不动键帽，且与勾不勾穿透无关。
-        self.vk.publish_hit_region(&self.config.virtual_keyboard);
+        if self.config.pet_layer_active() {
+            // 桌宠类型下可见键盘板是翻转后的场景板，隐藏平面键盘的命中区必须清空，
+            // 否则点击不可见的旧位置仍会注入按键。
+            crate::platform::input::hit::publish(Vec::new(), false);
+        } else {
+            self.vk.publish_hit_region(&self.config.virtual_keyboard);
+        }
 
         // ★ 用本帧真实光标位置驱动"光标跟随"特效：消除"画在事件过期坐标上"的滞后。
         // `cursor_pos()` 是 `GetCursorPos` 的薄封装（物理像素、虚拟桌面坐标系）；每帧一次
@@ -206,7 +266,7 @@ impl Runtime {
         }
 
         // 桌宠键帽同款滞留兜底：丢 KeyUp 的 A/D 会永远卡在按下色（用户 // 实测），每帧用 OS 实时键态纠偏一次。判据注入，模块不碰 OS。
-        if self.config.keyboard_pet.enabled {
+        if self.config.pet_layer_active() {
             self.keyboard_pet
                 .reconcile_held(crate::platform::input::keyboard::physical_key_down);
         }
@@ -362,6 +422,11 @@ impl Runtime {
 
     /// 渲染：清空 DrawList，让模块填充绘制指令。
     pub fn render(&mut self) {
+        #[cfg(feature = "probe-metrics")]
+        let _stage = super::probe_metrics::stage(
+            &super::probe_metrics::STAGE_RENDER_NS,
+            &super::probe_metrics::STAGE_RENDER_CALLS,
+        );
         self.draw_list.clear();
         self.live_draw_list.clear();
         self.pet_live_draw_list.clear();
@@ -395,6 +460,7 @@ impl Runtime {
                 if f.is_shown() {
                     f.draw(&self.config, self.live_cursor);
                     if !self.overlay_has_content_under_fullscreen() {
+                        self.mark_live_frame_pending_for_skip();
                         return;
                     }
                 }
@@ -412,26 +478,30 @@ impl Runtime {
         // 或浏览器源就进直播列表，一个都没开就留在覆盖层（判据见
         // `LiveLayerSettings::draws_on_desktop`）。出厂（都没开）→ 与从前完全一致。
         // （vk 的 draw 是 &self 纯绘制，双调用不推进状态，可直接画两遍。）
-        if cfg.live.draws_on_desktop() {
-            self.vk.draw(&mut self.draw_list, cfg);
+        // 统一键盘呈现：总开关开时只有一块板——桌宠类型 = 同一块键盘翻转 180° +
+        // 人物/手/气泡；虚拟键盘类型 = 普通朝向键盘板。直播捕获共用 config.live 一路。
+        let pet_mode = cfg.pet_layer_active();
+        if cfg.keyboard_active() {
+            if cfg.live.draws_on_desktop() {
+                if pet_mode {
+                    self.keyboard_pet.draw(&mut self.draw_list, cfg);
+                } else {
+                    self.vk.draw(&mut self.draw_list, cfg);
+                }
+            }
         }
+        // ★ 直播面（独立窗口 / 浏览器源）开着就要发布帧，与键盘总开关无关：键盘关着
+        // 时发布的是空帧，但这一拍必须有，否则直播窗口停在最后一帧。桌面源的键盘
+        // 绘制仍只在键盘可见时进行（上面那块）。
         if cfg.live.any_surface() {
-            self.vk.draw(&mut self.live_draw_list, cfg);
-            // ★ 生产侧脏标记：覆盖层每算出一帧直播内容就置一次，由合成窗的
-            // 33ms 轮询排空后跨窗失效。**不能再由那个轮询自己无条件踢帧**——那样
-            // 键盘一动不动时也在按 30fps 重画整块 1920×1080 表面（实测单核常驻
-            // 中位单核 26%，而关掉路由是 0%），把"静止零功耗"这条既有语义吃掉了。
-            self.live_frame_pending.set(true);
-        }
-        // ★ 键盘桌宠的直播路由**独立于**虚拟键盘（用户拍板"每个模块都得是独立的"）：
-        // 它按 `config.pet_live` 各自决定画桌面还是自己的直播表面，两路可同时开。
-        // 桌面模式沿用出厂值 ⇒ 未主动改设置的现有用户行为与改造前完全一致。
-        if cfg.pet_live.draws_on_desktop() {
-            self.keyboard_pet.draw(&mut self.draw_list, cfg);
-        }
-        if cfg.pet_live.any_surface() {
-            self.keyboard_pet.draw(&mut self.pet_live_draw_list, cfg);
-            self.pet_live_frame_pending.set(true);
+            if cfg.keyboard_active() {
+                if pet_mode {
+                    self.keyboard_pet.draw(&mut self.live_draw_list, cfg);
+                } else {
+                    self.vk.draw(&mut self.live_draw_list, cfg);
+                }
+            }
+            self.mark_live_frame_pending_for_skip();
         }
         self.drawing.draw(&mut self.draw_list, cfg);
         // 便签画在各自的原生窗上（`StickyNoteModule::draw` 空实现）。
@@ -516,79 +586,149 @@ impl Runtime {
         self.trail_gate()
             || self.config.key_display.enabled
             || self.config.virtual_keyboard.enabled
-            || self.config.keyboard_pet.enabled
             || self.config.drawing.enabled
             || self.drawing.controller().is_drawing()
     }
 
-    /// 覆盖层上**只有键盘桌宠**要画吗（其余功能全都不画）。
+    /// 覆盖层上**除键盘之外**还有没有东西要画。
     ///
-    /// ★ 这条判据决定覆盖层窗口能不能缩到桌宠那块（见 `runtime::overlay` 的
-    /// 「覆盖层按内容区域缩放」）。**漏掉一项 = 那项内容被缩到窗口之外、直接
-    /// 看不见**——比"多占点内存"严重得多。所以这里是**白名单式**的：只列出
-    /// "确定不画"的项，其余一律当"有内容"、窗口保持整窗。
+    /// ★ 这条判据是覆盖层缩窗的白名单依据（见 `runtime::overlay` 的「覆盖层按内容
+    /// 区域缩放」）。**漏掉一项 = 那项内容被缩到窗口之外、直接看不见**——比"多占点
+    /// 内存"严重得多。所以这里**只列确定不画的情况**，其余一律当"有内容"、窗口保持
+    /// 整窗。虚拟键盘 / 键盘桌宠本身不在这里：它们画在哪取决于直播路由，由调用方判断。
     ///
     /// 覆盖层上会画东西的来源，逐项对应 [`Self::render`] 与 `overlay` 的 paint：
-    /// 拖尾 / 复合脚本、按键回显、虚拟键盘、键盘桌宠、标注 / 白板、计时器横幅、
-    /// 截图录屏的反馈浮字与全屏白闪、录制倒计时横幅、GIF 选框、长截图边框、
-    /// 截图编辑态。
-    pub fn overlay_content_is_pet_only(&self) -> bool {
+    /// 拖尾 / 复合脚本、按键回显、标注 / 白板、计时器横幅、截图录屏的反馈浮字与全屏
+    /// 白闪、录制倒计时横幅、GIF 选框、长截图边框、截图编辑态、放大镜。
+    fn overlay_has_non_keyboard_content(&self) -> bool {
         let cfg = &self.config;
-        // 桌宠必须开着，且**画在桌面覆盖层上**（直播路由开启时它画去直播表面，
-        // 覆盖层上根本没有它）。
-        if !cfg.keyboard_pet.enabled || !cfg.live.draws_on_desktop() {
-            return false;
-        }
         // 鼠标特效 / 复合脚本（拖尾、点击效果、悬浮标、聚光灯……）。
-        if self.trail_gate() {
-            return false;
+        // 直播（窗口/浏览器）时覆盖层只承载这一帧的直播画面生成；鼠标特效一旦淡完，
+        // 桌面上已经没有要画的内容，覆盖层就该缩回 1×1 帧引擎窗。desktop 直播仍是
+        // 整屏可见内容，保持配置判据；输入挂钩与 MOUSE_INPUT_NEEDED 也仍由
+        // `trail_gate` 负责，不能因为画面休眠而让鼠标事件进不来。
+        if cfg.live.any_surface() {
+            if self.overlay_trail_has_content() {
+                return true;
+            }
+        } else if self.trail_gate() {
+            return true;
         }
-        // 按键回显 / 虚拟键盘。
-        if cfg.key_display.enabled || cfg.virtual_keyboard.enabled {
-            return false;
+        self.overlay_has_other_content()
+    }
+
+    /// 除鼠标特效/复合脚本和直播帧引擎外，覆盖层上还有没有内容。
+    ///
+    /// 与 [`Self::overlay_has_non_keyboard_content`] 分开一条，是为了让
+    /// 特效缩窗只看「还有没有别的可见内容」，而不把拖尾自身算进去。
+    fn overlay_has_other_content(&self) -> bool {
+        let cfg = &self.config;
+        // 按键回显（键盘板本身不算这里的内容，可以随键盘一起搬走 / 缩窗）。
+        if cfg.key_display.enabled {
+            return true;
         }
         // 标注 / 白板。
         if cfg.drawing.enabled || self.drawing.controller().is_drawing() {
-            return false;
+            return true;
         }
         // 放大镜（画中画 / 全屏）：它们各有自己的原生窗，但全屏放大是**不透明整屏
         // 窗**，与缩窗后的覆盖层叠在一起行为微妙 —— 保守起见不缩。
         if cfg.pip_running() || cfg.fullscreen_running() {
-            return false;
+            return true;
         }
         // 计时器横幅（锚点任意，可能落在屏幕中央）。
         if self.timer_running {
-            return false;
+            return true;
         }
         // 截图 / 录屏的反馈浮字与全屏白闪。
         if self.action_notify.is_showing() {
-            return false;
+            return true;
         }
         // 录制倒计时横幅（屏幕中央）。
         if self.rec_countdown_ms.is_some() {
-            return false;
+            return true;
         }
         // GIF 选框 / 长截图边框 / 截图编辑态：都在覆盖层上画框线与手柄。
         if self.gif_selection().is_some()
             || self.scroll_frame().is_some()
             || self.shot_edit_selection().is_some()
         {
-            return false;
+            return true;
         }
-        true
+        false
+    }
+
+    /// 直播时覆盖层上是否真的还有鼠标特效/复合脚本内容可显示。
+    ///
+    /// 与 [`Self::trail_gate`] 的配置判据分开：前者决定输入挂钩要不要武装（必须保守），
+    /// 这里只决定直播中的覆盖层窗口要不要为已淡完的特效继续占着整屏后备缓冲。
+    fn overlay_trail_has_content(&self) -> bool {
+        self.trail.is_dirty() || self.trail.is_animating() || self.composite_needs_frame()
+    }
+
+    /// 覆盖层上**只有键盘桌宠**要画吗（其余功能全都不画）。
+    ///
+    /// 桌宠必须开着，且**画在桌面覆盖层上**（直播路由开启时它画去直播表面，
+    /// 覆盖层上根本没有它）。
+    pub fn overlay_content_is_pet_only(&self) -> bool {
+        let cfg = &self.config;
+        cfg.pet_layer_active()
+            && cfg.live.draws_on_desktop()
+            && !self.overlay_has_non_keyboard_content()
+    }
+
+    /// Window / Browser 直播时，覆盖层是否只剩直播帧引擎（无任何可见内容）。
+    ///
+    /// 这两种模式下键盘由 `draws_on_desktop() == false` 画进直播表面，覆盖层上
+    /// 只剩生成 `live_draw_list` 的职责。注意它仍必须存在：`frame()/render()` 挂在
+    /// 覆盖层 paint 里，缩成 1×1 只是省掉整屏软栅格与后备缓冲，不改变帧路由。
+    fn overlay_content_is_live_frames_only(&self) -> bool {
+        self.config.live.any_surface() && !self.overlay_has_non_keyboard_content()
     }
 
     /// 覆盖层窗口应当覆盖的区域（**屏幕物理像素**，虚拟桌面坐标）。
     ///
-    /// 只有桌宠在画时缩到桌宠那块；否则是整块虚拟桌面（覆盖层保持整窗）。
-    /// 判据见 [`Self::overlay_content_is_pet_only`]。
+    /// 只有桌宠在画时缩到桌宠那块；Window / Browser 直播时覆盖层无可见内容，缩成
+    /// 1×1 的帧引擎窗口（windui 要求内容区域宽高 > 0）；其余情况是整块虚拟桌面。
+    /// 判据见 [`Self::overlay_content_is_pet_only`]、[`Self::overlay_content_is_live_frames_only`]。
     pub fn overlay_content_region(&self) -> ScreenRect {
         if self.overlay_content_is_pet_only() {
-            if let Some(r) = self.keyboard_pet.content_bounds(&self.config.keyboard_pet) {
+            if let Some(r) = self.keyboard_pet.content_bounds(&self.config) {
                 return r;
             }
         }
+        if self.overlay_content_is_live_frames_only() {
+            return ScreenRect::new(self.screen.x, self.screen.y, 1, 1);
+        }
         self.screen
+    }
+
+    /// 直播覆盖层此刻是否只承载运行中的鼠标特效/复合脚本（无其他可见内容）。
+    /// 这是缩窗的前提；桌面直播、特效熄火、按键回显/标注/放大镜等一律 false。
+    pub fn overlay_live_effect_context(&self) -> bool {
+        self.config.live.any_surface()
+            && self.overlay_trail_has_content()
+            && !self.overlay_has_other_content()
+    }
+
+    /// 直播中按鼠标特效的实际绘制内容给出的保守区域（物理像素）。
+    ///
+    /// `Ok(None)` = 当前帧没有可测内容（调用方保留旧区域）；`Err(())` = 当前
+    /// draw list 里有描边/文字/清屏等本模块无法安全估算边界的指令，调用方必须
+    /// 回退整屏。两种情况的区别很关键：不能把后者当成「没内容」继续用小窗。
+    pub fn overlay_live_effect_bounds(&self) -> Result<Option<ScreenRect>, ()> {
+        if !self.overlay_live_effect_context() {
+            return Ok(None);
+        }
+        let bounds = self.draw_list.content_bounds_checked()?;
+        let Some(bounds) = bounds else {
+            return Ok(None);
+        };
+        Ok(overlay_effect_region_from_bounds(
+            bounds,
+            self.screen,
+            OVERLAY_EFFECT_REGION_MARGIN_PX,
+        ))
     }
 
     /// 首帧之前把桌宠皮肤载入（幂等）。
@@ -597,8 +737,8 @@ impl Runtime {
     /// 尺寸**——皮肤没载入就算不出区域，覆盖层第一帧会按整窗分配一份 7.9MB 的
     /// 整屏后备缓冲（1080p），第二帧缩窗时那份缓冲才被释放，进程里还留着残账。
     pub fn prepare_keyboard_pet_skin(&mut self) {
-        if self.config.keyboard_pet.enabled {
-            self.keyboard_pet.load_skin(&self.config.keyboard_pet);
+        if self.config.pet_layer_active() {
+            self.keyboard_pet.load_skin(&self.config);
         }
     }
 
@@ -669,6 +809,18 @@ impl Runtime {
             || self.timer_running
     }
 
+    /// 浏览器源的鼠标特效动画已经在续帧时，输入事件不必再立即唤醒宿主。
+    ///
+    /// 浏览器源在最近一次输入后的 500ms 内由 `overlay_frame_demand` 保底排 30ms
+    /// 帧并消费排队输入；这段窗口内再用即时 `request_repaint()` 唤醒宿主，62.5Hz
+    /// 鼠标流就会把帧引擎推回显示器刷新率，绕过 30ms 上限。不能只看 trail 是否
+    /// 正在动画：粒子可能间歇、特效可能关闭，而输入仍持续（实测活动帧 46.5fps）。
+    /// 超过空闲阈值后释放即时唤醒，下一段输入才能从休息态拉起帧循环。
+    /// 窗口源/桌面源保持输入即时唤醒，不做这条门控。
+    pub(crate) fn input_wake_covered_by_trail_animation(&self) -> bool {
+        self.config.live.browser_active() && !self.input_is_idle_now()
+    }
+
     /// 是否有模块消费**鼠标**输入（见 [`MOUSE_INPUT_NEEDED`]）。
     ///
     /// 比 [`Self::input_needs_frame`] 窄：只有拖尾与屏幕书写要整股鼠标流；回显的
@@ -730,7 +882,13 @@ impl Runtime {
                 || self.drawing.controller().is_drawing(),
             Ordering::Relaxed,
         );
-        PET_MOUSE_ARMED.store(self.config.keyboard_pet.enabled, Ordering::Relaxed);
+        // ★ 与 `input_wake_covered_by_trail_animation` 同一判据，给输入桥接线程用：
+        // 真时六类输入静默入队，由 ≤30ms 的直播帧消费，不再每条输入额外唤醒。
+        INPUT_WAKE_COVERED_BY_TRAIL.store(
+            self.input_wake_covered_by_trail_animation(),
+            Ordering::Relaxed,
+        );
+        PET_MOUSE_ARMED.store(self.config.pet_layer_active(), Ordering::Relaxed);
         // 滚轮门与钩子的吞事件开关同源：任一放大镜开着就启用。
         // 关掉放大镜的下一帧这里立即恢复 false，Ctrl+滚轮立刻还给下层应用。
         // 缩放滚轮的武装开关与钩子同源：任一放大镜在屏上即武装。放大镜关着时
@@ -744,11 +902,13 @@ impl Runtime {
         // （show_mouse 由 display_mode 派生——独立开关已删，见
         // `key_display::settings::from_config`。关掉任意一项，下一帧就把
         // "每滚一格唤醒一帧"的开销还回去）。虚拟键盘当前方案里有滚轮键帽
-        // （`WheelUp`/`WheelDown`）时同样武装 —— 否则滚轮键帽永远收不到事件。
-        // wants_wheel 由 vk 的 tick 每帧刷新（构造 VkConfig 是顺手的事），最多滞后一帧。
+        // （`WheelUp`/`WheelDown`）时同样武装 —— 否则滚轮键帽永远收不到事件；
+        // 键盘桌宠的当前布局带滚轮键帽时也一样（与虚拟键盘同口径，不靠回显也生效）。
+        // wants_wheel 由 vk / 桌宠的 tick 每帧刷新，最多滞后一帧。
         let mouse_echo = (self.config.key_display.enabled
             && self.config.key_display.display_mode == "all")
-            || (self.config.virtual_keyboard.enabled && self.vk.wants_wheel());
+            || (self.config.virtual_keyboard.enabled && self.vk.wants_wheel())
+            || (self.config.pet_layer_active() && self.keyboard_pet.wants_wheel());
         crate::platform::input::mouse::set_mouse_echo_armed(mouse_echo);
         // ★ 虚拟键盘的鼠标门：方案里含鼠标键帽就要收按下/抬起，**与鼠标穿透无关**
         // （穿透只管"点键帽注不注入按键"，高亮是另一回事）。
@@ -775,7 +935,7 @@ impl Runtime {
                 || vk_mouse
                 || vk_move
                 // 键盘桌宠只认按下/抬起（低频），钩子装了但 MouseMove 仍被桥接层拦掉。
-                || self.config.keyboard_pet.enabled,
+                || self.config.pet_layer_active(),
         );
     }
 
@@ -789,7 +949,23 @@ impl Runtime {
     /// 到用户下次按下之间，画面一个像素都不变。漏掉这一条的表现是"进入标注模式后 CPU 一直
     /// 满着"——因为覆盖层是整屏 CPU 软渲染，每一帧都是实打实的全屏绘制。所以按钮显示与
     /// 标注浮字这两路**各报各的截止时刻，取更早的那个**，而不是谁先命中就返回谁。
+    ///
+    /// ★ 空闲连续动画限速（E5）：最终合并完各模块需求后，距最近一次输入已满
+    /// 500ms（或启动后尚无输入）时，把 `<32ms` 的 `After` 抬到 32ms；有输入后
+    /// 500ms 内保持原需求。`Now` / `Idle` / 已 ≥32ms 的定时不变。
+    ///
+    /// 只作用在**最终合并结果**上：上方 follow 分支的早退（首帧 `Now`、放大镜
+    /// 30ms 静止重抓、悬浮标脚本指定的淡出节拍）保持原语义——放大镜轮询不是
+    /// "连续动画"，仍按 `LOOK_INTERVAL_MS`。纯直播帧的 30ms 下限见
+    /// [`Self::overlay_frame_demand`]，它在直播帧引擎独占覆盖层时取未限速的
+    /// 原始需求，不经这条 32ms 抬升。
     pub fn frame_demand(&self) -> FrameDemand {
+        self.frame_demand_inner(true)
+    }
+
+    /// `frame_demand` 的实现体；`apply_idle_cap=false` 只取原始合并需求，供
+    /// 纯直播帧路径套既有的 30ms 下限（不能先被空闲动画的 32ms 抬升改掉节拍）。
+    fn frame_demand_inner(&self, apply_idle_cap: bool) -> FrameDemand {
         if self.trail.is_animating() {
             return FrameDemand::Now;
         }
@@ -805,7 +981,7 @@ impl Runtime {
         // 所以这里用**定时轮询**：光标动 → 立刻一帧；静止 → 50ms 后再看一次
         // （20fps 的轮询开销远小于放行 1000Hz 鼠标流）。
         let mut keyboard_pet_poll_ms: Option<u32> = None;
-        if self.config.keyboard_pet.enabled && self.keyboard_pet.wants_cursor_follow() {
+        if self.config.pet_layer_active() && self.keyboard_pet.wants_cursor_follow() {
             let (cx, cy) = cursor_pos();
             if self.keyboard_pet.cursor_moved(cx as f32, cy as f32) {
                 return FrameDemand::Now;
@@ -915,7 +1091,7 @@ impl Runtime {
         }
         // 键盘桌宠：只开它、其它模块全关时，没有这条分支帧门会直接 Idle —— 覆盖层
         // 永远不出帧，皮肤加载成功了屏上却什么都没有（用户报"开了没反应"）。
-        if self.config.keyboard_pet.enabled {
+        if self.config.pet_layer_active() {
             if let Some(ms) = self.keyboard_pet.next_change_ms() {
                 soonest = Some(soonest.map_or(ms, |cur| cur.min(ms)));
             }
@@ -946,7 +1122,69 @@ impl Runtime {
             None => FrameDemand::Idle,
             Some(0) => FrameDemand::Now,
             // 至少 1ms：0 已在上面归到 `Now`，0 会让平台立刻再出帧。
-            Some(ms) => FrameDemand::After(ms.max(1)),
+            Some(ms) => {
+                let demand = FrameDemand::After(ms.max(1));
+                if apply_idle_cap {
+                    cap_idle_animation_demand(
+                        demand,
+                        input_is_idle(self.last_input_at.get(), std::time::Instant::now()),
+                    )
+                } else {
+                    demand
+                }
+            }
+        }
+    }
+
+    /// 最近一次输入是否已超过空闲阈值（`None` = 尚无输入，视为空闲）。
+    ///
+    /// 浏览器源独走时，直播发布在输入空闲后要降低节拍；窗口源仍保持 30fps，
+    /// 不能由这个判据一起降频。
+    pub(crate) fn input_is_idle_now(&self) -> bool {
+        input_is_idle(self.last_input_at.get(), std::time::Instant::now())
+    }
+
+    /// 覆盖层本帧之后的续帧需求。
+    ///
+    /// Window / Browser 直播时覆盖层只剩帧引擎，直播呈现侧按 33ms 消费
+    /// `live_frame_pending`，不必跟着键盘/桌宠的 60fps 动画节拍跑。缩到 1×1 后画空
+    /// 覆盖层很便宜，但 `frame()/render()` 仍要每帧重新生成全量指令，还让 windui 的
+    /// 高精度定时器一直醒着。
+    ///
+    /// Window / Desktop 只对「覆盖层无可见内容」的直播模式限速；鼠标特效、标注、回显、
+    /// 放大镜等覆盖层视觉还在时原样返回 `frame_demand`（录屏要录到这些）。
+    ///
+    /// ★ 浏览器源的活动输入窗（`!input_is_idle_now()`）也套这条 30ms 下限，即使
+    /// 覆盖层上还有鼠标拖尾等视觉。浏览器源的呈现面独立按 30ms 活动节拍发布，
+    /// 输入在 `frame()` 里被消费；另外 `eventloop` 在拖尾动画续帧时不再为逐个输入
+    /// 立即 `request_repaint()`。两条合起来避免 62.5Hz 输入唤醒把帧引擎推回 60fps。
+    /// 窗口源仍维持输入即时与动画不被压帧；桌面源完全不变。
+    ///
+    /// 下限取 30ms 而不是 33ms：windui 的动画配速是 `due = max(frame_ms, ask)`，且
+    /// `due <= 32ms` 才用 1ms 高精度定时器；33ms 会掉到系统粗 tick，实际会抖成 31/47ms。
+    /// 30ms 保证 33ms 的直播对账每拍都能拿到新帧，同时把帧引擎压到约 30fps。
+    pub fn overlay_frame_demand(&self) -> FrameDemand {
+        let cap_for_active_browser =
+            self.config.live.browser_active() && !self.input_is_idle_now();
+        if cap_for_active_browser {
+            // 最近输入窗内即使所有动画都暂时归零，也要排下一拍消费后续输入。
+            // 输入桥接线程对六类输入静默入队，不能再靠输入本身立即唤醒。
+            match self.frame_demand_inner(false) {
+                FrameDemand::Idle => FrameDemand::After(OVERLAY_LIVE_FRAME_MIN_MS),
+                // ★ 长定时（浮字约 2s / 倒计时 / 计时器）也压到下一拍：活动输入窗里
+                // 输入是静默入队的，只靠 ≤30ms 的这一拍消费；保留原时刻等于让
+                // 按键/点击/滚轮等两秒。1ms 下限沿用 `frame_demand_inner` 的约定。
+                FrameDemand::After(ms) => {
+                    FrameDemand::After(ms.min(OVERLAY_LIVE_FRAME_MIN_MS).max(1))
+                }
+                demand => cap_live_only_frame_demand(demand),
+            }
+        } else if self.overlay_content_is_live_frames_only() {
+            // 纯直播帧引擎只吃既有的 30ms 下限：不能先过空闲动画的 32ms 抬升，
+            // 否则桌宠 16ms 动画在空闲时会被抬成 32ms，直播对账的 30ms 节拍就变了。
+            cap_live_only_frame_demand(self.frame_demand_inner(false))
+        } else {
+            self.frame_demand()
         }
     }
 
@@ -954,6 +1192,56 @@ impl Runtime {
     //
     // 登记动作现在是 [`PanelHost::open_panel`] 的实现（`impl PanelHost for Runtime` 在
     // `mod.rs`）——面板不再直接调用本运行时的方法，而是经那个契约取用。
+}
+
+/// 直播帧引擎的续帧间隔下限（约 30fps）。
+const OVERLAY_LIVE_FRAME_MIN_MS: u32 = 30;
+
+/// 把「覆盖层只剩直播帧引擎」时的续帧需求压到约 30fps。
+///
+/// 只在 `overlay_content_is_live_frames_only()` 为真时由 `overlay_frame_demand`
+/// 调用；`Idle` 保持静止，比下限更晚的定时事件保持原时刻。
+fn cap_live_only_frame_demand(demand: FrameDemand) -> FrameDemand {
+    match demand {
+        FrameDemand::Now => FrameDemand::After(OVERLAY_LIVE_FRAME_MIN_MS),
+        FrameDemand::After(ms) => FrameDemand::After(ms.max(OVERLAY_LIVE_FRAME_MIN_MS)),
+        FrameDemand::Idle => FrameDemand::Idle,
+    }
+}
+
+/// 距最近一次输入超过多久才算空闲（毫秒）。有输入后 500ms 内不降帧：动画刚被
+/// 操作触发时要跟手；过一会儿没人动才收油。
+pub(crate) const IDLE_INPUT_MS: u128 = 500;
+
+/// 空闲连续动画的续帧间隔下限（约 30fps）。取 32ms 而不是 33ms：windui 的
+/// `due <= 32ms` 才走高精度定时器（33ms 会掉到系统粗 tick，抖成 31/47ms）。
+pub(crate) const IDLE_ANIMATION_CAP_MS: u32 = 32;
+
+/// 最近一次输入是否已过去 [`IDLE_INPUT_MS`]（`None` = 启动后尚无输入，视为空闲）。
+///
+/// `now` 由调用方注入：帧门一次取时供判据用，单测可直接构造时间戳验证 500ms
+/// 边界，不必真实 sleep。
+fn input_is_idle(last_input_at: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last_input_at.is_none_or(|t| {
+        now.saturating_duration_since(t) >= std::time::Duration::from_millis(IDLE_INPUT_MS as u64)
+    })
+}
+
+/// 空闲时把 `<32ms` 的连续动画 `After` 抬到 [`IDLE_ANIMATION_CAP_MS`]。
+///
+/// 只抬短间隔：`After(50)` 等本身已低于 30fps 的定时、`Now`（首帧 / 边沿）与
+/// `Idle` 保持原样；有输入时不降帧（原样返回调用方需求）。`After(0)` 同样
+/// 按 `<32` 处理——不过 `frame_demand_inner` 在到达这里之前已把 0 归为 `Now`。
+fn cap_idle_animation_demand(demand: FrameDemand, idle: bool) -> FrameDemand {
+    if !idle {
+        return demand;
+    }
+    match demand {
+        FrameDemand::After(ms) if ms < IDLE_ANIMATION_CAP_MS => {
+            FrameDemand::After(IDLE_ANIMATION_CAP_MS)
+        }
+        other => other,
+    }
 }
 
 #[cfg(test)]
@@ -1007,7 +1295,7 @@ mod tests {
     #[test]
     fn action_notify_is_not_drained_by_a_large_elapsed_clock() {
         let mut cfg = Config::default();
-        cfg.keyboard_pet.enabled = false; // 出厂默认开桌宠，测试里显式关掉
+        cfg.keyboard_pet.enabled = false; // 显式关掉桌宠类型
         let mut rt = Runtime::new(cfg);
         // 用 test-only 钩子每次注入 50ms，让 clock.elapsed_ms 累计超过 2 秒（模拟已运行一会儿）。
         for _ in 0..60 {
@@ -1128,7 +1416,7 @@ mod tests {
             let mut r = drawing_only();
             r.config.drawing.enabled = name == "标注";
             r.config.key_display.enabled = name == "按键回显";
-            r.config.virtual_keyboard.enabled = name == "虚拟键盘";
+            r.config.virtual_keyboard.enabled = name == "虚拟键盘" || name == "键盘桌宠";
             r.config.keyboard_pet.enabled = name == "键盘桌宠";
             assert!(
                 r.overlay_has_content_under_fullscreen(),
@@ -1338,7 +1626,7 @@ mod tests {
         let _guard = INPUT_GATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let wanted = crate::platform::input::hook::mouse_hook_wanted;
         let mut cfg = Config::default();
-        cfg.keyboard_pet.enabled = false; // ★ 出厂默认开桌宠后，"全关"语义要显式关
+        cfg.keyboard_pet.enabled = false; // 显式关掉桌宠类型，钉"全关"语义
         let mut rt = Runtime::new(cfg);
         rt.sync_input_gate();
         assert!(!wanted(), "出厂全关：不该让系统把每一次鼠标移动都派发进来");
@@ -1584,6 +1872,43 @@ mod tests {
         );
     }
 
+    /// ★ 审查项 6：直播面开着、但键盘总开关关着时，仍要发布（空）直播帧。
+    ///
+    /// 旧代码把整段直播列表的生产包在 `keyboard_active()` 里：键盘一关，独立窗口 /
+    /// 浏览器源就再收不到新帧，窗口停在最后一帧。桌面源的键盘绘制仍只在键盘可见时进行。
+    #[test]
+    fn live_surface_publishes_an_empty_frame_when_the_keyboard_is_off() {
+        for mode in [
+            crate::core::config::LiveMode::Window,
+            crate::core::config::LiveMode::Browser,
+        ] {
+            let mut rt = Runtime::new(Config::default());
+            rt.config.virtual_keyboard.enabled = false;
+            rt.config.live.mode = mode;
+            rt.render();
+            assert!(
+                rt.live_frame_pending.get(),
+                "{mode:?} 直播面开着：键盘关也必须置脏发布（空）帧"
+            );
+            assert_eq!(
+                rt.live_draw_list.len_all(),
+                0,
+                "{mode:?} 键盘总开关关着：直播列表不得含键盘指令"
+            );
+            assert_eq!(
+                rt.draw_list.len_all(),
+                0,
+                "{mode:?} 直播面开着：覆盖层也不画键盘"
+            );
+        }
+
+        // 桌面源没有直播面：键盘关着就不该置脏。
+        let mut rt = Runtime::new(Config::default());
+        rt.config.virtual_keyboard.enabled = false;
+        rt.render();
+        assert!(!rt.live_frame_pending.get(), "桌面源：没有直播面就不置脏");
+    }
+
     /// ★ 回归：**没有输入**时虚拟键盘的高亮也必须自己消失。
     ///
     /// `vk.tick` 此前只写在 `frame()` 的输入队列循环里，而 `sweep` 是按**墙钟**清过期
@@ -1649,6 +1974,7 @@ mod tests {
         use crate::runtime::tests_kit::dt_tick;
 
         let mut cfg = Config::default();
+        cfg.virtual_keyboard.enabled = true;
         cfg.keyboard_pet.enabled = true;
         let mut rt = Runtime::new(cfg);
         rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
@@ -1734,9 +2060,9 @@ mod tests {
         /// 只开桌宠、其余全关的运行时。
         fn pet_only() -> Runtime {
             let mut cfg = Config::default();
+            cfg.virtual_keyboard.enabled = true;
             cfg.keyboard_pet.enabled = true;
             cfg.key_display.enabled = false;
-            cfg.virtual_keyboard.enabled = false;
             cfg.drawing.enabled = false;
             cfg.trail.trail_enabled = false;
             let mut rt = Runtime::new(cfg);
@@ -1752,9 +2078,9 @@ mod tests {
 
         // ★ 逐项：桌宠之外每多一个功能，窗口就必须回到整窗。
         let mut cfg = Config::default();
+        cfg.virtual_keyboard.enabled = true;
         cfg.keyboard_pet.enabled = true;
         cfg.key_display.enabled = false;
-        cfg.virtual_keyboard.enabled = false;
         cfg.drawing.enabled = false;
         cfg.trail.trail_enabled = false;
 
@@ -1767,15 +2093,15 @@ mod tests {
         );
 
         cfg.key_display.enabled = false;
-        cfg.virtual_keyboard.enabled = true;
+        cfg.keyboard_pet.enabled = false;
         let mut rt = Runtime::new(cfg.clone());
         rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
         assert!(
             !rt.overlay_content_is_pet_only(),
-            "虚拟键盘开着时不能缩窗"
+            "虚拟键盘类型下（无桌宠层）不能缩成桌宠窗"
         );
 
-        cfg.virtual_keyboard.enabled = false;
+        cfg.keyboard_pet.enabled = true;
         cfg.drawing.enabled = true;
         let mut rt = Runtime::new(cfg.clone());
         rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
@@ -1807,5 +2133,541 @@ mod tests {
             ScreenRect::new(0, 0, 1920, 1080),
             "有别的功能在画时，区域必须是整块虚拟桌面"
         );
+    }
+
+    /// ★ Window / Browser 直播时键盘画在直播表面，覆盖层无可见内容，只留 1×1 帧引擎。
+    ///
+    /// 覆盖层仍要跑 `frame()/render()` 生成 live_draw_list；区域不能给 0×0（windui 只
+    /// 接受正宽高），所以用屏幕原点 1×1。键盘不能按"桌宠内容"缩到 pet 包围盒。
+    #[test]
+    fn overlay_shrinks_to_tiny_when_only_live_frames_draw() {
+        for mode in [
+            crate::core::config::LiveMode::Window,
+            crate::core::config::LiveMode::Browser,
+        ] {
+            let mut cfg = Config::default();
+            cfg.virtual_keyboard.enabled = true;
+            cfg.keyboard_pet.enabled = true;
+            cfg.live.mode = mode;
+            let mut rt = Runtime::new(cfg);
+            rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
+            assert_eq!(
+                rt.overlay_content_region(),
+                ScreenRect::new(0, 0, 1, 1),
+                "{mode:?} 直播时覆盖层不应保留整屏"
+            );
+            assert!(
+                !rt.overlay_content_is_pet_only(),
+                "{mode:?} 直播时键盘不在覆盖层，不能按桌宠内容缩窗"
+            );
+        }
+    }
+
+    /// ★ 直播时鼠标特效必须仍在覆盖层整屏绘制（录屏里的鼠标互动不能丢）。
+    ///
+    /// 直播只搬走键盘；trail / hover / 点击特效仍画覆盖层。缩窗判据必须保留这层白名单。
+    #[test]
+    fn overlay_keeps_the_whole_screen_for_live_mouse_effects() {
+        let mut cfg = Config::default();
+        cfg.virtual_keyboard.enabled = true;
+        cfg.keyboard_pet.enabled = true;
+        cfg.live.mode = crate::core::config::LiveMode::Window;
+        cfg.trail.trail_enabled = true;
+        cfg.trail.hover_enabled = true;
+        cfg.trail.hover_active = Some(vec!["solid".into()]);
+        let mut rt = Runtime::new(cfg.clone());
+        rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
+        let tick = crate::core::tick::Tick {
+            raw_ms: 16.0,
+            smooth_ms: 16.0,
+            dt_ms: 16.0,
+            elapsed_ms: 16.0,
+        };
+        rt.trail.tick(&tick, &cfg, 1);
+        assert_eq!(
+            rt.overlay_content_region(),
+            ScreenRect::new(0, 0, 1920, 1080),
+            "直播 + 鼠标特效时覆盖层必须保持整屏，否则录屏里的鼠标特效会消失"
+        );
+    }
+
+    /// ★ 直播 + 鼠标特效配置，但特效已经淡完（没有悬浮标/动画）时，覆盖层不该继续
+    /// 占整屏后备缓冲：窗口/浏览器直播的帧引擎仍可缩成 1×1，鼠标一进来由输入门重新
+    /// 武装并触发扩窗。
+    #[test]
+    fn overlay_shrinks_when_live_mouse_effects_are_idle() {
+        for mode in [
+            crate::core::config::LiveMode::Window,
+            crate::core::config::LiveMode::Browser,
+        ] {
+            let mut cfg = Config::default();
+            cfg.virtual_keyboard.enabled = true;
+            cfg.keyboard_pet.enabled = true;
+            cfg.live.mode = mode;
+            cfg.trail.trail_enabled = true;
+            let mut rt = Runtime::new(cfg.clone());
+            rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
+            let tick = crate::core::tick::Tick {
+                raw_ms: 16.0,
+                smooth_ms: 16.0,
+                dt_ms: 16.0,
+                elapsed_ms: 16.0,
+            };
+            rt.trail.tick(&tick, &cfg, 1);
+            assert_eq!(
+                rt.overlay_content_region(),
+                ScreenRect::new(0, 0, 1, 1),
+                "{mode:?} 直播时空闲鼠标特效不应继续占整屏覆盖层"
+            );
+            rt.keyboard_pet.mark_dirty_for_test();
+            assert_eq!(
+                rt.overlay_frame_demand(),
+                FrameDemand::After(OVERLAY_LIVE_FRAME_MIN_MS),
+                "{mode:?} 空闲鼠标特效下纯直播帧仍应走 30ms 节拍"
+            );
+        }
+    }
+
+    /// ★ 限速只落在「覆盖层只剩直播帧引擎」时：Window / Browser 的直播呈现已经按
+    /// 33ms 对账消费，帧引擎没必要跟着动画 60fps 跑。
+    #[test]
+    fn live_only_overlay_frame_demand_is_capped_to_about_30fps() {
+        for mode in [
+            crate::core::config::LiveMode::Window,
+            crate::core::config::LiveMode::Browser,
+        ] {
+            let mut cfg = Config::default();
+            cfg.virtual_keyboard.enabled = true;
+            cfg.keyboard_pet.enabled = true;
+            cfg.live.mode = mode;
+            let mut rt = Runtime::new(cfg);
+            rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
+
+            // mark_dirty 让基础帧门给出 Now；限速后必须变成 30ms 定时帧。
+            rt.keyboard_pet.mark_dirty_for_test();
+            assert_eq!(
+                rt.overlay_frame_demand(),
+                FrameDemand::After(OVERLAY_LIVE_FRAME_MIN_MS),
+                "{mode:?} 直播时帧引擎应被压到约 30fps"
+            );
+
+            // 静止态保持 Idle，不能为了限速而永远排帧。
+            assert_eq!(rt.overlay_frame_demand(), FrameDemand::Idle);
+        }
+    }
+
+    #[test]
+    fn overlay_frame_demand_is_untouched_on_desktop_or_with_overlay_visuals() {
+        // 桌面模式：覆盖层就是呈现面，不能限速。
+        let mut cfg = Config::default();
+        cfg.virtual_keyboard.enabled = true;
+        cfg.keyboard_pet.enabled = true;
+        let mut rt = Runtime::new(cfg);
+        rt.keyboard_pet.mark_dirty_for_test();
+        assert_eq!(rt.overlay_frame_demand(), FrameDemand::Now);
+
+        // 直播 + 鼠标特效：覆盖层仍有可见内容（要录进录屏），不能限速。
+        let mut cfg = Config::default();
+        cfg.virtual_keyboard.enabled = true;
+        cfg.keyboard_pet.enabled = true;
+        cfg.live.mode = crate::core::config::LiveMode::Window;
+        cfg.trail.trail_enabled = true;
+        cfg.trail.hover_enabled = true;
+        cfg.trail.hover_active = Some(vec!["solid".into()]);
+        let mut rt = Runtime::new(cfg.clone());
+        rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
+        let tick = crate::core::tick::Tick {
+            raw_ms: 16.0,
+            smooth_ms: 16.0,
+            dt_ms: 16.0,
+            elapsed_ms: 16.0,
+        };
+        rt.trail.tick(&tick, &cfg, 1);
+        rt.keyboard_pet.mark_dirty_for_test();
+        assert_eq!(rt.overlay_frame_demand(), FrameDemand::Now);
+    }
+
+    /// 浏览器源 + 鼠标特效 + 刚有输入：即使覆盖层整屏可见，续帧也应压到 30ms。
+    /// Window 的对应路径由上一个测试锁定（必须保持 Now）。
+    #[test]
+    fn browser_live_overlay_with_effects_is_capped_while_input_recent() {
+        let mut cfg = Config::default();
+        cfg.virtual_keyboard.enabled = true;
+        cfg.keyboard_pet.enabled = true;
+        cfg.live.mode = crate::core::config::LiveMode::Browser;
+        cfg.trail.trail_enabled = true;
+        cfg.trail.hover_enabled = true;
+        cfg.trail.hover_active = Some(vec!["solid".into()]);
+        let mut rt = Runtime::new(cfg.clone());
+        rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
+        let tick = crate::core::tick::Tick {
+            raw_ms: 16.0,
+            smooth_ms: 16.0,
+            dt_ms: 16.0,
+            elapsed_ms: 16.0,
+        };
+        rt.trail.tick(&tick, &cfg, 1);
+        rt.feed(crate::core::events::InputEvent::MouseMove {
+            x: 10,
+            y: 10,
+            time_ms: 0,
+        });
+        rt.keyboard_pet.mark_dirty_for_test();
+        assert!(
+            !rt.input_is_idle_now(),
+            "刚喂入鼠标输入应让浏览器活动帧上限生效"
+        );
+        assert_eq!(
+            rt.overlay_frame_demand(),
+            FrameDemand::After(OVERLAY_LIVE_FRAME_MIN_MS),
+            "浏览器源活动鼠标特效应压到约 30fps，不能被覆盖层 60fps 拖回去"
+        );
+    }
+
+    /// 浏览器活动输入窗里即使动画暂时归零，也不能把帧需求变成 Idle：输入桥接
+    /// 对 MouseMove 静默入队，没有下一拍就永远消费不到后续输入。
+    #[test]
+    fn browser_recent_input_keeps_a_frame_poll_without_animations() {
+        let mut cfg = Config::default();
+        cfg.live.mode = crate::core::config::LiveMode::Browser;
+        let mut rt = Runtime::new(cfg);
+        rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
+        assert_eq!(rt.overlay_frame_demand(), FrameDemand::Idle);
+
+        rt.feed(crate::core::events::InputEvent::MouseMove {
+            x: 10,
+            y: 10,
+            time_ms: 0,
+        });
+        assert!(!rt.input_is_idle_now());
+        assert!(rt.input_wake_covered_by_trail_animation());
+        assert_eq!(
+            rt.overlay_frame_demand(),
+            FrameDemand::After(OVERLAY_LIVE_FRAME_MIN_MS),
+            "活动输入窗必须保留 30ms 轮询，不能依赖鼠标特效正在动画"
+        );
+
+        rt.last_input_at.set(Some(
+            std::time::Instant::now()
+                - std::time::Duration::from_millis(IDLE_INPUT_MS as u64 + 100),
+        ));
+        assert!(rt.input_is_idle_now());
+        assert!(!rt.input_wake_covered_by_trail_animation());
+        assert_eq!(
+            rt.overlay_frame_demand(),
+            FrameDemand::Idle,
+            "空闲后必须释放即时唤醒并允许帧引擎停下"
+        );
+    }
+
+    /// ★ 审查项 5：浏览器源活动输入窗里，**长定时**（提示浮字约 2s、倒计时、计时器）
+    /// 也必须压到 30ms 下一拍。输入桥接对按键/点击/滚轮静默入队，只靠 ≤30ms 的那一拍
+    /// 消费；原样保留 `After(2000)` 等于让这些输入等两秒才被处理。空闲后仍保长定时，
+    /// 省电语义不变（`cap_live_only_frame_demand` 的契约）。
+    #[test]
+    fn browser_recent_input_caps_long_timers_to_the_poll_interval() {
+        let mut cfg = Config::default();
+        cfg.live.mode = crate::core::config::LiveMode::Browser;
+        cfg.virtual_keyboard.enabled = false;
+        cfg.keyboard_pet.enabled = false;
+        cfg.key_display.enabled = false;
+        let mut rt = Runtime::new(cfg);
+        rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
+
+        rt.action_notice("cap probe");
+        rt.feed(crate::core::events::InputEvent::MouseMove {
+            x: 10,
+            y: 10,
+            time_ms: 0,
+        });
+        assert!(!rt.input_is_idle_now(), "刚喂入输入：浏览器活动窗生效");
+        assert_eq!(
+            rt.frame_demand_inner(false),
+            FrameDemand::After(2000),
+            "前提：浮字约 2s 的长定时正是本节要压的对象"
+        );
+        assert_eq!(
+            rt.overlay_frame_demand(),
+            FrameDemand::After(OVERLAY_LIVE_FRAME_MIN_MS),
+            "活动输入窗里长定时必须压到 30ms，否则静默入队的输入要等两秒"
+        );
+
+        // 输入空闲后不再是活动窗：同一长定时保持原时刻，不被压短。
+        rt.last_input_at.set(Some(
+            std::time::Instant::now()
+                - std::time::Duration::from_millis(IDLE_INPUT_MS as u64 + 100),
+        ));
+        assert!(rt.input_is_idle_now());
+        assert_eq!(
+            rt.overlay_frame_demand(),
+            FrameDemand::After(2000),
+            "空闲后长定时保持原时刻（不得被 30ms 下限改短）"
+        );
+    }
+
+    #[test]
+    fn cap_live_only_frame_demand_keeps_longer_timers_and_idle() {
+        assert_eq!(
+            cap_live_only_frame_demand(FrameDemand::Now),
+            FrameDemand::After(OVERLAY_LIVE_FRAME_MIN_MS)
+        );
+        assert_eq!(
+            cap_live_only_frame_demand(FrameDemand::After(16)),
+            FrameDemand::After(OVERLAY_LIVE_FRAME_MIN_MS)
+        );
+        assert_eq!(
+            cap_live_only_frame_demand(FrameDemand::After(500)),
+            FrameDemand::After(500)
+        );
+        assert_eq!(
+            cap_live_only_frame_demand(FrameDemand::Idle),
+            FrameDemand::Idle
+        );
+    }
+
+    /// 空闲限速的纯函数判据：只抬 `<32ms` 的 `After`；`Now` / `Idle` / ≥32ms 与
+    /// 有输入（不空闲）时都原样返回。
+    #[test]
+    fn cap_idle_animation_demand_only_lifts_short_after_when_idle() {
+        // 空闲：16ms 级连续补帧 → 32ms；边界 0/1/31 都按 `<32` 抬，32 与 50 不动。
+        for ms in [0, 1, 16, 31] {
+            assert_eq!(
+                cap_idle_animation_demand(FrameDemand::After(ms), true),
+                FrameDemand::After(IDLE_ANIMATION_CAP_MS),
+                "空闲时 After({ms}) 必须抬到 32ms"
+            );
+        }
+        assert_eq!(
+            cap_idle_animation_demand(FrameDemand::After(32), true),
+            FrameDemand::After(32)
+        );
+        assert_eq!(
+            cap_idle_animation_demand(FrameDemand::After(50), true),
+            FrameDemand::After(50),
+            "After(50) 等已低于 30fps 的定时不得被改"
+        );
+        assert_eq!(
+            cap_idle_animation_demand(FrameDemand::Now, true),
+            FrameDemand::Now
+        );
+        assert_eq!(
+            cap_idle_animation_demand(FrameDemand::Idle, true),
+            FrameDemand::Idle
+        );
+
+        // 有输入（不空闲）：不降帧，原样保留（含 16ms 与边界 After(0)）。
+        for demand in [
+            FrameDemand::Now,
+            FrameDemand::After(0),
+            FrameDemand::After(16),
+            FrameDemand::After(32),
+            FrameDemand::After(50),
+            FrameDemand::Idle,
+        ] {
+            assert_eq!(cap_idle_animation_demand(demand, false), demand);
+        }
+    }
+
+    /// 500ms 空闲判据：满 500ms 即恢复限帧；`now` 注入，测试不 sleep。
+    #[test]
+    fn input_is_idle_uses_500ms_window_with_injected_clock() {
+        let now = std::time::Instant::now();
+        assert!(input_is_idle(None, now), "启动后尚无输入视为空闲");
+        assert!(!input_is_idle(Some(now), now), "刚有输入不降帧");
+        assert!(
+            !input_is_idle(Some(now - std::time::Duration::from_millis(499)), now),
+            "499ms 仍在 500ms 窗口内，不得降帧"
+        );
+        assert!(
+            input_is_idle(Some(now - std::time::Duration::from_millis(500)), now),
+            "满 500ms 即恢复空闲限帧"
+        );
+        assert!(input_is_idle(
+            Some(now - std::time::Duration::from_millis(501)),
+            now
+        ));
+    }
+
+    /// 端到端：`feed` 记录输入时刻；最近 500ms 内有输入时保持原始短动画需求，
+    /// 输入过去 ≥500ms 后同一需求被空闲限速抬到 32ms。用 action_notify 浮字推进到
+    /// 只剩几毫秒制造确定的 `After(<32)`，不依赖桌宠皮肤资产、不用真实 sleep。
+    #[test]
+    fn frame_demand_caps_short_animation_only_after_input_goes_idle() {
+        let mut cfg = Config::default();
+        cfg.virtual_keyboard.enabled = false;
+        cfg.keyboard_pet.enabled = false;
+        cfg.key_display.enabled = false;
+        let mut rt = Runtime::new(cfg);
+        rt.action_notice("idle-cap probe");
+        // 46 帧 × 帧时钟 dt（十几帧后收敛到 ~50ms）恰好把 2s 浮字耗到剩 ~3.6ms。
+        for _ in 0..46 {
+            rt.clock.rewind_for_test(50);
+            rt.frame();
+        }
+        let remain = rt.action_notify.remain_ms().expect("浮字应仍有剩余");
+        assert!(
+            (1..IDLE_ANIMATION_CAP_MS).contains(&remain),
+            "测试构造的短动画需求应落在 1..32ms，实际 {remain}ms"
+        );
+        // 未限速的原始合并结果确实是短动画需求；空闲限速在 `frame_demand` 里抬到 32ms。
+        assert_eq!(rt.frame_demand_inner(false), FrameDemand::After(remain));
+        assert_eq!(rt.last_input_at.get(), None, "启动后尚未收到输入");
+
+        // 空闲（从未有输入）：16ms 级连续动画需求 → 抬到 32ms。
+        assert_eq!(
+            rt.frame_demand(),
+            FrameDemand::After(IDLE_ANIMATION_CAP_MS),
+            "空闲时 <32ms 的连续动画必须降到约 30fps"
+        );
+
+        // 任意输入都会解除限帧 500ms：feed 入口记录时间，短动画保持原需求。
+        rt.feed(crate::core::events::InputEvent::KeyDown {
+            key: crate::core::events::KeyCode::Char('x'),
+            mods: Default::default(),
+            repeated: false,
+            time_ms: 0,
+        });
+        let fed_at = rt.last_input_at.get().expect("feed 必须记录输入时刻");
+        assert!(fed_at <= std::time::Instant::now());
+        assert_eq!(
+            rt.frame_demand(),
+            FrameDemand::After(remain),
+            "刚有输入时不得降帧，保持原始短间隔需求"
+        );
+        // 用过去的时间戳模拟「输入已过去 >500ms」，不真实 sleep。
+        rt.last_input_at.set(Some(
+            std::time::Instant::now() - std::time::Duration::from_millis(600),
+        ));
+        assert_eq!(
+            rt.frame_demand(),
+            FrameDemand::After(IDLE_ANIMATION_CAP_MS),
+            "输入超过 500ms 后同一需求恢复空闲限帧"
+        );
+    }
+
+    /// 空闲限速只作用在最终合并结果上：放大镜静止重抓的
+    /// `After(LOOK_INTERVAL_MS=30)` 是定时轮询而不是连续动画，空闲时不被抬成
+    /// 32ms（既有 `LOOK_INTERVAL_MS` 契约不变）；有输入时也仍是同一节拍。
+    #[test]
+    fn idle_cap_does_not_touch_magnifier_poll_early_return() {
+        let mut rt = Runtime::new(Config::default());
+        rt.config.magnifier_pip.enabled = true;
+        rt.config.magnifier_pip.active = true;
+        rt.render();
+        assert_eq!(rt.last_input_at.get(), None, "空闲（尚无输入）");
+        assert_eq!(
+            rt.frame_demand(),
+            FrameDemand::After(crate::modules::magnifier::LOOK_INTERVAL_MS),
+            "放大镜静止重抓的 30ms 轮询不在空闲限速范围"
+        );
+        rt.feed(crate::core::events::InputEvent::MouseMove {
+            x: 1,
+            y: 1,
+            time_ms: 0,
+        });
+        assert_eq!(
+            rt.frame_demand(),
+            FrameDemand::After(crate::modules::magnifier::LOOK_INTERVAL_MS),
+            "有输入时放大镜轮询节拍也不变"
+        );
+    }
+
+    /// 纯直播帧的 30ms 下限不被空闲动画的 32ms 抬升改掉：
+    /// Window / Browser 直播且覆盖层无可见内容时，覆盖层续帧取未限速的原始需求
+    /// 再套既有 30ms 下限（After(16) → After(30)）；桌面路径才把 After(16) 抬到 32。
+    #[test]
+    fn overlay_frame_demand_keeps_live_only_30ms_floor_while_idle() {
+        // 纯函数层：同一份 16ms 原始需求，两种出口分别是 30（直播）与 32（桌面空闲）。
+        assert_eq!(
+            cap_live_only_frame_demand(FrameDemand::After(16)),
+            FrameDemand::After(OVERLAY_LIVE_FRAME_MIN_MS)
+        );
+        assert_eq!(
+            cap_idle_animation_demand(FrameDemand::After(16), true),
+            FrameDemand::After(IDLE_ANIMATION_CAP_MS)
+        );
+
+        for mode in [
+            crate::core::config::LiveMode::Window,
+            crate::core::config::LiveMode::Browser,
+        ] {
+            let mut cfg = Config::default();
+            cfg.virtual_keyboard.enabled = true;
+            cfg.keyboard_pet.enabled = true;
+            cfg.live.mode = mode;
+            let mut rt = Runtime::new(cfg);
+            rt.set_screen(ScreenRect::new(0, 0, 1920, 1080));
+            assert!(rt.overlay_content_is_live_frames_only());
+            assert_eq!(rt.last_input_at.get(), None);
+
+            // 实际入口：空闲态下直播帧引擎仍按 30ms 节拍（Now → 30ms，不经 32ms）。
+            rt.keyboard_pet.mark_dirty_for_test();
+            assert_eq!(
+                rt.overlay_frame_demand(),
+                FrameDemand::After(OVERLAY_LIVE_FRAME_MIN_MS),
+                "{mode:?} 纯直播帧的 30ms 下限必须保持不变"
+            );
+        }
+    }
+
+    #[test]
+    fn overlay_effect_region_clips_to_screen_and_margin() {
+        let screen = ScreenRect::new(100, 200, 1920, 1080);
+        assert_eq!(
+            overlay_effect_region_from_bounds(Rect::new(100.0, 200.0, 50.0, 50.0), screen, 8.0),
+            Some(ScreenRect::new(100, 200, 58, 58))
+        );
+        assert_eq!(
+            overlay_effect_region_from_bounds(Rect::new(500.0, 600.0, 50.0, 60.0), screen, 8.0),
+            Some(ScreenRect::new(492, 592, 66, 76))
+        );
+        assert_eq!(
+            overlay_effect_region_from_bounds(Rect::new(-500.0, -500.0, 10.0, 10.0), screen, 8.0),
+            None
+        );
+        assert_eq!(
+            overlay_effect_region_from_bounds(Rect::new(500.0, 600.0, -50.0, 60.0), screen, 8.0),
+            Some(ScreenRect::new(442, 592, 66, 76))
+        );
+    }
+
+    /// 全屏放大已显示且覆盖层无可见内容时跳过软栅格，直播呈现面仍须发布空帧。
+    #[test]
+    fn fullscreen_soft_raster_skip_still_publishes_empty_live_frame() {
+        for mode in [
+            crate::core::config::LiveMode::Window,
+            crate::core::config::LiveMode::Browser,
+        ] {
+            let mut cfg = Config::default();
+            cfg.virtual_keyboard.enabled = false;
+            cfg.keyboard_pet.enabled = false;
+            cfg.key_display.enabled = false;
+            cfg.drawing.enabled = false;
+            cfg.trail.trail_enabled = false;
+            cfg.magnifier_fullscreen.enabled = true;
+            cfg.magnifier_fullscreen.active = true;
+            cfg.live.mode = mode;
+            let mut rt = Runtime::new(cfg);
+            // is_shown() 依赖真实 Win32 窗；这里构造与 render() 提前返回分支等价的
+            // 配置前提，直接验证该分支调用的直播置脏逻辑。
+            assert!(rt.config.fullscreen_running());
+            assert!(!rt.overlay_has_content_under_fullscreen());
+            rt.render();
+            // 模拟 render() 走全屏提前返回分支：下方正常置脏语句未执行。
+            rt.live_frame_pending.set(false);
+            assert_eq!(rt.live_draw_list.len_all(), 0, "直播列表应为空帧");
+            rt.mark_live_frame_pending_for_skip();
+            assert!(
+                rt.live_frame_pending.get(),
+                "{mode:?} 全屏跳过软栅格时仍须置直播帧脏标记"
+            );
+        }
+        // 桌面源没有直播呈现面，不应置脏。
+        let mut cfg = Config::default();
+        cfg.virtual_keyboard.enabled = false;
+        cfg.live.mode = crate::core::config::LiveMode::Desktop;
+        let rt = Runtime::new(cfg);
+        rt.mark_live_frame_pending_for_skip();
+        assert!(!rt.live_frame_pending.get());
     }
 }

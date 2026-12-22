@@ -24,17 +24,179 @@
 //! 「直播帧脏标记被排空」的那一拍把它渲成位图（与合成窗同一条 `translate_offset` 路径）。
 //! 静止时不出帧——与「静止零功耗」同一条口径。
 
+use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::core::image::RgbaBitmap;
+use crate::platform::gpu_sprite::GpuOffscreenRenderer;
 use crate::runtime::layer::LiveTarget;
 use crate::runtime::Runtime;
 
 const PAGE: &str = include_str!("web_out.html");
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReuseGeometry {
+    w: u32,
+    h: u32,
+    bx: u32,
+    by: u32,
+    scale: u32,
+    image_scale: u32,
+}
+
+/// 上一帧用于跳过重复渲染所需的最小状态。
+struct FrameReuse {
+    hub_id: u64,
+    seq: u64,
+    hash: u64,
+    geometry: ReuseGeometry,
+    /// 上一帧位图的强引用：防止 Rc 地址被回收后复用，导致指纹假命中。
+    _images: Vec<Rc<RgbaBitmap>>,
+}
+
+thread_local! {
+    static LIVE_FRAME_REUSE: RefCell<[Option<FrameReuse>; 2]> = RefCell::new([None, None]);
+    /// 静态键盘整板烘焙：每路直播表面一条，单槽替换，封死内存增长。
+    static STATIC_BAKE: RefCell<[Option<BakedFrame>; 2]> = RefCell::new([None, None]);
+    /// 上次 GPU 失败时的（帧几何, 配置代数）：任一变化才允许重新探测。
+    static GPU_FAILURE_KEY: RefCell<[Option<(ReuseGeometry, u64)>; 2]> =
+        RefCell::new([None, None]);
+}
+
+/// 静态键盘整板烘焙的身份。任一维变化都必须重新烘焙；宁可多烘一帧也不误命中
+/// （假命中的代价是浏览器收到旧画面）。
+#[derive(Clone, PartialEq)]
+struct BakeKey {
+    target: usize,
+    hub_id: u64,
+    geometry: ReuseGeometry,
+    caps: bool,
+    shift: bool,
+    /// 虚拟键盘 settings / 桌布配置 / 资产热重载的统一代数（由 vk 模块维护）。
+    epoch: u64,
+    dpi_bits: u32,
+}
+
+struct BakedFrame {
+    key: BakeKey,
+    /// 命中时不复制像素：Hub 里当前帧就是这份静态画面，只推进序号即可。
+    seq: u64,
+}
+
+/// 总开关：`CURSEEN_BROWSER_STATIC_BAKE=0` 一键回退原全量光栅路径。
+fn static_bake_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        !matches!(std::env::var("CURSEEN_BROWSER_STATIC_BAKE").as_deref(), Ok("0"))
+    })
+}
+
+/// 仅当"空闲 + 实际非 GPU + 非桌宠模式 + 虚拟键盘无动态键态"时才允许烘焙。
+/// 白名单式判据：任何新画法 / 新状态默认不满足 → 回退原路径，不会把旧帧当新帧。
+///
+/// `gpu_active` 是**实际**源（请求开关且未失败），不是用户请求：GPU 初始化/渲染失败后
+/// 已回退 CPU，若仍按 request 禁用烘焙，回退路径就永久少了这项缓存。
+fn static_bake_key(
+    rt: &Runtime,
+    target: LiveTarget,
+    hub_id: u64,
+    geometry: &ReuseGeometry,
+    gpu_active: bool,
+) -> Option<BakeKey> {
+    if !static_bake_enabled()
+        || target != LiveTarget::VirtualKeyboard
+        || !rt.config.keyboard_active()
+        || rt.config.pet_layer_active()
+        || !rt.input_is_idle_now()
+        || gpu_active
+        || !rt.vk.is_static_idle()
+    {
+        return None;
+    }
+    let (shift, epoch) = rt.vk.bake_state();
+    Some(BakeKey {
+        target: target_index(target),
+        hub_id,
+        geometry: *geometry,
+        caps: crate::platform::win_util::caps_lock_on(),
+        shift,
+        epoch,
+        dpi_bits: crate::platform::display::dpi_scale().to_bits(),
+    })
+}
+
+fn cached_bake(key: &BakeKey) -> Option<u64> {
+    STATIC_BAKE.with(|cache| {
+        let slots = cache.borrow();
+        slots[key.target]
+            .as_ref()
+            .filter(|entry| entry.key == *key)
+            .map(|entry| entry.seq)
+    })
+}
+
+fn remember_bake(key: BakeKey, seq: u64) {
+    STATIC_BAKE.with(|cache| {
+        let idx = key.target;
+        cache.borrow_mut()[idx] = Some(BakedFrame { key, seq });
+    });
+}
+
+fn target_index(target: LiveTarget) -> usize {
+    match target {
+        LiveTarget::VirtualKeyboard => 0,
+        LiveTarget::KeyboardPet => 1,
+    }
+}
+
+fn invalidate_frame_reuse(target: LiveTarget) {
+    LIVE_FRAME_REUSE.with(|cache| {
+        cache.borrow_mut()[target_index(target)] = None;
+    });
+    STATIC_BAKE.with(|cache| {
+        cache.borrow_mut()[target_index(target)] = None;
+    });
+}
+
+/// GPU 失败后是否应重新探测：帧几何或配置代数变了就再试一次。
+///
+/// `None` = 没有失败记录（例如测试直接置位失败标记），保持既有回退行为不重试；
+/// 否则一次“暂不支持某条指令”会让本会话永久退 CPU，再也回不到 GPU。
+fn gpu_retry_due(previous: Option<(ReuseGeometry, u64)>, current: (ReuseGeometry, u64)) -> bool {
+    matches!(previous, Some(prev) if prev != current)
+}
+
+/// 画面/尺寸/配置变化时解除上一次 GPU 失败标记，让下一帧重新尝试 GPU。
+fn maybe_reset_gpu_failure(rt: &Runtime, target: LiveTarget, current: (ReuseGeometry, u64)) {
+    if !rt.web_gpu_failed.get() {
+        return;
+    }
+    let retry = GPU_FAILURE_KEY.with(|slot| {
+        let mut slots = slot.borrow_mut();
+        let idx = target_index(target);
+        if gpu_retry_due(slots[idx], current) {
+            slots[idx] = None;
+            true
+        } else {
+            false
+        }
+    });
+    if retry {
+        rt.web_gpu_failed.set(false);
+        log::info!("浏览器源：画面/尺寸/配置已变化，解除 GPU 失败标记并重新尝试");
+    }
+}
+
+/// 记下这次 GPU 失败对应的画面身份：同画面不反复重试，变了才重试。
+fn remember_gpu_failure(target: LiveTarget, current: (ReuseGeometry, u64)) {
+    GPU_FAILURE_KEY.with(|slot| slot.borrow_mut()[target_index(target)] = Some(current));
+}
 
 struct Frame {
     w: u32,
@@ -58,7 +220,10 @@ struct Inner {
 pub(crate) struct FrameHub {
     inner: Mutex<Inner>,
     cv: Condvar,
+    id: u64,
 }
+
+static NEXT_FRAME_HUB_ID: AtomicU64 = AtomicU64::new(1);
 
 impl FrameHub {
     pub(crate) fn new() -> Arc<Self> {
@@ -71,6 +236,7 @@ impl FrameHub {
                 box_epoch: 0,
             }),
             cv: Condvar::new(),
+            id: NEXT_FRAME_HUB_ID.fetch_add(1, Ordering::Relaxed),
         })
     }
 
@@ -132,6 +298,24 @@ impl FrameHub {
             .unwrap_or_else(|e| e.into_inner())
             .frame
             .is_some()
+    }
+
+    fn seq(&self) -> u64 {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).seq
+    }
+
+    /// 重发当前帧（帧内容不变，只推进序号并唤醒等待的浏览器连接）。
+    ///
+    /// 空闲时绘制内容可能连续多帧完全一致；调用方据此跳过整帧 CPU 光栅化，
+    /// 但仍要让页面按节拍收到帧。返回新序号；没有可重发的帧时返回 `None`。
+    fn republish(&self) -> Option<u64> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.closed || g.frame.is_none() {
+            return None;
+        }
+        g.seq = g.seq.wrapping_add(1);
+        self.cv.notify_all();
+        Some(g.seq)
     }
 
     fn is_closed(&self) -> bool {
@@ -387,18 +571,44 @@ fn write_chunk(sock: &mut TcpStream, data: &[u8]) -> std::io::Result<()> {
 }
 
 /// 把预乘 RGBA 反成 straight RGBA（浏览器 `ImageData` 要后者）。
+/// `straight = round(c * 255 / a)`（a=1..254）的完整查表。
+///
+/// 逐像素做 3 次整数除法是 active 帧的可见成本（阶段计时约 4.4ms/帧）；
+/// 预乘源里半透明像素大量落在描边/抗锯齿区，除法次数不能靠跳 alpha=0/255 消掉。
+/// 256×256 的字节表只有 64KiB，查表与旧公式逐值一致，不改变任何像素。
+const fn build_unpremultiply_table() -> [[u8; 256]; 256] {
+    let mut table = [[0u8; 256]; 256];
+    let mut a = 0usize;
+    while a < 256 {
+        let mut c = 0usize;
+        while c < 256 {
+            if a == 0 || a == 255 {
+                table[a][c] = c as u8;
+            } else {
+                let rgba = (c as u32 * 255 + (a as u32) / 2) / a as u32;
+                table[a][c] = if rgba > 255 { 255 } else { rgba as u8 };
+            }
+            c += 1;
+        }
+        a += 1;
+    }
+    table
+}
+
+static UNPREMULTIPLY: [[u8; 256]; 256] = build_unpremultiply_table();
+
 fn unpremultiply(buf: &mut [u8]) {
     for px in buf.chunks_exact_mut(4) {
         let a = px[3] as u32;
-        if a == 0 {
-            px[0] = 0;
-            px[1] = 0;
-            px[2] = 0;
-        } else if a < 255 {
-            for c in &mut px[..3] {
-                *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
-            }
+        // 预乘图里 alpha=0 的 RGB 必为 0（透明像素不携带颜色），无需再写三下；
+        // alpha=255 本来就是 straight 值。两者都跳过，省掉大块透明背景的除法/写回。
+        if a == 0 || a == 255 {
+            continue;
         }
+        let row = &UNPREMULTIPLY[a as usize];
+        px[0] = row[px[0] as usize];
+        px[1] = row[px[1] as usize];
+        px[2] = row[px[2] as usize];
     }
 }
 
@@ -512,6 +722,19 @@ fn parse_box(query: &str) -> Option<(u32, u32)> {
 /// 就是"键帽放大了、字还是原大小"，字还钉在键帽左上角，看起来像整体偏移
 /// （真机第二次反馈）。`translate_offset` 保持 1:1，坐标都交给这两处。
 /// - 写成常数（旧版 2.0）= 帧一大就只填一角、帧一小就裁边；两边都乘 = 倍率平方。
+/// - 图片的设备像素预缩放只用于非空闲路径：活跃时输入持续带来画面变化，预缩放到
+///   物理尺寸能命中 1:1 fast blit；空闲时动物帧每帧都在变，物理预缩放缓存留不住，
+///   反而每帧重采样并突破内存门限（2026-12-18 同机对照：active 61.63/56.95 →
+///   84.73/70.36，idle 47.79 → 40.10 单核）。因此空闲回退到逻辑预缩放，画面路径与
+///   引入设备像素预缩放前一致；窗口源/GPU 路径不走这里。
+fn image_scale_for_idle(scale: f32, idle: bool) -> f32 {
+    if idle {
+        1.0
+    } else {
+        scale
+    }
+}
+
 fn render_into(
     list: &crate::core::draw::DrawList,
     engine: &mut windui::text::DWriteEngine,
@@ -519,6 +742,7 @@ fn render_into(
     size: (u32, u32),
     origin: (f32, f32),
     scale: f32,
+    image_scale: f32,
 ) {
     use windui::render::{DibTarget, RenderTarget};
     let (w, h) = size;
@@ -527,7 +751,15 @@ fn render_into(
     use windui::text::TextEngine as _;
     engine.set_scale(scale);
     let mut canvas = target.make_canvas(engine, scale);
-    crate::runtime::render::translate_offset(list, &mut *canvas, 1.0, -bx, -by);
+    crate::runtime::render::translate_offset_with_image_scales(
+        list,
+        &mut *canvas,
+        1.0,
+        -bx,
+        -by,
+        image_scale,
+        scale,
+    );
 }
 
 /// 把当前 `live_draw_list` 渲成带 alpha 的位图并发布。
@@ -538,14 +770,99 @@ fn render_into(
 /// 返回 `Some((w,h))` 当且仅当**帧尺寸刚刚变过**（调用方拿它回灌面板的「来源尺寸」；
 /// 尺寸没变时不重复刷信号）。
 pub(crate) fn publish_from(rt: &Runtime, target: LiveTarget) -> Option<(u32, u32)> {
+    #[cfg(feature = "probe-metrics")]
+    let _stage = crate::runtime::probe_metrics::stage(
+        &crate::runtime::probe_metrics::STAGE_PUBLISH_NS,
+        &crate::runtime::probe_metrics::STAGE_PUBLISH_CALLS,
+    );
     let Some((bx, by, bw, bh)) = target.content_bounds(rt) else {
         rt.web_frames_for(target).clear();
+        invalidate_frame_reuse(target);
         return None;
     };
     let (w, h) = frame_px_in(bw, bh, rt.web_frames_for(target).box_size());
     // ★ 倍率与帧同源：帧可能是「视口容器」或「包围盒×2」，两者算出来的倍率不同；
     // 渲染路径必须用前者反解，否则内容与帧脱钩（早期版本的缺陷）。
     let scale = frame_scale(w, h, bw, bh);
+    let idle = rt.input_is_idle_now();
+    let image_scale = image_scale_for_idle(scale, idle);
+    let geometry = ReuseGeometry {
+        w,
+        h,
+        bx: bx.to_bits(),
+        by: by.to_bits(),
+        scale: scale.to_bits(),
+        image_scale: image_scale.to_bits(),
+    };
+    // ★ 失败不是永久的：帧几何或配置代数（VkConfig 重建 / 资产热重载）一变就解除
+    // 失败标记，下一帧重新探测 GPU。否则一次“暂不支持某条指令”会让本会话永远走 CPU。
+    let gpu_key = (geometry, rt.vk.bake_state().1);
+    maybe_reset_gpu_failure(rt, target, gpu_key);
+    // 实际 GPU 状态（请求开关且本源未失败）：渲染、静态烘焙、帧复用三条门禁共用一次判定。
+    // 只看 `browser_gpu_requested()` 会在 GPU 失败回退 CPU 后仍禁用两项 CPU 缓存。
+    let gpu_active =
+        Runtime::source_gpu_enabled(rt.browser_gpu_requested(), || rt.web_gpu_failed.get());
+    let hub = rt.web_frames_for(target);
+    let hub_id = hub.id;
+    // ★ 静态键盘整板烘焙（V1 CPU 路径）：空闲帧的 live_draw_list 由数百条
+    // Fill/Stroke/TextInBox 组成，render_reuse_hash 一律返回 None（core/draw.rs），
+    // 于是每帧都全量软栅格。这里在唯一掌握帧几何 / idle / GPU 开关的出口记账：
+    // 命中时直接重发上一帧，不再绘制/复制像素；键态或几何变化时 key 会失效。
+    let bake_key = static_bake_key(rt, target, hub_id, &geometry, gpu_active);
+    if let Some(key) = bake_key.clone() {
+        if let Some(last_seq) = cached_bake(&key) {
+            if last_seq == hub.seq() && hub.has_frame() {
+                if let Some(seq) = hub.republish() {
+                    remember_bake(key, seq);
+                    #[cfg(feature = "probe-metrics")]
+                    crate::runtime::probe_metrics::count_browser_republish();
+                    return None;
+                }
+            }
+        }
+    }
+    let (reuse_hash, reuse_images) = if idle && !gpu_active {
+        match rt.live_draw_list_for(target).render_reuse_snapshot() {
+            Some((hash, images)) => (Some(hash), Some(images)),
+            None => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    // 空闲时绘制内容可能多帧完全一致。帧级复用只跳过本帧的 CPU 光栅化，
+    // 仍调用 `republish` 让浏览器按空闲节拍收到同一帧（否则浏览器会掉帧）。
+    let idx = target_index(target);
+    if let Some(hash) = reuse_hash {
+        let previous = LIVE_FRAME_REUSE.with(|cache| {
+            cache.borrow()[idx]
+                .as_ref()
+                .map(|entry| (entry.hub_id, entry.seq, entry.hash, entry.geometry))
+        });
+        let matches = matches!(
+            previous,
+            Some((prev_hub, prev_seq, prev_hash, prev_geom))
+                if prev_hub == hub_id
+                    && prev_hash == hash
+                    && prev_geom == geometry
+                    && prev_seq == hub.seq()
+        );
+        if matches {
+            if let Some(seq) = hub.republish() {
+                LIVE_FRAME_REUSE.with(|cache| {
+                    // 先释放再判空：静态门禁禁止在 if-let 的 scrutinee 里借 RefCell
+                    // （块内再借会运行时 panic；即使这里不再借也不留这种模板）。
+                    let mut slots = cache.borrow_mut();
+                    let entry = slots[idx].as_mut();
+                    if let Some(entry) = entry {
+                        entry.seq = seq;
+                    }
+                });
+                #[cfg(feature = "probe-metrics")]
+                crate::runtime::probe_metrics::count_browser_republish();
+                return None;
+            }
+        }
+    }
     // 帧缓冲复用：优先重填上一帧被顶掉的 Vec（publish 返回值），尺寸变了也保
     // 容量（resize 只在变长时重分配）；池空（浏览器持引用/首帧）才全新分配。
     let needed = (w as usize) * (h as usize) * 4;
@@ -554,28 +871,125 @@ pub(crate) fn publish_from(rt: &Runtime, target: LiveTarget) -> Option<(u32, u32
         .borrow_mut()
         .take()
         .unwrap_or_else(|| Vec::with_capacity(needed));
-    buf.clear();
-    buf.resize(needed, 0);
-    {
-        let mut slot = rt.web_text.borrow_mut();
-        let engine = slot.get_or_insert_with(windui::text::DWriteEngine::new);
-        render_into(
-            rt.live_draw_list_for(target),
-            engine,
-            &mut buf,
-            (w, h),
-            (bx, by),
-            scale,
-        );
+    let mut rendered_on_gpu = false;
+    // ★ W6：先判浏览器源自己的开关（默认启用；只有 `CURSEEN_BROWSER_GPU=0` 才强制
+    // CPU），未启用时**不读**共享渲染器槽、**不读/写**自己的失败标记——窗口源可能
+    // 正用着那个槽；只有启用后才进入槽位复用。`web_gpu_failed` 现在只属于浏览器源。
+    if gpu_active {
+        let mut slot = rt.web_gpu.borrow_mut();
+        if slot.is_none() {
+            match GpuOffscreenRenderer::new() {
+                Ok(renderer) => {
+                    log::info!("浏览器源：启用 GPU 离屏渲染（D3D11；与窗口源共用渲染器槽）");
+                    *slot = Some(renderer);
+                }
+                Err(err) => {
+                    rt.web_gpu_failed.set(true);
+                    remember_gpu_failure(target, gpu_key);
+                    log::warn!("浏览器源 GPU 离屏初始化失败，回退 CPU：{err}");
+                }
+            }
+        }
+        if let Some(renderer) = slot.as_mut() {
+            match renderer.render_into(
+                rt.live_draw_list_for(target),
+                &mut buf,
+                (w, h),
+                (bx, by),
+                scale,
+            ) {
+                Ok(()) => {
+                    rendered_on_gpu = true;
+                    GPU_FAILURE_KEY.with(|slot| {
+                        slot.borrow_mut()[target_index(target)] = None;
+                    });
+                }
+                Err(err) => {
+                    *slot = None;
+                    rt.web_gpu_failed.set(true);
+                    remember_gpu_failure(target, gpu_key);
+                    log::warn!("浏览器源 GPU 离屏渲染失败，回退 CPU：{err}");
+                }
+            }
+        }
     }
+    if !rendered_on_gpu {
+        #[cfg(feature = "probe-metrics")]
+        let prep_stage = crate::runtime::probe_metrics::stage(
+            &crate::runtime::probe_metrics::STAGE_PREP_NS,
+            &crate::runtime::probe_metrics::STAGE_PREP_CALLS,
+        );
+        buf.clear();
+        buf.reserve(needed);
+        // SAFETY: `reserve` guarantees at least `needed` spare bytes. Zero the
+        // whole frame before exposing it through `len`; `write_bytes` lowers to
+        // a bulk memset and avoids the element-wise `resize(.., 0)` loop.
+        unsafe {
+            std::ptr::write_bytes(buf.as_mut_ptr(), 0, needed);
+            buf.set_len(needed);
+        }
+        #[cfg(feature = "probe-metrics")]
+        drop(prep_stage);
+        {
+            let mut slot = rt.web_text.borrow_mut();
+            let engine = slot.get_or_insert_with(windui::text::DWriteEngine::new);
+            #[cfg(feature = "probe-metrics")]
+            let draw_stage = crate::runtime::probe_metrics::stage(
+                &crate::runtime::probe_metrics::STAGE_DRAW_NS,
+                &crate::runtime::probe_metrics::STAGE_DRAW_CALLS,
+            );
+            render_into(
+                rt.live_draw_list_for(target),
+                engine,
+                &mut buf,
+                (w, h),
+                (bx, by),
+                scale,
+                image_scale_for_idle(scale, rt.input_is_idle_now()),
+            );
+            #[cfg(feature = "probe-metrics")]
+            drop(draw_stage);
+        }
+    }
+    #[cfg(feature = "probe-metrics")]
+    let unpremul_stage = crate::runtime::probe_metrics::stage(
+        &crate::runtime::probe_metrics::STAGE_UNPREMUL_NS,
+        &crate::runtime::probe_metrics::STAGE_UNPREMUL_CALLS,
+    );
     unpremultiply(&mut buf);
+    #[cfg(feature = "probe-metrics")]
+    drop(unpremul_stage);
     let changed = rt.web_last_size_for(target).get() != (w, h);
     if changed {
         rt.web_last_size_for(target).set((w, h));
         log::info!("浏览器源：发布 {}x{} 帧（{}）", w, h, target.title());
     }
+    #[cfg(feature = "probe-metrics")]
+    let publish_io_stage = crate::runtime::probe_metrics::stage(
+        &crate::runtime::probe_metrics::STAGE_PUBLISH_IO_NS,
+        &crate::runtime::probe_metrics::STAGE_PUBLISH_IO_CALLS,
+    );
     let old = rt.web_frames_for(target).publish(w, h, buf);
     *rt.web_frame_reuse_for(target).borrow_mut() = old;
+    if let Some(key) = bake_key {
+        remember_bake(key, hub.seq());
+    }
+    if let (Some(hash), Some(images)) = (reuse_hash, reuse_images) {
+        let seq = hub.seq();
+        LIVE_FRAME_REUSE.with(|cache| {
+            cache.borrow_mut()[idx] = Some(FrameReuse {
+                hub_id,
+                seq,
+                hash,
+                geometry,
+                _images: images,
+            });
+        });
+    }
+    #[cfg(feature = "probe-metrics")]
+    drop(publish_io_stage);
+    #[cfg(feature = "probe-metrics")]
+    crate::runtime::probe_metrics::count_browser_frame();
     changed.then_some((w, h))
 }
 
@@ -616,6 +1030,7 @@ pub(crate) fn sync(rt: &std::rc::Rc<std::cell::RefCell<Runtime>>, target: LiveTa
             }
         }
         frames.clear();
+        invalidate_frame_reuse(target);
         rt.borrow_mut().panel_set_live_url(target, stop_url);
     }
     if !want {
@@ -796,8 +1211,10 @@ mod tests {
     #[test]
     fn viewport_frame_is_filled_and_not_clipped() {
         let mut rt = Runtime::new(Config::default());
-        rt.config.keyboard_pet.enabled = false; // ★ 出厂默认开桌宠后，本测只钉虚拟键盘视口
+        rt.config.keyboard_pet.enabled = false; // 显式关掉桌宠类型，本测只钉虚拟键盘视口
         rt.config.virtual_keyboard.enabled = true;
+        // 描边分类按键帽本身像素取样；关掉桌布避免半透明键帽透出桌布底色。
+        rt.config.keyboard_pet.deskmat_enabled = false;
         rt.config.live.mode = LiveMode::Browser;
         rt.frame();
         rt.render();
@@ -851,6 +1268,136 @@ mod tests {
         );
     }
 
+    fn sample_geometry(w: u32) -> ReuseGeometry {
+        ReuseGeometry {
+            w,
+            h: 50,
+            bx: 0,
+            by: 0,
+            scale: 1.0f32.to_bits(),
+            image_scale: 1.0f32.to_bits(),
+        }
+    }
+
+    /// ★ GPU 失败不能是“本会话永久”：同一画面不重试（避免每帧重建 D3D），
+    /// 但尺寸/配置一变就要允许重新探测。
+    #[test]
+    fn gpu_failure_retries_only_after_geometry_or_config_changes() {
+        let g = sample_geometry(100);
+        assert!(!gpu_retry_due(None, (g, 7)), "没有失败记录时不得擅自重试");
+        assert!(!gpu_retry_due(Some((g, 7)), (g, 7)), "同一画面不得每帧重试");
+        assert!(
+            gpu_retry_due(Some((g, 7)), (sample_geometry(101), 7)),
+            "帧尺寸变化应允许重试"
+        );
+        assert!(gpu_retry_due(Some((g, 7)), (g, 8)), "配置代数变化应允许重试");
+    }
+
+    /// 失败标记本身要被解除，否则 `source_gpu_enabled` 永远为假。
+    #[test]
+    fn stale_gpu_failure_is_cleared_when_the_picture_changes() {
+        let rt = Runtime::new(Config::default());
+        rt.web_gpu_failed.set(true);
+        let g = sample_geometry(100);
+        GPU_FAILURE_KEY.with(|slot| slot.borrow_mut()[0] = Some((g, 7)));
+        maybe_reset_gpu_failure(&rt, LiveTarget::VirtualKeyboard, (g, 7));
+        assert!(rt.web_gpu_failed.get(), "同一画面必须保持失败回退");
+        maybe_reset_gpu_failure(&rt, LiveTarget::VirtualKeyboard, (sample_geometry(101), 7));
+        assert!(
+            !rt.web_gpu_failed.get(),
+            "尺寸变化后应解除失败标记，让下一帧重新尝试 GPU"
+        );
+    }
+
+    /// ★ M5：浏览器 GPU 初始化/渲染失败后，CPU 回退路径仍应启用静态整板烘焙。
+    ///
+    /// 门禁只看"用户是否请求 GPU"是不够的：失败标记一旦置位，实际源已退回 CPU，
+    /// 此时仍按 request 禁用烘焙 = 回退路径永久丢掉这项缓存。判据用帧缓冲身份：
+    /// 烘焙命中走 `republish`（同一个 `Arc`），未命中会重新 `publish` 一个新 `Arc`。
+    #[test]
+    fn static_bake_reuses_frame_after_gpu_failure() {
+        let mut rt = Runtime::new(Config::default());
+        rt.config.keyboard_pet.enabled = false;
+        rt.config.virtual_keyboard.enabled = true;
+        rt.config.live.mode = LiveMode::Browser;
+        rt.web_gpu_opt_in.set(Some(true)); // 用户请求了 GPU
+        rt.web_gpu_failed.set(true); // 但初始化/渲染失败过 ⇒ 实际走 CPU
+        rt.frame();
+        rt.render();
+        assert!(rt.vk.is_static_idle(), "夹具前提：键盘必须完全静止");
+        assert!(rt.input_is_idle_now(), "夹具前提：输入必须空闲");
+
+        publish_from(&rt, LiveTarget::VirtualKeyboard);
+        let (seq1, first) = rt
+            .web_frames
+            .wait_new(0, Duration::from_millis(1))
+            .expect("首帧应发布");
+        // 一直持有 first：Arc 地址若被回收再复用，ptr_eq 会假命中。
+        publish_from(&rt, LiveTarget::VirtualKeyboard);
+        let (seq2, second) = rt
+            .web_frames
+            .wait_new(seq1, Duration::from_millis(1))
+            .expect("第二帧应可见");
+        assert!(seq2 > seq1);
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "GPU 失败回退 CPU 后应命中静态整板烘焙（重发同一帧），而不是重新光栅化"
+        );
+    }
+
+    /// ★ M5：同一门禁也要覆盖帧级复用（`render_reuse_hash`）。
+    ///
+    /// 用只含可复用指令（位图）的绘制列表 + 非静止键态（排除静态烘焙），
+    /// 断言 GPU 失败后第二帧同样走 `republish` 复用同一份缓冲。
+    #[test]
+    fn frame_reuse_reuses_frame_after_gpu_failure() {
+        let mut rt = Runtime::new(Config::default());
+        rt.config.keyboard_pet.enabled = false;
+        rt.config.virtual_keyboard.enabled = true;
+        rt.config.live.mode = LiveMode::Browser;
+        rt.web_gpu_opt_in.set(Some(true));
+        rt.web_gpu_failed.set(true);
+        rt.frame();
+        rt.render();
+        // 非静止键态：让静态烘焙门禁不成立，本测只钉帧复用那一条。
+        rt.vk.note_press(crate::core::events::KeyCode::Esc, true);
+        assert!(!rt.vk.is_static_idle(), "夹具前提：有按键时不得判为静止");
+        assert!(
+            rt.input_is_idle_now(),
+            "夹具前提：输入空闲（note_press 不是输入事件）"
+        );
+
+        let bitmap =
+            Rc::new(crate::core::image::RgbaBitmap::new(2, 2, vec![255; 16]).expect("2x2 bitmap"));
+        let mut list = crate::core::draw::DrawList::new();
+        list.pixel_image(
+            bitmap,
+            crate::core::geometry::Rect::new(0.0, 0.0, 2.0, 2.0),
+            1.0,
+        );
+        assert!(
+            list.render_reuse_hash().is_some(),
+            "夹具前提：列表必须只含可复用指令"
+        );
+        rt.live_draw_list = list;
+
+        publish_from(&rt, LiveTarget::VirtualKeyboard);
+        let (seq1, first) = rt
+            .web_frames
+            .wait_new(0, Duration::from_millis(1))
+            .expect("首帧应发布");
+        publish_from(&rt, LiveTarget::VirtualKeyboard);
+        let (seq2, second) = rt
+            .web_frames
+            .wait_new(seq1, Duration::from_millis(1))
+            .expect("第二帧应可见");
+        assert!(seq2 > seq1);
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "GPU 失败回退 CPU 后应命中帧复用（重发同一帧），而不是重新光栅化"
+        );
+    }
+
     /// 查询串解析：缺项、非数字、离谱值一律当"没报"（回落到包围盒×2）。
     #[test]
     fn parse_box_takes_only_sane_wh() {
@@ -879,7 +1426,7 @@ mod tests {
         let (w, h) = (320u32, 160u32);
         let mut two_x = vec![0u8; (w * h * 4) as usize];
         let mut eng = windui::text::DWriteEngine::new();
-        render_into(&list, &mut eng, &mut two_x, (w, h), (0.0, 0.0), 2.0);
+        render_into(&list, &mut eng, &mut two_x, (w, h), (0.0, 0.0), 2.0, 2.0);
         let h2 = ink_height(&two_x, w, h);
 
         // 1× 对照：与修复前的写法等价（画布 1×、引擎 1×）。
@@ -901,6 +1448,12 @@ mod tests {
             (1.7..=2.3).contains(&ratio),
             "文字必须随 2× 画布一起放大，实测墨迹高度比 {ratio:.2}（1×={h1}, 2×={h2}）"
         );
+    }
+
+    #[test]
+    fn idle_keeps_logical_image_scale_to_protect_memory() {
+        assert_eq!(image_scale_for_idle(1.543, true), 1.0);
+        assert_eq!(image_scale_for_idle(1.543, false), 1.543);
     }
 
     fn ink_height(buf: &[u8], w: u32, h: u32) -> u32 {
@@ -959,8 +1512,10 @@ mod tests {
     #[test]
     fn bottom_border_stays_visible_at_fractional_scale() {
         let mut rt = Runtime::new(Config::default());
-        rt.config.keyboard_pet.enabled = false; // ★ 出厂默认开桌宠后，本测只钉虚拟键盘视口
+        rt.config.keyboard_pet.enabled = false; // 显式关掉桌宠类型，本测只钉虚拟键盘视口
         rt.config.virtual_keyboard.enabled = true;
+        // 描边分类按键帽本身像素取样；关掉桌布避免半透明键帽透出桌布底色。
+        rt.config.keyboard_pet.deskmat_enabled = false;
         rt.config.live.mode = LiveMode::Browser;
         rt.frame();
         rt.render();
@@ -1040,6 +1595,26 @@ mod tests {
         hub.clear();
         assert!(hub.is_closed());
         assert!(!hub.has_frame());
+    }
+
+    #[test]
+    fn republish_reuses_frame_with_a_new_sequence() {
+        let hub = FrameHub::new();
+        assert!(hub.republish().is_none(), "没有帧时不得重发");
+        hub.publish(2, 1, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+        let (seq, frame) = hub
+            .wait_new(0, Duration::from_millis(1))
+            .expect("应立刻拿到发布帧");
+        let next = hub.republish().expect("有帧且未关闭时应可重发");
+        assert_eq!(next, seq.wrapping_add(1));
+        let (seq2, frame2) = hub
+            .wait_new(seq, Duration::from_millis(1))
+            .expect("重发后等待方应收到新序号");
+        assert_eq!(seq2, next);
+        assert!(Arc::ptr_eq(&frame, &frame2), "重发必须复用同一份帧缓冲");
+        drop((frame, frame2));
+        hub.clear();
+        assert!(hub.republish().is_none(), "已关闭的 hub 不得重发");
     }
 
     /// ★ publish 返回被顶掉的旧帧供复用：无人持引用时拿回、
@@ -1122,19 +1697,82 @@ mod tests {
     }
 
     #[test]
-    fn content_bounds_dispatches_per_target() {
+    fn content_bounds_follows_unified_keyboard_type() {
         use crate::runtime::layer::LiveTarget;
         let mut cfg = Config::default();
         cfg.virtual_keyboard.enabled = true;
-        cfg.keyboard_pet.enabled = true;
-        let rt = Runtime::new(cfg);
-        // 两个目标走完全不同的包围盒来源（键帽并集 / 桌宠形象），互不串。
-        // 测试环境未加载桌宠皮肤 ⇒ 桌宠安全退化 None（不 panic）；
-        // 生产启动会 reload_assets 加载出厂皮肤，届时有值。关键是要独立分派。
-        let kb = LiveTarget::VirtualKeyboard.content_bounds(&rt);
-        let pet = LiveTarget::KeyboardPet.content_bounds(&rt);
-        assert!(kb.is_some(), "虚拟键盘启用后应有键帽包围盒");
-        assert!(pet.is_none(), "桌宠未加载皮肤时应安全退化 None，而非借用键盘包围盒");
+        cfg.keyboard_pet.enabled = false;
+        let rt = Runtime::new(cfg.clone());
+        let a = LiveTarget::VirtualKeyboard.content_bounds(&rt);
+        let b = LiveTarget::KeyboardPet.content_bounds(&rt);
+        assert!(a.is_some(), "虚拟键盘类型应有键帽包围盒");
+        assert_eq!(a, b, "统一键盘后两目标读同一份呈现包围盒");
+        // 桌宠类型且皮肤未加载 ⇒ 安全退化 None（不再借用键盘包围盒）。
+        let mut pet_cfg = cfg;
+        pet_cfg.keyboard_pet.enabled = true;
+        let rt = Runtime::new(pet_cfg);
+        assert!(LiveTarget::VirtualKeyboard.content_bounds(&rt).is_none());
+    }
+
+    /// 键盘总开关关闭/重开时，浏览器源不得重发旧键盘帧，也不得误命中旧静态烘焙序列。
+    ///
+    /// `content_bounds` 在 `!virtual_keyboard.enabled` 时返回 None，`publish_from` 会
+    /// `clear()` 并作废帧复用/烘焙缓存；本用例钉住这条真实链路。
+    #[test]
+    fn keyboard_disable_clears_browser_frame_and_restores_without_stale_bake() {
+        let mut rt = Runtime::new(Config::default());
+        rt.config.keyboard_pet.enabled = false;
+        rt.config.virtual_keyboard.enabled = true;
+        rt.config.live.mode = LiveMode::Browser;
+        rt.web_gpu_opt_in.set(Some(true));
+        rt.web_gpu_failed.set(true); // 实际走 CPU：静态烘焙与帧复用都启用
+        rt.frame();
+        rt.render();
+        assert!(rt.vk.is_static_idle(), "夹具前提：键盘静止");
+        assert!(rt.input_is_idle_now(), "夹具前提：输入空闲");
+
+        publish_from(&rt, LiveTarget::VirtualKeyboard);
+        let (seq1, first) = rt
+            .web_frames
+            .wait_new(0, Duration::from_millis(1))
+            .expect("首帧应发布");
+        assert!(
+            first.data.iter().any(|&b| b != 0),
+            "键盘开启时应有非透明像素"
+        );
+
+        // 面板改配置不经过 feed()，空闲判据与烘焙键的运行态部分均不变。
+        rt.config.virtual_keyboard.enabled = false;
+        rt.frame();
+        rt.render();
+        assert_eq!(
+            rt.live_draw_list_for(LiveTarget::VirtualKeyboard).len_all(),
+            0,
+            "键盘关闭后直播列表应为空"
+        );
+        assert!(rt.input_is_idle_now(), "配置变更不刷新输入空闲计时");
+
+        publish_from(&rt, LiveTarget::VirtualKeyboard);
+        assert!(
+            !rt.web_frames.has_frame() && rt.web_frames.is_closed(),
+            "键盘关闭后必须清空直播帧槽并断开旧流，不得重发旧键盘帧"
+        );
+
+        // 重新开启：不得误命中关闭前的旧烘焙序列，须恢复键盘画面。
+        rt.config.virtual_keyboard.enabled = true;
+        rt.frame();
+        rt.render();
+        publish_from(&rt, LiveTarget::VirtualKeyboard);
+        let (seq2, second) = rt
+            .web_frames
+            .wait_new(seq1, Duration::from_millis(1))
+            .expect("恢复帧应发布");
+        assert!(seq2 > seq1);
+        assert!(
+            !Arc::ptr_eq(&first, &second),
+            "重新开启后应渲染新帧，不得复用旧帧"
+        );
+        assert!(second.data.iter().any(|&b| b != 0), "应恢复键盘像素");
     }
 
 }

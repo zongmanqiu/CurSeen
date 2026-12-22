@@ -18,7 +18,7 @@
 //! - 没继续出帧就必须带 `error`，让界面报"中断"而不是报"完成"；
 //! - 任何情况下都**不许楔住**（`finish` 要在看门狗时限内返回）、**不许崩溃**。
 //!
-//! 跑：`python build/probe.py run rec_env_shock`
+//! 跑：`python tools/build/probe.py run rec_env_shock`
 
 #![cfg(windows)]
 

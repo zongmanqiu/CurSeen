@@ -420,9 +420,12 @@ pub(super) unsafe fn run_mp4(
     // 停止音频采集，等待线程退出；最后一批样本同样过界给编码线程。
     if let Some(mut ac) = audio_capture {
         progress.touch(RecStage::AudioStop);
-        // ★ 显式 join 等到采集线程真退出（BUG-8）：固定 sleep 50ms 不可靠——线程
+        // ★ 有界等采集线程真退出（BUG-8）：固定 sleep 50ms 不可靠——线程
         // 最慢还要等一个 100ms 的 WASAPI 事件周期，sleep 不够就会漏掉末尾缓冲。
-        ac.wait_stopped();
+        // 但不能无限 join：设备驱动/COM 卡住时会把整段录制的 Finalize 一并拖死。
+        if !ac.wait_stopped(Duration::from_secs(2)) {
+            log::warn!("音频采集线程 2s 内未退出，分离并继续录制收尾（末尾音频可能不完整）");
+        }
         progress.touch(RecStage::Tail);
         let ts = (Instant::now() - start).as_nanos() as i64 / 100;
         let new_pcm = take_audio_batch(&ac, ts, &mut audio_ts_next, silence_fill_off);

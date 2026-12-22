@@ -11,7 +11,7 @@
 const fs = require('fs');
 const vm = require('vm');
 const HTML = process.env.CURSEEN_VK_HTML
-  || require('path').resolve(__dirname, '../../../assets/VirtualKeyboards/虚拟键鼠布局器.html');
+  || require('path').resolve(__dirname, '../../../assets/Keyboard/虚拟键鼠布局器.html');
 if (!fs.existsSync(HTML)) {
   console.log('FAIL 布局器 HTML 不存在 ' + HTML);
   process.exit(2);

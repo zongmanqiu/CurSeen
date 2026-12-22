@@ -120,6 +120,10 @@ pub(crate) fn resolve_snap_hotkey(
 impl Runtime {
     /// 接收输入事件。
     pub fn feed(&mut self, event: InputEvent) {
+        // 任何输入都刷新空闲计时（E5）：编辑态拖拽 / 缩放滚轮 / 键帽命中这些分支
+        // 会提前 return，必须写在入口，不能放到末尾的 input_queue.push 旁。
+        self.last_input_at
+            .set(Some(std::time::Instant::now()));
         // ★ 截图编辑态：落在选区交互带上的按下，以及它之后的拖动/抬手，先被本会话吃掉 ——
         // 不吃的话同一条 `MouseDown` 还会走到标注那边，用户想调框却落成一笔墨。
         if self.edit_drag(&event) {

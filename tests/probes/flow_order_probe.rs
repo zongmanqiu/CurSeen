@@ -28,7 +28,7 @@
 //! 运行（不要直接 `cargo test` 整个文件，按仓里的探针规矩来）：
 //!
 //! ```text
-//! CURSEEN_PROBE_ALLOW_CLIPBOARD=1 python build/probe.py run flow_order_probe
+//! CURSEEN_PROBE_ALLOW_CLIPBOARD=1 python tools/build/probe.py run flow_order_probe
 //! ```
 //!
 //! 注意：本文件**不是门禁**（探针不在默认测试列表里）。GIF 那条一直是**硬断言**

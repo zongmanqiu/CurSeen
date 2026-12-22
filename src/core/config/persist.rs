@@ -62,6 +62,16 @@ impl Config {
     /// （开了没反应，覆盖层始终休眠）。
     /// ★★ 波纹/声音加了总开关（AND 闸），这里的贡献也要跟着乘上——
     /// 总开关关着时，即使某键 enabled=true 也不该让覆盖层保持唤醒。
+    /// 唯一键盘是否可见（总开关）。
+    pub fn keyboard_active(&self) -> bool {
+        self.virtual_keyboard.enabled
+    }
+
+    /// 当前键盘类型是否为「键盘桌宠 - Tee」（与虚拟键盘二选一；只在键盘可见时生效）。
+    pub fn pet_layer_active(&self) -> bool {
+        self.virtual_keyboard.enabled && self.keyboard_pet.enabled
+    }
+
     pub fn trail_module_active(&self) -> bool {
         self.trail_visual_active()
             // ★ 复合脚本：宿主住在 TrailModule 里，运行列表非空 = 模块
@@ -602,6 +612,138 @@ impl Config {
         true
     }
 
+    /// 统一键盘迁移（一次性，JSON 层）：旧版桌宠启用时是“第二块键盘”，有自己的
+    /// 布局/视角/板级参数。合并后这些都属于唯一键盘——按桌宠层是否启用把它们搬进
+    /// `virtual_keyboard.*`（桌宠启用 = 用户当时看到的键盘就是桌宠那块）。
+    /// 返回是否改动；幂等由调用方用 `unified_keyboard_v1` 标记锁住。
+    pub(crate) fn migrate_unified_keyboard(v: &mut Value) -> bool {
+        let Some(obj) = v.as_object_mut() else {
+            return false;
+        };
+        let pet = obj.get("keyboard_pet").and_then(Value::as_object).cloned();
+        let pet_enabled =
+            pet.as_ref().and_then(|p| p.get("enabled")).and_then(Value::as_bool) == Some(true);
+        if !pet_enabled {
+            // ★ P1-1：2.4.0 只有虚拟键盘时 `layout:"game"` 是「大鼠标」；现在 `game`
+            // 是「小鼠标」，旧值对应 `game_large`（旧 game 被拆成这两个布局）。
+            // 桌宠启用时不能走这条：旧桌宠的 game 本来就是小鼠标（见下面的字段搬移）。
+            // 幂等由调用方的 `unified_keyboard_v1` 标记保证（只在标记缺失时执行）。
+            let Some(vk) = obj.get_mut("virtual_keyboard") else {
+                return false;
+            };
+            return Self::migrate_vk_only_game_layout(vk);
+        }
+        let Some(pet) = pet else {
+            return false;
+        };
+        let vk = obj
+            .entry("virtual_keyboard")
+            .or_insert_with(|| Value::Object(Default::default()));
+        let Some(vko) = vk.as_object_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        // ★ 审查项 7：2.4.0 的 VK 若也是 `game`（大鼠标），而桌宠布局是 `game`
+        // （新小鼠标），统一后活跃 `game` 会被小鼠标接管；旧 VK 的 `params["game"]`
+        // 是大鼠标参数，不迁走就被整桶误用。必须在下面的字段搬移覆盖 layout 之前判断。
+        if vko.get("layout").and_then(Value::as_str) == Some("game")
+            && pet.get("layout").and_then(Value::as_str) == Some("game")
+        {
+            if let Some(params) = vko.get_mut("params").and_then(Value::as_object_mut) {
+                changed |= Self::move_legacy_game_params(params);
+            }
+        }
+        // 字符串/数值键：桌宠启用时以桌宠侧为“用户正在用的那块键盘”。
+        for (src, dst) in [
+            ("layout", "layout"),
+            ("view_rot_x", "view_rot_x"),
+            ("view_rot_y", "view_rot_y"),
+            ("view_rot_z", "view_rot_z"),
+        ] {
+            if let Some(val) = pet.get(src) {
+                if vko.get(dst) != Some(val) {
+                    vko.insert(dst.to_string(), val.clone());
+                    changed = true;
+                }
+            }
+        }
+        // ★ H5：旧版桌宠是独立的第二块键盘，位置读 `keyboard_pet.placement`；
+        // 统一后绘制端只读 `virtual_keyboard.placement` + 四向偏移，不搬就变成
+        // 只写不读的遗留键（用户自定义过角落的升级后跳到别的角）。
+        if let Some(val) = pet.get("placement") {
+            if vko.get("placement") != Some(val) {
+                vko.insert("placement".into(), val.clone());
+                changed = true;
+            }
+        }
+        // ★ 旧桌宠 `margin` 是距屏幕边的像素；新偏移字段是百分比，无法在纯 JSON 迁移中
+        // 无屏幕尺寸地换算。把它落到独立整数字段，由绘制端在已知屏幕尺寸时消费；
+        // 只迁旧配置，新装默认值保持 0。
+        if let Some(margin) = pet
+            .get("margin")
+            .and_then(Value::as_i64)
+            .map(|v| v.clamp(0, 4096) as i32)
+        {
+            let want = Value::from(margin);
+            if vko.get("legacy_margin_px") != Some(&want) {
+                vko.insert("legacy_margin_px".into(), want);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// VK-only 旧配置的 `game` 语义反转迁移：2.4.0 的 `game` = 大鼠标，现 `game` = 小鼠标，
+    /// 旧值对应 `game_large`；`params["game"]` 整桶跟随。目标桶已存在时保留新桶，旧桶
+    /// 隔离为 `game.legacy` 并 WARN（绝不放回活跃 `game`），用户仍可手工取回。
+    fn migrate_vk_only_game_layout(vk: &mut Value) -> bool {
+        let Some(vk) = vk.as_object_mut() else {
+            return false;
+        };
+        if vk.get("layout").and_then(Value::as_str) != Some("game") {
+            return false;
+        }
+        vk.insert("layout".into(), Value::String("game_large".into()));
+        if let Some(params) = vk.get_mut("params").and_then(Value::as_object_mut) {
+            Self::move_legacy_game_params(params);
+        }
+        true
+    }
+
+    /// 2.4.0 的 `params["game"]` 是大鼠标参数桶（现在 `game` 是小鼠标）：整桶交给
+    /// `game_large`。目标已有（用户在新布局上调过值）时保留新桶，旧桶隔离为
+    /// `game.legacy` 并 WARN——绝不覆盖用户值，也绝不放回活跃 `game`。
+    fn move_legacy_game_params(params: &mut serde_json::Map<String, Value>) -> bool {
+        let Some(bucket) = params.remove("game") else {
+            return false;
+        };
+        if params.contains_key("game_large") {
+            let key = Self::isolate_legacy_game_bucket(params, bucket);
+            log::warn!(
+                "config.json 同时存在 virtual_keyboard.params 的 game 与 game_large：\
+                 旧 game 桶未覆盖、已隔离为 params[\"{key}\"]"
+            );
+        } else {
+            params.insert("game_large".into(), bucket);
+        }
+        true
+    }
+
+    /// 冲突桶的隔离键：`game.legacy`，被占用就顺延 `.1` / `.2`…（绝不覆盖已有数据）。
+    fn isolate_legacy_game_bucket(
+        params: &mut serde_json::Map<String, Value>,
+        bucket: Value,
+    ) -> String {
+        let mut key = String::from("game.legacy");
+        let mut seq = 0u32;
+        while params.contains_key(&key) {
+            seq += 1;
+            key = format!("game.legacy.{seq}");
+        }
+        params.insert(key.clone(), bucket);
+        key
+    }
+
     /// `desk_pet` → `keyboard_pet`（含 `ui.expanded` 里的两张卡 id）。
     ///
     /// ★ 在 **JSON 层**做而不是只靠 serde alias：alias 能把旧键读进来，但下一次
@@ -694,6 +836,45 @@ impl Config {
         }
     }
 
+    /// JSON 层的旧配置迁移链（`Config::load` 解析成功后、反序列化之前执行）。
+    ///
+    /// 返回是否有改动需要立刻落盘。抽成独立函数是为了让"新装配置会不会被二次迁移"
+    /// 能在纯 JSON 层验证，不必写用户目录。
+    pub(crate) fn migrate_json(v: &mut Value) -> bool {
+        // ★ 一次性迁移：8 位颜色串 #AARRGGBB → #RRGGBBAA。
+        // 在 **JSON 层**做，只动文件里真实存在的键 —— serde 为缺字段补的
+        // 出厂默认值（已是新口径）不会经过这里，不会被误轮转。
+        let mut migrated = if v.get("color_hex_v2").and_then(Value::as_bool) == Some(true) {
+            false
+        } else {
+            let mut n = 0usize;
+            Self::migrate_color_hex_in_value(v, &mut n);
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("color_hex_v2".into(), Value::Bool(true));
+            }
+            if n > 0 {
+                log::warn!(
+                    "config.json 里的 8 位颜色串已按 #RRGGBBAA 重排（{n} 处）：\
+                     旧口径 #AARRGGBB 会让颜色悄悄变错（如 #FF000040 被读成深蓝）"
+                );
+            }
+            n > 0
+        };
+        // ★ 三选一迁移：旧的 live.enabled / live.browser 两个布尔 →
+        // live.mode。只在 `mode` 键**不存在**时做（幂等靠这个键）；两个都开着
+        // 的（面板曾允许）按更"隐形"的浏览器源收口——它不在桌面上出现任何窗。
+        migrated |= Self::migrate_live_mode(v);
+        migrated |= Self::migrate_keyboard_pet_namespace(v);
+        if v.get("unified_keyboard_v1").and_then(Value::as_bool) != Some(true) {
+            let _ = Self::migrate_unified_keyboard(v);
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("unified_keyboard_v1".into(), Value::Bool(true));
+            }
+            migrated = true;
+        }
+        migrated
+    }
+
     /// 解析失败时先备份原文件。备份失败必须向上返回，不能继续默认落盘。
     fn backup_unreadable(path: &Path) -> Result<PathBuf> {
         let ts = chrono::Local::now().format("%Y%m%d%H%M%S");
@@ -710,11 +891,34 @@ impl Config {
         Ok(bak)
     }
 
-    /// 带新口径迁移标记的出厂配置。
-    fn fresh_default() -> Config {
+    /// 统一键盘二次迁移：桌宠是键盘的呈现类型，不再是独立开关。
+    ///
+    /// 只在标记缺失时执行；标记已置位（新装配置）时绝不动总开关，否则用户
+    /// "只选了桌宠类型、没开键盘"的选择会在下一次启动被悄悄抬开。
+    pub(crate) fn migrate_unified_keyboard_v2(cfg: &mut Config) -> bool {
+        if cfg.unified_keyboard_v2 {
+            return false;
+        }
+        // 类型模型迁移：旧版「桌宠开 + 虚拟键盘关」= 用户只看到桌宠，
+        // 现在桌宠依附键盘 ⇒ 把键盘总开关抬开；桌宠开关保留为类型。
+        if cfg.keyboard_pet.enabled && !cfg.virtual_keyboard.enabled {
+            cfg.virtual_keyboard.enabled = true;
+        }
+        cfg.unified_keyboard_v2 = true;
+        true
+    }
+
+    /// 带新口径迁移标记的出厂配置。新装 / 坏配置恢复 / 手动恢复默认三条路共用。
+    ///
+    /// ★ 标记必须齐全：缺 `unified_keyboard_v1` 时下次启动会把用户刚选的 `game`
+    /// （小鼠标）当 2.4.0 的旧语义迁成 `game_large`；缺 v2 时「只选桌宠类型、
+    /// 没开键盘」会被误抬成键盘开。
+    pub(crate) fn fresh_default() -> Config {
         Config {
             color_hex_v2: true,
             resolution_order_v2: true,
+            unified_keyboard_v1: true,
+            unified_keyboard_v2: true,
             ..Config::default()
         }
     }
@@ -723,11 +927,7 @@ impl Config {
         let path = Self::config_path();
         if !path.exists() {
             // 新建的配置本就是新口径：标记直接置位，免得下次 load 又把它轮转一遍。
-            let cfg = Config {
-                color_hex_v2: true,
-                resolution_order_v2: true,
-                ..Config::default()
-            };
+            let cfg = Self::fresh_default();
             cfg.save()?;
             return Ok(cfg);
         }
@@ -763,30 +963,7 @@ impl Config {
         };
         match serde_json::from_str::<Value>(&s) {
             Ok(mut v) => {
-                // ★ 一次性迁移：8 位颜色串 #AARRGGBB → #RRGGBBAA。
-                // 在 **JSON 层**做，只动文件里真实存在的键 —— serde 为缺字段补的
-                // 出厂默认值（已是新口径）不会经过这里，不会被误轮转。
-                let mut migrated = if v.get("color_hex_v2").and_then(Value::as_bool) == Some(true) {
-                    false
-                } else {
-                    let mut n = 0usize;
-                    Self::migrate_color_hex_in_value(&mut v, &mut n);
-                    if let Some(obj) = v.as_object_mut() {
-                        obj.insert("color_hex_v2".into(), Value::Bool(true));
-                    }
-                    if n > 0 {
-                        log::warn!(
-                            "config.json 里的 8 位颜色串已按 #RRGGBBAA 重排（{n} 处）：\
-                             旧口径 #AARRGGBB 会让颜色悄悄变错（如 #FF000040 被读成深蓝）"
-                        );
-                    }
-                    n > 0
-                };
-                // ★ 三选一迁移：旧的 live.enabled / live.browser 两个布尔 →
-                // live.mode。只在 `mode` 键**不存在**时做（幂等靠这个键）；两个都开着
-                // 的（面板曾允许）按更"隐形"的浏览器源收口——它不在桌面上出现任何窗。
-                migrated |= Self::migrate_live_mode(&mut v);
-                migrated |= Self::migrate_keyboard_pet_namespace(&mut v);
+                let migrated = Self::migrate_json(&mut v);
                 match serde_json::from_value::<Config>(v) {
                     Ok(mut cfg) => {
                         // 老配置迁移：cursor_* → 悬浮标；ripple_* → 每键波纹；sound_* → 每键声音
@@ -819,12 +996,23 @@ impl Config {
                         // resolution_order_v2）。分辨率档顺序调整只在老配置
                         // （无 `resolution_order_v2` 标记）上做一次，避免把新口径的 `1`(720p)
                         // 误映射成 `2`(1080p)。
-                        let mut changed = migrated || ripple_reset;
+                        // 旧版第二路桌宠直播设置退役：若 pet_live 曾开启而 live 仍桌面，
+                        // 把它并入唯一 live 路由，再把 pet_live 收回 desktop（幂等）。
+                        let mut legacy_live_moved = false;
+                        if cfg.pet_live.mode != crate::core::config::LiveMode::Desktop {
+                            if cfg.live.mode == crate::core::config::LiveMode::Desktop {
+                                cfg.live = cfg.pet_live.clone();
+                            }
+                            cfg.pet_live.mode = crate::core::config::LiveMode::Desktop;
+                            legacy_live_moved = true;
+                        }
+                        let mut changed = migrated || ripple_reset || legacy_live_moved;
                         if !cfg.resolution_order_v2 {
                             cfg.migrate_resolution_order();
                             cfg.resolution_order_v2 = true;
                             changed = true;
                         }
+                        changed |= Self::migrate_unified_keyboard_v2(&mut cfg);
                         if changed {
                             let _ = cfg.save();
                         }
@@ -921,13 +1109,10 @@ impl Config {
         if path.exists() {
             fs::remove_file(&path)?;
         }
-        // ★ 与 `load()` 新建配置同一纪律：出厂值本身就是新口径，两个迁移标记必须
-        // 置位，否则下次 load 会把 8 位颜色当旧口径再轮转一遍（画笔 1 变全透明）。
-        let cfg = Config {
-            color_hex_v2: true,
-            resolution_order_v2: true,
-            ..Config::default()
-        };
+        // ★ 与 `load()` 新建配置同一纪律：出厂值本身就是新口径，迁移标记必须
+        // 置位，否则下次 load 会把 8 位颜色当旧口径再轮转一遍（画笔 1 变全透明），
+        // 键盘布局/总开关也会被旧迁移再解释一遍。
+        let cfg = Self::fresh_default();
         cfg.save()?;
         Ok(cfg)
     }

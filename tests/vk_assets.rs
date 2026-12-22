@@ -12,7 +12,7 @@ use curseen_ui::modules::virtual_keyboard::vk_config::VkConfig;
 fn asset_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("assets")
-        .join("VirtualKeyboards")
+        .join("Keyboard")
 }
 
 /// 递归收集目录下指定后缀的 JSON 文本（2026-11-24 起官方资产分家到 `layouts/` 与
@@ -120,8 +120,8 @@ fn official_vk_assets_are_split_and_valid() {
     let styles = styles();
     assert_eq!(
         layouts.len(),
-        5,
-        "官方布局应有 5 个（ansi_104 / ansi_60 / ansi_60_mouse 紧凑款 / game / mouse_1 渲染夹具）：{layouts:?}"
+        6,
+        "官方布局应有 6 个（ansi_104 / ansi_60 / ansi_60_mouse 紧凑款 / game / game_large / mouse_1 渲染夹具）：{layouts:?}"
     );
     assert_eq!(styles.len(), 9, "官方风格应有 9 个：{styles:?}");
 
@@ -169,7 +169,7 @@ fn official_vk_assets_are_split_and_valid() {
 #[test]
 fn official_layouts_resolve_with_every_official_style() {
     let catalog = load_catalog(&asset_dir());
-    assert_eq!(catalog.layouts.len(), 5);
+    assert_eq!(catalog.layouts.len(), 6);
     assert_eq!(catalog.styles.len(), 9);
     for layout in &catalog.layouts {
         for style in &catalog.styles {

@@ -10,9 +10,10 @@
 
 use std::path::PathBuf;
 
-use curseen_ui::core::config::{Config, KeyboardPetSettings};
+use curseen_ui::core::config::{Config, KeyboardPetSettings, VirtualKeyboardSettings};
 use curseen_ui::core::draw::DrawList;
 use curseen_ui::core::events::{InputEvent, KeyCode, Modifiers, MouseButton};
+use curseen_ui::core::paths;
 use curseen_ui::core::tick::Tick;
 use curseen_ui::modules::keyboard_pet::KeyboardPetModule;
 use curseen_ui::modules::Module;
@@ -85,22 +86,32 @@ fn main() {
         // 皮肤可用环境变量覆盖（排查某张皮肤的渲染问题时不用改代码重编）：
         //   KRBPET_SKIN=P_Panda_OneTwo cargo run --release --example kbpet_scene_probe
         let skin = std::env::var("KRBPET_SKIN").unwrap_or_else(|_| "twintri".to_string());
-        let cfg = Config {
+        let mut cfg = Config {
             keyboard_pet: KeyboardPetSettings {
                 enabled: true,
                 skin,
-                layout: layout.to_string(),
                 width_pct: 55.0,
                 placement: "top_left".into(),
                 margin: 12,
-                view_rot_x: view.0,
-                view_rot_y: view.1,
-                view_rot_z: view.2,
                 compact_keyboard: *compact,
                 ..Default::default()
             },
             ..Default::default()
         };
+        // ★ 2026-12-16 键盘合并：桌宠是「键盘 + Tee 桌宠」类型，键盘总开关不开整层不画。
+        cfg.virtual_keyboard.enabled = true;
+        // 桌布是否跟随「不透明度」要能量出来（KBPET_OPACITY=0.3 跑一遍对比像素）。
+        if let Ok(v) = std::env::var("KBPET_OPACITY") {
+            if let Ok(f) = v.parse::<f32>() {
+                cfg.virtual_keyboard.opacity = f;
+            }
+        }
+        // 布局 2026-12-16 起只有 `virtual_keyboard.layout` 一份（桌宠侧字段已删）。
+        cfg.virtual_keyboard.layout = layout.to_string();
+        cfg.virtual_keyboard.view_rot_x = view.0;
+
+        cfg.virtual_keyboard.view_rot_y = view.1;
+        cfg.virtual_keyboard.view_rot_z = view.2;
         let mut module = KeyboardPetModule::new(&cfg);
         module.set_screen(ScreenRect::new(0, 0, W as i32, H as i32));
         let tick = Tick {
@@ -325,7 +336,6 @@ fn export_sleep_grid(out_dir: &std::path::Path) {
         keyboard_pet: KeyboardPetSettings {
             enabled: true,
             skin: "twintri".into(),
-            layout: "".into(),
             width_pct: 55.0,
             placement: "top_left".into(),
             margin: 12,
@@ -633,9 +643,10 @@ fn render_live(out_dir: &std::path::Path) {
     snap(&module, "emote-wake.png");
 
     // 武器 / 钩锁验收：运行时写临时行为方案（概率拉满），跑完即删——
-    // main/assets 不落草稿（AGENT.md 口径）。
-    let behavior_dir =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet/behaviors");
+    // main/assets 不落草稿（AGENT.md 口径），草稿落在程序临时目录。
+    let behavior_root = paths::module_temp_dir("kbpet_scene_probe");
+    let behavior_dir = behavior_root.join("behaviors");
+    std::fs::create_dir_all(&behavior_dir).expect("建临时行为目录");
     // ★ 行为 id 带本进程 PID，并用 create_new 原子创建：固定 id 会截断并删除用户
     //   同名方案，并发跑两个探针也会互相删文件。guard 只删这里成功创建的路径。
     let probe_pid = std::process::id();
@@ -676,9 +687,17 @@ fn render_live(out_dir: &std::path::Path) {
                 behavior: bid.to_string(),
                 ..cfg.keyboard_pet.clone()
             },
+            // tick 的活动门是「键盘可见 && 桌宠启用」（`Config::pet_layer_active`）：
+            // 只开桌宠时 tick 直接返回，皮肤与行为方案都不加载，验收帧恒为 0。
+            virtual_keyboard: VirtualKeyboardSettings {
+                enabled: true,
+                ..cfg.virtual_keyboard.clone()
+            },
             ..cfg.clone()
         };
         let mut m2 = KeyboardPetModule::new(&cfg2);
+        // 草稿在临时根下，模块必须从同一根读，否则读的还是 assets 里的旧方案。
+        m2.set_behavior_root(Some(behavior_root.clone()));
         m2.set_screen(ScreenRect::new(0, 0, sw as i32, sh as i32));
         let mut t2 = 0.0f64;
         // 预热到第一次抽签（~2s），基线帧数。
@@ -761,7 +780,7 @@ fn render_live(out_dir: &std::path::Path) {
         Ok(()) => println!(
             "{}（真实配置：布局 {:?}，宽 {}%，{} 条指令）",
             path.display(),
-            cfg.keyboard_pet.layout,
+            cfg.virtual_keyboard.layout,
             cfg.keyboard_pet.width_pct,
             list.cmds().len()
         ),

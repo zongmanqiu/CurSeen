@@ -8,7 +8,7 @@
 //! （440Hz 连续 + 每 5s 一个 1760Hz 标记 0.3s）。产物交给 `audio_e2e` 解码
 //! 后做标记间隔 + 不连续点（电流声）定量分析。
 //!
-//! 跑法：`python build/probe.py run rec_tone`
+//! 跑法：`python tools/build/probe.py run rec_tone`
 #![cfg(windows)]
 
 use curseen_ui::platform::recorder::{Hardware, Recorder, RecKind, RecOptions, RecordArea};

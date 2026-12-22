@@ -20,7 +20,7 @@
 //!   真问题的报错（`cmd` 把整个 `(...)` 块当成一行命令，报错位置还是错的）。
 //! - `*.ps1` 含中文时必须带 UTF-8 BOM：Windows PowerShell 5.1 读无 BOM 的 UTF-8 会
 //!   按 ANSI 解码，中文全成乱码——现象是"脚本语法错误"，根因却是编码。
-//! - `licenses/`、`build/licenses/`、`tests/fixtures/` 是**逐字保留的第三方原文**，
+//! - `assets/licenses/`、`build/licenses/`、`tests/fixtures/` 是**逐字保留的第三方原文**，
 //!   多补一个换行就不再是原文，故豁免末尾换行判据（行尾仍要求 LF，避免 diff 抖动）。
 
 use std::path::{Path, PathBuf};
@@ -39,17 +39,16 @@ const SKIP_DIRS: [&str; 8] = [
 
 /// 字节形状由「生产方」决定、我们无权改造的区域：豁免"末尾恰好一个换行"。
 ///
-/// - `licenses/`、`build/licenses/`：第三方许可全文，多一个换行就不是原文；
+/// - `assets/licenses/`、`build/licenses/`：第三方许可全文，多一个换行就不是原文；
 /// - `tests/fixtures/`：回归夹具，与出厂资产**逐字节**比对；
-/// - `assets/`、`docs/schemes/`：随包数据与素材，**导出工具产出的形状就是契约**——
+/// - `assets/`：随包数据与素材，**导出工具产出的形状就是契约**——
 ///   虚拟键盘有"原样再导出一遍 = 官方文件逐字节相等"的判据，擅自给 SVG / JSON 补一个
 ///   末尾换行，那条判据立刻红。
-const BYTE_EXACT_PREFIXES: [&str; 5] = [
-    "licenses/",
+const BYTE_EXACT_PREFIXES: [&str; 4] = [
+    "assets/licenses/",
     "build/licenses/",
     "tests/fixtures/",
     "assets/",
-    "docs/schemes/",
 ];
 
 /// 必须带 UTF-8 BOM 的扩展名（仅在文件含非 ASCII 时强制）。
@@ -383,11 +382,11 @@ fn test_editorconfig_agrees_with_gitattributes() {
     assert_eq!(
         section_value(
             &sections,
-            "{assets/**,docs/schemes/**}",
+            "{assets/**}",
             "insert_final_newline"
         ),
         Some("false"),
-        "[{{assets/**,docs/schemes/**}}] 必须声明 insert_final_newline = false\
+        "[{{assets/**}}] 必须声明 insert_final_newline = false\
          ——随包数据与素材的形状由导出工具决定，编辑器补一个换行就破坏了逐字节契约"
     );
 }

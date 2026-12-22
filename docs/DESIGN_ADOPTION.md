@@ -19,11 +19,11 @@
 | # | 总纲条目 | 章节 | 落地前的现状 | 落地位置 | 判据 |
 |---|---|---|---|---|---|
 | A1 | VERSIONINFO **七字段必填**（缺厂商信息 = 杀软重点关照对象） | §11.1 | 已有 CompanyName / FileDescription / FileVersion / InternalName / OriginalFilename / ProductName / ProductVersion，**缺 `LegalCopyright`** | `build.rs::version_rc_text()` | 属性页「版权」非空 |
-| A2 | 构建后**校验版本资源非空**（防止有人改坏 `build.rs` 或机器上没有 `rc.exe`，exe 悄悄变成"三无文件"） | §16 | 无任何校验；`rc.exe` 缺失时 `build.rs` 只打一条 warning 就继续 | `build/deploy.py` 报告新增 `VERINFO=ok/missing` | 有 `rc.exe` 的机器上 `VERINFO=ok`；把 `build/app.rc` 挪走重编 → `missing`（失败即停） |
+| A2 | 构建后**校验版本资源非空**（防止有人改坏 `build.rs` 或机器上没有 `rc.exe`，exe 悄悄变成"三无文件"） | §16 | 无任何校验；`rc.exe` 缺失时 `build.rs` 只打一条 warning 就继续 | `tools/build/deploy.py` 报告新增 `VERINFO=ok/missing` | 有 `rc.exe` 的机器上 `VERINFO=ok`；把 `tools/build/app.rc` 挪走重编 → `missing`（失败即停） |
 | A3 | 配置原子写 = **临时文件 → fsync → 原子替换 → 父目录 fsync**；目录 fsync 失败**降级告警，不得反噬整条保存路径** | §7.2 | 只有 `fs::write(tmp)` + `fs::rename(tmp, path)`，**两次 fsync 都没有** | `core/config/persist.rs::save()` 加文件 fsync；`platform/win_util.rs::sync_dir()` 做目录 fsync，经 core 的注入钩子调用（core 不得碰 Win32） | 单测：写盘后文件与父目录都 sync 过；目录 sync 失败时保存**仍成功** |
 | A4 | **错误要带路径 / 操作**：`From<io::Error>` 一路自动转换会把"从哪来"抹掉 | §9.2 | `CurSeenError::Io(std::io::Error)` + `From` 自动转换，配置读写出错时日志里只有 `io error: ...` | 新增 `CurSeenError::IoAt { path, op, source }`，配置读写两条路径改用它 | 单测：`Display` 串含路径与操作名 |
 | A5 | **日志头必须包含**版本 + git commit + OS + 显示器 + 完整性级别 + 启动参数 | §10 | 只有一行 `CurSeen vX 启动` | `platform/win_util.rs::log_env_banner()`（OS / 显示器 / 完整性 / DPI 都在这里取），`main.rs` 在 `init_logging()` 之后调用 | 启动日志前两行能看到版本 + git、系统版本与 build、显示器台数 / 虚拟屏 / 主屏缩放、是否提权、启动参数 |
-| A6 | unsafe 块必须写 `// SAFETY:`（**义务与证据**，不是复述操作） | §15 | 408 个 `unsafe {` 只有 20 处注释 | ① 全部**指针类** unsafe（`transmute` / `from_raw_*` / `slice::from_raw_*` / `get_unchecked` / `copy_nonoverlapping`）补齐；② `build/hygiene_scan.py` 新增第 6 查 | `python build/hygiene_scan.py` 第 6 查「违规 0 处」；故意删掉一处 SAFETY 注释 → 变红 |
+| A6 | unsafe 块必须写 `// SAFETY:`（**义务与证据**，不是复述操作） | §15 | 408 个 `unsafe {` 只有 20 处注释 | ① 全部**指针类** unsafe（`transmute` / `from_raw_*` / `slice::from_raw_*` / `get_unchecked` / `copy_nonoverlapping`）补齐；② `tools/build/hygiene_scan.py` 新增第 6 查 | `python tools/build/hygiene_scan.py` 第 6 查「违规 0 处」；故意删掉一处 SAFETY 注释 → 变红 |
 
 ---
 
@@ -51,7 +51,7 @@
 
 | # | 总纲条目 | 章节 | 不采纳的理由 |
 |---|---|---|---|
-| C1 | 拆五层 workspace（`domain` / `application` / `platform` / `ui` / `app_main`） | §2.1 | CurSeen 是单 crate + 目录分层，**依赖方向已经物理化**：`build/layering_scan.py` 扫 `use crate::` 与 `windui`/`windows` 裸调用，违规即红。拆 crate 只能再加一层物理保证，代价是构建时间与体积（本项目 `opt-level="z"`、体积优化已终局） |
+| C1 | 拆五层 workspace（`domain` / `application` / `platform` / `ui` / `app_main`） | §2.1 | CurSeen 是单 crate + 目录分层，**依赖方向已经物理化**：`tools/build/layering_scan.py` 扫 `use crate::` 与 `windui`/`windows` 裸调用，违规即红。拆 crate 只能再加一层物理保证，代价是构建时间与体积（本项目 `opt-level="z"`、体积优化已终局） |
 | C2 | `Clock` / `UuidGen` 端口注入，领域函数不读全局时钟 | §2.2 / §0.4-D′ | 录屏、特效、防抖全靠**真实时钟**，把 `Instant::now()` 参数化要穿透几百个调用点，收益（防抖可确定性单测）远小于改造面。**不采纳** |
 | C3 | 快照测试（`insta` 对 `view(state)` 做快照） | §13 | 违本项目「克制引入新库」纪律；且 UI 是即时模式自绘，没有 ViewModel 这层可快照的稳定结构 |
 | C4 | 无障碍 UIA Provider / IME 候选框跟随 / 本地化字符串外置 | §12 | 面板是自绘即时模式 UI，接 UIA 要为每个控件写 Provider，成本数量级高于收益；当前无多语言需求 |
@@ -99,20 +99,20 @@
 > 的计划文档一起退役了，于是这些号一度查无定义。本表把它们补回来——每条都回源核对过实现，**以代码
 > 现状为准，不是照抄当年的说法**。
 >
-> 现行口径：**新裁决不再发号**。说明里写"为什么 + 日期"，理由进《踩坑记录》，功能变更进 `HISTORY.md`。
+> 现行口径：**新裁决不再发号**。说明里写"为什么 + 日期"，理由进《踩坑记录》，功能变更进 `docs/HISTORY.md`。
 
 | 号 | 裁决日 | 裁决内容 | 落在哪里 |
 |---|---|---|---|
 | `§35` | 2026-09-25 | 全软件数值滑条统一为**「标签 + 滑块 + 数值输入框」三件套**：滑块自身不带值标签，数值只在输入框一处；配置现值是信号与镜像文本的**唯一初始化来源**，三方对账由它当裁判 | `ui::card::slider_row`（正本）· `ui::model::slider_pair_sync` · 门禁 `ui/model/tests_more.rs` |
 | `§36` | 2026-09-25 | **输入类控件共用同一条右缘竖线**（快捷键框与下拉 / 数值输入框同宽），设置页卡结构回归「父卡正文直接挂子卡」的正本形态 | `ui::card::CONTROL_GROUP_W` · `build_title_row` · `ui/pages/screen.rs` |
-| `§37` | 2026-09-25 | 下拉选项**不再预截断**：闭合框里超宽的当前项由 windui 绘制时收前置 `…`（保尾部），弹出菜单按内容自适应变宽——原先预截断会把弹出层一起截短；动态与静态选项同走一个正本 | `ui::card::choice_row` · `patches/wind-ui-rust-0.35.0` 的 `Dropdown::paint` |
+| `§37` | 2026-09-25 | 下拉选项**不再预截断**：闭合框里超宽的当前项由 windui 绘制时收前置 `…`（保尾部），弹出菜单按内容自适应变宽——原先预截断会把弹出层一起截短；动态与静态选项同走一个正本 | `ui::card::choice_row` · `tools/patches/wind-ui-rust-0.35.0` 的 `Dropdown::paint` |
 | `§38` | 2026-09-25 | 特效参数**只认命名空间键 `{特效id}.{参数key}`、只存当前方案**：旧的「未加前缀键兜底」与「从 legacy 共享字段播种」废除——那正是颜色影子的来源（切方案会丢参数，属已接受的代价） | `modules/trail/settings.rs` · `ui/model/apply.rs` |
 | `§39` | 2026-09-25 | 波纹 / 点击特效的**脚本目录收敛为 `disc` / `multi_ring`**，出厂脚本 = `disc`；颜色出厂统一 `#FF0000`（脚本默认），不再沿用 1.0 的左黄 / 右蓝 / 中白 | `core/config/defaults.rs` · `ui/model/helpers.rs` |
 | `§40` | 2026-09-25 | **「颜色选择器影子」根治裁决：迁移只重映射脚本 id，历史 `script_params` 一律一次性重置**，参数默认交给 schema——不做参数移植，因为 `§39` 已把参数键与默认值整体重写，旧键值语义无从对应。重置标记首次加载后置位，`false` 不落盘（避免默认配置产生伪差异） | `core/config/sections.rs` 的 `ripple_params_reset` · `core/config/persist.rs` · `ui/model/helpers.rs` |
 | `§41` | 2026-09-25 | 点击声音音量出厂 **100**（原 50），且各按键的默认音量与旧全局音量取值一致 | `core/config/defaults.rs` · 断言在 `core/config/mod.rs` |
 | `§55` | 2026-09-27 | **所有快捷键出厂留空**（含便签 / 剪贴板 / 计时器）：空框 = 停用且看得见，不再占用用户的全局键位 | `core/config/defaults.rs` · `core/config/sections.rs` |
 
-> `§55` 之后那批决议不再发号——它们直接以功能名义登记在 `HISTORY.md` 与《踩坑记录》里。
+> `§55` 之后那批决议不再发号——它们直接以功能名义登记在 `docs/HISTORY.md` 与《踩坑记录》里。
 > 引用写法：在本目录下引用**本表的号**可直接写 `§40`；引用别的文档仍写全 `《文档》§节`，免得两套 `§` 编号混在一起。
 
 ## 五、维护

@@ -91,7 +91,7 @@ const WELCOME: &str = "── CurSeen AI 写脚本 ──\n\
 · 点击波纹特效（assets/lua/ClickFx/）\n\
 · 悬浮标（assets/lua/HoverDot/）\n\
 · 复合脚本：面板参数 / 热键 / AI 对话等（assets/lua/scripts/）\n\
-· 虚拟键盘配色方案 JSON（assets/VirtualKeyboards/）\n\
+· 虚拟键盘配色方案 JSON（assets/Keyboard/）\n\
 回复会给出完整文件内容并说明保存位置；「保存…」一键把回复存成文件（目录/文件名\
 按回复里点名的路径预填），「复制」一键进剪贴板。多轮对话，「清除」一键清空。";
 
@@ -1798,8 +1798,8 @@ mod tests {
             Some("assets/lua/MouseTrail/my_fx.lua".to_string())
         );
         assert_eq!(
-            suggested_rel_path("存 `assets\\VirtualKeyboards\\skin.json`"),
-            Some("assets/VirtualKeyboards/skin.json".to_string()),
+            suggested_rel_path("存 `assets\\Keyboard\\skin.json`"),
+            Some("assets/Keyboard/skin.json".to_string()),
             "反斜杠归一化"
         );
         assert_eq!(
@@ -1826,8 +1826,8 @@ mod tests {
             Some(("lua".into(), "MouseTrail".into(), "foo.lua".into()))
         );
         assert_eq!(
-            split_asset_rel("assets/VirtualKeyboards/skin.json"),
-            Some(("VirtualKeyboards".into(), String::new(), "skin.json".into()))
+            split_asset_rel("assets/Keyboard/skin.json"),
+            Some(("Keyboard".into(), String::new(), "skin.json".into()))
         );
         assert_eq!(split_asset_rel("assets/foo.lua"), None, "无功能目录 → 拒收");
         assert_eq!(split_asset_rel("assets/"), None);

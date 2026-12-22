@@ -173,6 +173,20 @@ pub fn outside_bands(outer: Rect, hole: Rect) -> [Rect; 4] {
     ]
 }
 
+/// 桌布（键盘垫子）四边统一外扩量，场景/布局单位：`min(w, h) * 5%`。
+///
+/// 四边必须同一个数：旧口径横向 `w*5%`、纵向 `min(w*5%, h*12%)` 让宽键盘的上下
+/// 留白远大于左右，桌布看起来被横向拉长。退化尺寸（≤0）一律返回 0，不产生负外扩。
+pub fn deskmat_extent(w: f32, h: f32) -> f32 {
+    w.min(h).max(0.0) * 0.05
+}
+
+/// 贴边补偿：内容外沿比键帽板多探 `overhang`，而该边已有 `offset` 的屏幕偏移时，
+/// 还需要额外让出的距离。偏移已盖住外扩就不再平移（不改变远离屏幕边的摆放）。
+pub fn edge_inset(overhang: f32, offset: f32) -> f32 {
+    (overhang - offset).max(0.0)
+}
+
 /// 一块**屏幕区域**（物理像素，虚拟桌面坐标系；多屏时 `x`/`y` 可以为负）。
 ///
 /// 与 [`Rect`] 的区别（别互相强转，两套坐标系）：
@@ -274,6 +288,22 @@ mod tests {
         let r = Rect::new(0.0, 0.0, 10.0, 10.0);
         assert!(r.contains(Point::new(5.0, 5.0)));
         assert!(!r.contains(Point::new(15.0, 5.0)));
+    }
+
+    /// 桌布外扩只认**短边**：宽键盘不再上下多探，四边始终一致。
+    #[test]
+    fn deskmat_extent_uses_the_shorter_side() {
+        assert!((deskmat_extent(400.0, 200.0) - 10.0).abs() < 1e-6, "宽 > 高：取高");
+        assert!((deskmat_extent(200.0, 400.0) - 10.0).abs() < 1e-6, "高 > 宽：取宽");
+        assert!((deskmat_extent(300.0, 300.0) - 15.0).abs() < 1e-6, "相等：取任意边");
+    }
+
+    #[test]
+    fn deskmat_extent_is_zero_on_degenerate_sizes() {
+        assert_eq!(deskmat_extent(0.0, 0.0), 0.0);
+        assert_eq!(deskmat_extent(0.0, 500.0), 0.0);
+        assert_eq!(deskmat_extent(500.0, 0.0), 0.0);
+        assert_eq!(deskmat_extent(-10.0, 100.0), 0.0, "负尺寸不得给出负外扩");
     }
 
     /// ★★ 四条边带的**面积守恒**：四块拼起来必须恰好等于"挖掉洞之后"的面积。

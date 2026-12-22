@@ -5,7 +5,7 @@
 //! 输入**离线跑 `denoise_offline(.., "weak")`，落盘 `weak.pcm`。Python 对比两份
 //! 输出的底噪谱——任何差异都 100% 归因于 RNNoise 本身。
 //!
-//! 跑法：`python build/probe.py run buzz_offline`（真录 6s）。
+//! 跑法：`python tools/build/probe.py run buzz_offline`（真录 6s）。
 
 use std::time::{Duration, Instant};
 

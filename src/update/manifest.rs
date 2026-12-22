@@ -106,6 +106,33 @@ pub fn is_safe_download_url(url: &str) -> bool {
     )
 }
 
+/// 官方 Release 资产 CDN 前缀。
+///
+/// GitHub Release 资产的下载地址**必然** 302 到这两个域名之一
+/// （`objects.githubusercontent.com` 是经典落点，`release-assets.githubusercontent.com`
+/// 是较新的资产域名）。不放行它们，GitHub 备用源就会在"首 URL 合法"之后断在第二跳。
+/// 前缀带上 `https://<域名>/`：`objects.githubusercontent.com.evil.example` 这类
+/// 后缀仿冒匹配不上。
+const OFFICIAL_ASSET_CDN_PREFIXES: [&str; 2] = [
+    "https://objects.githubusercontent.com/",
+    "https://release-assets.githubusercontent.com/",
+];
+
+/// 更新包下载**重定向目标**的白名单：官方仓库地址，或官方资产 CDN。
+///
+/// 与 [`is_safe_download_url`] 分开是刻意的：首 URL 只许官方仓库，跳转目标多出资产
+/// CDN。CDN 地址带 `?X-Amz-...` 签名查询串，所以这里不能套用
+/// [`under_official_prefix`] 的"路径段不许 query"净化，只做完整前缀匹配 + 控制字符过滤。
+pub fn is_safe_download_redirect(url: &str) -> bool {
+    if url.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    is_safe_download_url(url)
+        || OFFICIAL_ASSET_CDN_PREFIXES
+            .iter()
+            .any(|p| url.starts_with(*p))
+}
+
 /// 解析并做最小校验：`version` 能解析、至少有一条 zip 地址。
 pub fn parse(text: &str) -> Result<UpdateManifest, String> {
     let m: UpdateManifest =
@@ -337,10 +364,10 @@ mod tests {
     #[test]
     fn official_hosts_only() {
         assert!(is_safe_manifest_url(
-            "https://raw.giteeusercontent.com/qiuzongman/curseen/raw/main/update.json"
+            "https://raw.giteeusercontent.com/qiuzongman/curseen/raw/main/docs/update.json"
         ));
         assert!(is_safe_manifest_url(
-            "https://raw.githubusercontent.com/zongmanqiu/CurSeen/refs/heads/main/update.json"
+            "https://raw.githubusercontent.com/zongmanqiu/CurSeen/refs/heads/main/docs/update.json"
         ));
         assert!(!is_safe_manifest_url("https://example.com/update.json"));
         assert!(!is_safe_download_url("https://example.com/CurSeen.zip"));

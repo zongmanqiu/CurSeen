@@ -184,9 +184,10 @@ fn main() {
     show("① 裸基线", snap());
 
     let mut config = Config::default();
-    // 与 `mem_probe` 同口径：只开桌宠，其余全关（拖尾/键盘/标注都会往覆盖层上画，
-    // 那会把覆盖层顶回整窗缓冲，测的就不是"面板那块"了）。
+    // 桌宠档位：合并后桌宠依附键盘总开关，两个都要开，否则整层不画（静默量到空载）。
+    // 覆盖层因此带着那块键盘板——这就是合并后的真实形态，不是探针的额外负担。
     config.keyboard_pet.enabled = true;
+    config.virtual_keyboard.enabled = true;
     let mut runtime = Runtime::new(config);
     runtime.set_screen(vs);
     let runtime = Rc::new(RefCell::new(runtime));

@@ -125,8 +125,8 @@ fn panel_converges_on_shipped_config() {
     let vk = &mut cfg.virtual_keyboard;
     curseen_ui::modules::virtual_keyboard::vk_config::migrate_skin_style_rename(vk);
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src_root = manifest.join("assets/VirtualKeyboards");
-    let shipped_root = manifest.join("../build/assets/VirtualKeyboards");
+    let src_root = manifest.join("assets/Keyboard");
+    let shipped_root = manifest.join("../build/assets/Keyboard");
 
     // PanelModel 内部经 `vk_config::scheme_list()` 从 `asset_dir` 读方案目录，
     // 测试进程在 temp/target 下、回退到源码仓 main/assets —— 看不到用户放在
@@ -151,17 +151,17 @@ fn panel_converges_on_shipped_config() {
             copy_only_if_absent(&p, &dst, &mut borrowed);
         }
     }
-    // ★ 键盘桌宠同理（2026-12-02 改名后发现）：用户自己丢进 build/assets/KeyboardPet/
+    // ★ 键盘桌宠同理（2026-12-02 改名后发现）：用户自己丢进 build/assets/Keyboard/
     // 的皮肤 / 四类模块只在发行侧，源码仓扫不到 → 「形象」下拉认不出配置里的 id，
     // 下标回落到 0 后 apply_to 就把皮肤改写掉。这里按同一口径临时借入，
     // 只补源码仓缺失的文件，测完随 borrowed 一起删。
-    let pet_src_root = manifest.join("assets/KeyboardPet");
-    let pet_shipped_root = manifest.join("../build/assets/KeyboardPet");
+    let pet_src_root = manifest.join("assets/Keyboard");
+    let pet_shipped_root = manifest.join("../build/assets/Keyboard");
     // 2026-12-03 资产扁平化：`modules/{skins,actions,layouts}/` 提到根，
     // `slices/` 已删除（切割固化进程序）。键盘布局改由虚拟键盘目录提供（上面已借入），
     // 桌宠侧只剩皮肤与行为方案。
     // ★ 另有 emotes/weapons/particles 三类**可换图集**：用户可在面板把表情/武器/粒子
-    // 换成 build/assets/KeyboardPet/ 下自己丢进去的 PNG（如 brawlstars_pins/006/060）。
+    // 换成 build/assets/Keyboard/ 下自己丢进去的 PNG（如 brawlstars_pins/006/060）。
     // 它们同样只在发行侧、源码仓扫不到——不借入就会让「图集」下拉认不出 config 里的 id，
     // 下标回落 0 → apply_to 改写配置 → 收敛判据误报。按同一口径一起借入。
     for sub in [

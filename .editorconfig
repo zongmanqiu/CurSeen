@@ -42,5 +42,5 @@ trim_trailing_whitespace = false
 
 # 随包数据与素材：**形状由导出工具决定**，编辑器不要擅自补末尾换行——虚拟键盘有
 # 「原样再导出一遍 = 官方文件逐字节相等」的判据，多一个换行就红。
-[{assets/**,docs/schemes/**}]
+[{assets/**}]
 insert_final_newline = false

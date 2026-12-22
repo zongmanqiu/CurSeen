@@ -22,7 +22,7 @@ mod migrate;
 #[cfg(test)]
 use composed::*;
 
-pub use composed::{pet_scheme_list, scheme_list, style_list, VkConfig};
+pub use composed::{scheme_list, style_list, VkConfig};
 pub use control::{Bind, ControlDef, ControlGroup, ControlKind, ControlOwner};
 pub use migrate::{
     migrate_hold_to_highlight, migrate_press_sink_to_settings, migrate_scale_to_settings,
@@ -358,7 +358,8 @@ mod tests {
             .collect();
         assert_eq!(
             overall,
-            vec![Bind::FontSize, Bind::KeySize, Bind::Gap],
+            // 键帽描边粗细（2026-12-15 全局化）无条件收尾；声明顺序仍生效。
+            vec![Bind::FontSize, Bind::KeySize, Bind::Gap, Bind::BorderWidth],
             "整体组必须按风格声明的顺序生成（scale 已移入全局卡）"
         );
         assert!(
@@ -1306,6 +1307,47 @@ mod tests {
             saved.get("defaults.pressSink"),
             Some(&ParamValue::Float(9.0)),
             "按下下沉的面板写入值不能被迁移当旧键丢弃，实际 saved={saved:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 回归（同 BUG-9 通道）：全局「描边粗细」也是窗口项（`migrate_path` 返回 None），
+    /// `is_window_bind` 漏了 BorderWidth 时，style_overrides 为空的配置在重启迁移里会把
+    /// `params[布局]["defaults.borderWidth"]` 当旧键丢弃 → 用户只调了描边粗细，重启归默认。
+    /// 连续迁移两次（每次启动都会跑）后仍必须能通过 `VkConfig::num` 读到面板写入值。
+    #[test]
+    fn panel_border_width_param_survives_migrate_twice() {
+        let dir = temp_dir("border-width-param");
+        write(
+            &dir,
+            "board.layout.json",
+            r##"{"schema":1,"kind":"layout","id":"board","name":"B","rows":[{"keys":[{"code":"A"}]}]}"##,
+        );
+        write(
+            &dir,
+            "s.style.json",
+            r##"{"schema":1,"kind":"style","id":"s","name":"S","roles":{"key":{"idle":{"fill":"#000000FF"}}}}"##,
+        );
+        let c = load_catalog(&dir);
+        let mut s = VirtualKeyboardSettings {
+            layout: "board".into(),
+            style: "s".into(),
+            ..Default::default()
+        };
+        // 面板真实写入：全局描边走 params，style_overrides 保持为空。
+        s.params.insert(
+            "board".into(),
+            [("defaults.borderWidth".into(), ParamValue::Float(3.5))]
+                .into_iter()
+                .collect(),
+        );
+        super::migrate_style(&mut s, &c);
+        super::migrate_style(&mut s, &c);
+        let cfg = VkConfig::load_with_catalog(&s, &c);
+        assert!(
+            (cfg.num(&Bind::BorderWidth) - 3.5).abs() < 1e-6,
+            "描边粗细的面板写入值不能被迁移当旧键丢弃，实际={}",
+            cfg.num(&Bind::BorderWidth)
         );
         let _ = fs::remove_dir_all(&dir);
     }

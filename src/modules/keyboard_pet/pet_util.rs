@@ -4,9 +4,93 @@
 //! alpha 内容底边用于把人物按**可见像素**贴到键盘上缘（贴图矩形自带透明留白），
 //! 键位物理坐标只剩回归测试在用（生产路径的落点来自布局里的真实键帽矩形）。
 
+use std::path::Path;
+use std::rc::Rc;
+
 use crate::core::events::KeyCode;
 use crate::core::events::MouseButton;
-use crate::core::image::RgbaBitmap;
+use crate::core::image::{load_png, RgbaBitmap};
+
+/// 气泡默认寿命（毫秒）：高级设置 `keyboard_pet.bubble_life_ms` 缺失/0 时回落。
+pub(super) const BUBBLE_LIFE_MS_DEFAULT: f64 = 5_000.0;
+
+/// 从配置读气泡寿命：0 / 负数 / 非有限一律回落默认值。
+pub(super) fn config_bubble_life(
+    cfg: &crate::core::config::KeyboardPetSettings,
+) -> f64 {
+    let v = cfg.bubble_life_ms;
+    if v.is_finite() && v > 0.0 {
+        v
+    } else {
+        BUBBLE_LIFE_MS_DEFAULT
+    }
+}
+
+/// 气泡同时最多显示几颗：把 `keyboard_pet.bubble_max` 钳进允许范围（1~10，出厂 5）。
+/// 手改配置写 0 或 99 也不会关掉整个气泡列或撑爆取景信封；面板滑条与这里共用同一范围常量。
+pub(super) fn config_bubble_max(
+    cfg: &crate::core::config::KeyboardPetSettings,
+) -> usize {
+    let (lo, hi) = crate::core::config::KEYBOARD_PET_BUBBLE_MAX_RANGE;
+    cfg.bubble_max.clamp(lo, hi) as usize
+}
+
+/// 气泡字号（屏幕 px）：配置 `bubble_font <= 0` 用内建 20，下限 10 防手填糊字。
+pub(super) fn bubble_font_px(cfg: &crate::core::config::KeyboardPetSettings) -> f32 {
+    let px = if cfg.bubble_font > 0.0 {
+        cfg.bubble_font
+    } else {
+        20.0
+    };
+    px.max(10.0)
+}
+
+/// 气泡胶囊基准高（屏幕 px）：标准字号 20 × 1.4；圆角也以它为 1:1 基准。
+pub(super) const BUBBLE_BASE_CAP_H: f32 = 28.0;
+
+/// 气泡胶囊高（屏幕 px）：整体倍率 × 基准 28，再与字号 ×1.15 的防裁字下限取大。
+///
+/// ★ 2026-12-22 起尺寸只由全局 `bubble_scale` 放大；字号只通过下限参与，
+/// 不再隐式把整个胶囊等比撑大（"气泡大小"与"文字大小"是两个独立滑条）。
+pub(super) fn bubble_cap_h(cfg: &crate::core::config::KeyboardPetSettings) -> f32 {
+    (BUBBLE_BASE_CAP_H * cfg.bubble_scale.clamp(0.6, 2.0))
+        .max(bubble_font_px(cfg) * 1.15)
+}
+
+/// 按键气泡是否处于"会冒泡"的模式：气泡接管键帽文字 或 紧凑样式（两者都靠气泡兜底）。
+/// 只有会冒泡时才为下方横排预留气泡带；不会冒泡时不白移键盘、不留空带。
+pub(super) fn bubbles_enabled(cfg: &crate::core::config::KeyboardPetSettings) -> bool {
+    cfg.bubble_takeover || cfg.compact_keyboard
+}
+
+/// **竖排**气泡列（右/左）最多往上冒多高（屏幕 px，用于取景/内容包络上沿预留）。
+///
+/// 与 `scene::draw_bubbles` 同一套参数：胶囊高 = [`bubble_cap_h`]，槽间隔 = 胶囊高 × 1.3，
+/// 同时存活 `config_bubble_max(cfg)` 颗（1~10，出厂 5），最上那颗还要再上浮
+/// 胶囊高 × 0.9，自身半高 胶囊高 / 2。
+pub(super) fn bubble_stack_height(cfg: &crate::core::config::KeyboardPetSettings) -> f32 {
+    let cap_h = bubble_cap_h(cfg);
+    let slot_step = cap_h * 1.3;
+    (config_bubble_max(cfg) as f32 - 1.0) * slot_step + cap_h * 0.9 + cap_h * 0.5
+}
+
+/// 下方横排气泡带：桌布外沿底到气泡名义顶之间的间距（胶囊高的 0.35）。
+pub(super) fn bubble_row_gap(cfg: &crate::core::config::KeyboardPetSettings) -> f32 {
+    bubble_cap_h(cfg) * 0.35
+}
+
+/// **下方横排**气泡带的总高（屏幕 px）= 间距 + 一行胶囊高 + 旋转/微错落/抗锯齿安全余量。
+/// 选下方横排时整组内容（键盘/桌宠/桌布）常驻上移这么多：无气泡时留空不跳动，
+/// 气泡永久落在桌布底沿之外、屏幕之内。出厂（胶囊高 28）约 47.6px，倍率/字号拉满约 95.2px。
+pub(super) fn bubble_row_height(cfg: &crate::core::config::KeyboardPetSettings) -> f32 {
+    bubble_cap_h(cfg) * (1.0 + 0.35 + 0.35)
+}
+
+pub(super) fn load_file(path: &Path) -> Result<Rc<RgbaBitmap>, String> {
+    load_png(path)
+        .map(Rc::new)
+        .ok_or_else(|| format!("PNG 加载失败：{}", path.display()))
+}
 
 /// W3C code → 物理键盘坐标（列, 行；单位任意）。**仅测试使用**。
 ///
@@ -67,12 +151,26 @@ pub(super) fn key_phys(name: &str) -> Option<(f32, f32)> {
     })
 }
 
-/// 鼠标按键 → `KeyCode`（映射不到的侧键/中键返回 `None`，键盘桌宠不给它们做手势）。
+/// 鼠标按键 → `KeyCode`（与虚拟键盘 `mouse_code` 同口径：左/右/中/侧键全认）。
+/// 滚轮是脉冲事件，走 `InputEvent::MouseWheel` 单独归一。
 pub(super) fn mouse_button_code(button: &MouseButton) -> Option<KeyCode> {
     match button {
         MouseButton::Left => Some(KeyCode::MouseLeft),
         MouseButton::Right => Some(KeyCode::MouseRight),
-        _ => None,
+        MouseButton::Middle => Some(KeyCode::MouseMiddle),
+        MouseButton::X1 => Some(KeyCode::MouseX1),
+        MouseButton::X2 => Some(KeyCode::MouseX2),
+    }
+}
+
+/// 滚轮事件 → 键码（脉冲：上/下）；横向倾斜没有对应键帽，返回 None。
+pub(super) fn wheel_button_code(delta: i32) -> Option<KeyCode> {
+    if delta > 0 {
+        Some(KeyCode::WheelUp)
+    } else if delta < 0 {
+        Some(KeyCode::WheelDown)
+    } else {
+        None
     }
 }
 
@@ -92,31 +190,4 @@ pub(super) fn alpha_bottom_row(bmp: &RgbaBitmap) -> u32 {
         }
     }
     0
-}
-
-/// 位图 alpha 内容包围盒的**高度占比**（0..1）；全透明 = 0。
-///
-/// 用于表情的尺寸校正（2026-12-08 用户反馈"表情相对人物太大"）：官方现行
-/// `game.png` 是高清重制素材，body 精灵区被圆球撑满（实测占比 1.00）；桌宠随包皮肤
-/// 还是老版 32px/格 规格，圆球只占精灵区的 ~0.61。渲染公式两边一致（quad=64
-/// 单位），可见圆球就差了 40%——表情（跟随 quad）相对人物显得过大。让表情
-/// 渲染尺寸改锚"圆球实际可见高度"后，比例与官方素材重制版一致；占比在皮肤
-/// 载入时测一次（O(像素)，一次性），换肤自动适配。
-pub(super) fn alpha_fill_h(bmp: &RgbaBitmap) -> f32 {
-    let mut top = bmp.h as usize;
-    let mut bottom = 0usize;
-    let mut any = false;
-    for y in 0..bmp.h as usize {
-        let base = y * bmp.w as usize * 4;
-        let has = (0..bmp.w as usize).any(|x| bmp.rgba[base + x * 4 + 3] != 0);
-        if has {
-            any = true;
-            top = top.min(y);
-            bottom = bottom.max(y);
-        }
-    }
-    if !any || bmp.h == 0 {
-        return 0.0;
-    }
-    (bottom - top + 1) as f32 / bmp.h as f32
 }

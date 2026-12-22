@@ -31,7 +31,7 @@
 //!     （实测：全屏撒 5 个点，只有 1 个点是背板色，其余是常驻置顶程序的界面）。
 //!   · 直接刷桌面画布（`GetDC(NULL)` + `FillRect`）：**慢一帧**，这次截到的是上一次的颜色。
 //!
-//! 跑法（**先退掉常驻的 curseen.exe**）：`python build/probe.py run note_translucency_probe`
+//! 跑法（**先退掉常驻的 curseen.exe**）：`python tools/build/probe.py run note_translucency_probe`
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

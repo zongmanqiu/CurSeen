@@ -6,6 +6,7 @@
 
 use std::path::Path;
 
+use super::actions;
 use super::emote::Emote;
 
 /// 缺省行为方案 id（配置空串时回退它，和皮肤/布局三级回落同口径）。
@@ -39,7 +40,11 @@ pub(super) struct EmotionLevel {
 /// 的 `typing_emotion` 段）。
 ///
 /// - `window_ms`：统计窗口（毫秒），窗口内操作数 ÷ 窗口秒数 = 每秒操作数 cps。
-/// - `cooldown_ms`：两次触发的最小间隔（毫秒），防止高频连点刷屏。
+/// - `cooldown_ms`：两次触发的最小间隔（毫秒），防止连续打字刷屏。2026-12-20 默认
+///   3000 → **10000**（用户反馈按键时表情太频繁）。
+/// - `escalate_min_gap_ms`：强度升级时的最短提前量（毫秒，默认 **3000**）。旧逻辑只要
+///   强度档上升就完全无视冷却、可在一次连击里连冒 4~5 个表情；现在升级最早也要距上次
+///   表情这么久，超过完整 `cooldown_ms` 后才按普通冷却重新允许（同档不提前）。
 /// - `neighbor_spill`：邻近强度档的概率（0..1）；命中时改从 intensity±1 的档抽符号，
 ///   让情绪表达更自然（如强度 5 偶尔冒出强度 4 的"吃力"脸）。
 /// - `levels`：按 `min_cps` 升序的强度档；判定取**第一个**命中的档。
@@ -47,6 +52,7 @@ pub(super) struct EmotionLevel {
 pub(super) struct TypingEmotion {
     pub window_ms: f64,
     pub cooldown_ms: f64,
+    pub escalate_min_gap_ms: f64,
     pub neighbor_spill: f64,
     pub levels: Vec<EmotionLevel>,
 }
@@ -66,7 +72,8 @@ impl Default for TypingEmotion {
         };
         Self {
             window_ms: 1_000.0,
-            cooldown_ms: 3_000.0,
+            cooldown_ms: 10_000.0,
+            escalate_min_gap_ms: 3_000.0,
             neighbor_spill: 0.25,
             levels: vec![
                 lv(1, 0.0, Some(2.0), &[("zzz", 5), ("dotdot", 3), ("drop", 2)]),
@@ -210,6 +217,22 @@ pub(super) struct Behavior {
     pub weapon_switch_distance: f64,
 }
 
+impl Behavior {
+    /// 活动抽签池的总权重（走/跑/待机/攻击/钩锁/跳/睡；不含动作表）。
+    /// 总权重为 0 且 `actions` 为空 = **纯数据定义的"仅打字/不活动"方案**：
+    /// 只保留打字与活动等待，停手后回到原地休息，不再抽任何活动。旧版靠 JSON 的
+    /// `typing_only:true` 让引擎恒交互——那会让 `wander_wait_sec` 失效，已废止。
+    pub(super) fn activity_weight(&self) -> u64 {
+        self.wander_chance as u64
+            + self.run_chance as u64
+            + self.idle_chance as u64
+            + self.attack_chance as u64
+            + self.hook_chance as u64
+            + self.jump_chance as u64
+            + self.sleep_chance as u64
+    }
+}
+
 impl Default for Behavior {
     fn default() -> Self {
         Self {
@@ -256,13 +279,26 @@ pub(super) fn load(root: &Path, id: &str) -> Behavior {
     } else {
         id
     };
+    if !actions::readable_asset_id(id) {
+        log::warn!("键盘桌宠行为方案名非法（按缺省回落）：{id}");
+        return Behavior::default();
+    }
     let path = root.join("behaviors").join(format!("{id}.json"));
     let Ok(text) = std::fs::read_to_string(path) else {
         return Behavior::default();
     };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) else {
         return Behavior::default();
     };
+    // 极简配方只写权重；其它调度参数继承 based_on 指向的基础方案。
+    let base = if actions::recipe_base(&parsed) == Some("default")
+        || actions::recipe_base(&parsed).is_some()
+    {
+        actions::read_behavior_value(root, actions::recipe_base(&parsed).unwrap_or("default"))
+    } else {
+        None
+    };
+    let v = base.as_ref().unwrap_or(&parsed);
     let get_f = |group: &str, key: &str, default: f64| -> f64 {
         v.get(group)
             .and_then(|g| g.get(key))
@@ -358,13 +394,23 @@ pub(super) fn load_typing_emotion(root: &Path, id: &str) -> TypingEmotion {
         id
     };
     let d = TypingEmotion::default();
+    if !actions::readable_asset_id(id) {
+        log::warn!("键盘桌宠行为方案名非法（按缺省回落 typing_emotion）：{id}");
+        return d;
+    }
     let path = root.join("behaviors").join(format!("{id}.json"));
     let Ok(text) = std::fs::read_to_string(path) else {
         return d;
     };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) else {
         return d;
     };
+    let base = if actions::recipe_base(&parsed).is_some() {
+        actions::read_behavior_value(root, actions::recipe_base(&parsed).unwrap_or("default"))
+    } else {
+        None
+    };
+    let v = base.as_ref().unwrap_or(&parsed);
     let Some(sec) = v.get("typing_emotion") else {
         return d;
     };
@@ -380,12 +426,17 @@ pub(super) fn load_typing_emotion(root: &Path, id: &str) -> TypingEmotion {
     let neighbor_spill = finite(sec.get("neighbor_spill").and_then(|x| x.as_f64()))
         .filter(|n| (0.0..=1.0).contains(n))
         .unwrap_or(d.neighbor_spill);
+    let escalate_min_gap_ms = finite(sec.get("escalate_min_gap_ms").and_then(|x| x.as_f64()))
+        .filter(|n| *n >= 0.0)
+        .unwrap_or(d.escalate_min_gap_ms)
+        .min(3_600_000.0);
 
     // 没有合法 levels 就回退默认表——不要让坏配置把情绪系统整个关掉。
     let Some(arr) = sec.get("levels").and_then(|x| x.as_array()) else {
         return TypingEmotion {
             window_ms,
             cooldown_ms,
+            escalate_min_gap_ms,
             neighbor_spill,
             levels: d.levels,
         };
@@ -446,6 +497,7 @@ pub(super) fn load_typing_emotion(root: &Path, id: &str) -> TypingEmotion {
         return TypingEmotion {
             window_ms,
             cooldown_ms,
+            escalate_min_gap_ms,
             neighbor_spill,
             levels: d.levels,
         };
@@ -453,6 +505,7 @@ pub(super) fn load_typing_emotion(root: &Path, id: &str) -> TypingEmotion {
     TypingEmotion {
         window_ms,
         cooldown_ms,
+        escalate_min_gap_ms,
         neighbor_spill,
         levels,
     }
@@ -535,11 +588,12 @@ mod tests {
     /// 随包 JSON 的 typing_emotion 段能解析出 5 档；缺段/坏值回退默认不 panic。
     #[test]
     fn shipped_typing_emotion_parses_and_bad_falls_back() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
         let te = load_typing_emotion(&root, "");
         assert_eq!(te.levels.len(), 5);
         assert_eq!(te.window_ms, 1000.0);
-        assert_eq!(te.cooldown_ms, 3000.0);
+        assert_eq!(te.cooldown_ms, 10_000.0);
+        assert_eq!(te.escalate_min_gap_ms, 3_000.0);
         assert_eq!(te.neighbor_spill, 0.25, "随包溢出概率 25%");
         let missing = load_typing_emotion(&std::env::temp_dir().join("no-such-behavior-dir"), "x");
         assert_eq!(missing, TypingEmotion::default());
@@ -547,7 +601,7 @@ mod tests {
 
     #[test]
     fn shipped_calm_behavior_loads() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
         let b = load(&root, "");
         assert_eq!(b.wander_range, 90.0);
         assert_eq!(b.walk_speed, 55.0);
@@ -586,7 +640,7 @@ mod tests {
 
     #[test]
     fn shipped_mood_pool_is_slowed_down() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
         let clips = super::super::actions::load(&root, "");
         let moods: Vec<_> = clips
             .iter()
@@ -606,7 +660,7 @@ mod tests {
     /// 不再只有默认锤子。每把武器一个 attack 条目、带 weapon 字段。
     #[test]
     fn shipped_attack_covers_all_six_weapons() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
         let clips = super::super::actions::load(&root, "");
         let weapons: Vec<_> = clips
             .iter()
@@ -631,7 +685,7 @@ mod tests {
     /// 带 tracks.char 摆荡关键帧（甩出→拉回→回弹）+ duration_ms（否则 pose 采样恒末帧不动）。
     #[test]
     fn shipped_hook_has_swing_tracks_and_low_weight() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
         let clips = super::super::actions::load(&root, "");
         let hooks: Vec<_> = clips
             .iter()
@@ -649,6 +703,66 @@ mod tests {
         }
     }
 
+    /// ★ 2026-12-20 加入挥挥手/伸伸懒腰；2026-12-21 升级为「正面坐着」的前置活动：
+    /// 日常必须含 sit-front（idle 抽中→进入正面坐姿 12s），两个手势 trigger=sit_front，
+    /// 只有前坐着才进抽签池；动作本身仍是真实关键帧（挥手圆弧不旋转、懒腰拉伸）。
+    #[test]
+    fn shipped_daily_includes_wave_and_stretch_gestures() {
+        use super::super::actions::{Op, TriggerKind};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard");
+        let clips = super::super::actions::load(&root, "");
+        assert_eq!(clips.len(), 27, "日常应为 6 攻击 + 1 钩锁 + 1 切换武器 + 1 正面坐着 + 2 手势 + 16 定时表情");
+        let sw = clips.iter().find(|c| c.id == "switch-weapon").expect("缺切换武器 switch-weapon");
+        assert!(matches!(sw.op, Some(Op::SwitchWeapon { weapon: None })), "默认换到循环里的下一把");
+        assert!(matches!(sw.trigger.kind, TriggerKind::Idle), "切换武器是普通站立空闲活动");
+        assert_eq!((sw.trigger.weight, sw.trigger.cooldown_ms), (8, 8000.0));
+        let sit = clips.iter().find(|c| c.id == "sit-front").expect("缺正面坐着 sit-front");
+        assert!(matches!(sit.op, Some(Op::SitFront)), "sit-front 必须走 SitFront 前置状态");
+        assert!(matches!(sit.trigger.kind, TriggerKind::Idle), "正面坐着是普通空闲活动");
+        assert_eq!((sit.trigger.weight, sit.trigger.cooldown_ms, sit.duration_ms), (10, 12000.0, 12000.0));
+        let tr = &sit.tracks;
+        assert!(tr.char.is_empty() && tr.body.is_empty() && tr.eyes.is_empty() && tr.foot_back.is_empty() && tr.foot_front.is_empty() && tr.hand_left.is_empty() && tr.hand_right.is_empty(), "前置坐姿不靠关键帧假装，必须是真状态");
+        let wave = clips.iter().find(|c| c.id == "wave").expect("缺挥挥手 wave");
+        assert!(wave.op.is_none(), "挥挥手是纯关键帧小动作");
+        assert!(matches!(wave.trigger.kind, TriggerKind::SitFront), "只有正面坐着时才抽挥挥手");
+        assert_eq!((wave.trigger.weight, wave.trigger.cooldown_ms), (10, 6000.0));
+        assert_eq!(wave.duration_ms, 1500.0);
+        assert_eq!(wave.emote, super::super::emote::Emote::from_name("hearts"));
+        let pts = &wave.tracks.hand_right;
+        assert_eq!(pts.len(), 55, "圆弧挥手 3 周期 × 每周期 18 段 + 收尾点");
+        assert!(pts.iter().all(|k| k.rot == 0.0), "手型朝向不变：全程 rot=0，不做旋转");
+        // 端点：右端（作者静止手位右上方 +26,-28）→左端(-42,-28)；三个完整来回后回右端。
+        for &i in &[0usize, 18, 36, 54] {
+            assert!((pts[i].x - 26.0).abs() < 0.01 && (pts[i].y + 28.0).abs() < 0.01, "右端点 #{i}: {:?}", pts[i]);
+        }
+        for &i in &[9usize, 27, 45] {
+            assert!((pts[i].x + 42.0).abs() < 0.01 && (pts[i].y + 28.0).abs() < 0.01, "左端点 #{i}: {:?}", pts[i]);
+        }
+        let ymin = pts.iter().map(|k| k.y).fold(f32::MAX, f32::min);
+        assert!(ymin <= -49.0 && ymin >= -50.0, "向上拱起约 22px（最高约 -50），实得 {ymin}");
+        assert!(ymin < -28.0 - 20.0, "弧顶必须高于两端点至少 20px");
+        // 等半径圆弧：支点/圆心在弦中点下方，所有关键帧到圆心距离≈半径(≈37.27px)。
+        let radius = 68.0f32 * 68.0 / (8.0 * 22.0) + 11.0;
+        let cx = -8.0f32;
+        let cy = -28.0 + (radius * radius - 34.0 * 34.0).sqrt();
+        let max_dev = pts
+            .iter()
+            .map(|k| ((k.x - cx) * (k.x - cx) + (k.y - cy) * (k.y - cy)).sqrt() - radius)
+            .fold(0.0f32, |a, b| a.max(b.abs()));
+        assert!(max_dev < 0.12, "关键帧应落在同一圆弧上（半径 {radius:.2}，最大偏差 {max_dev:.3}）");
+
+        let stretch = clips.iter().find(|c| c.id == "stretch").expect("缺伸伸懒腰 stretch");
+        assert!(stretch.op.is_none(), "伸伸懒腰是纯关键帧小动作");
+        assert!(matches!(stretch.trigger.kind, TriggerKind::SitFront), "只有正面坐着时才抽伸伸懒腰");
+        assert_eq!((stretch.trigger.weight, stretch.trigger.cooldown_ms), (6, 9000.0));
+        assert_eq!(stretch.duration_ms, 1600.0);
+        assert_eq!(stretch.emote, super::super::emote::Emote::from_name("exclamation"));
+        assert_eq!(stretch.tracks.body.len(), 4, "身体拉伸 4 帧");
+        assert_eq!(stretch.tracks.hand_left.len(), 4, "左手抬起 4 帧");
+        assert_eq!(stretch.tracks.hand_right.len(), 4, "右手抬起 4 帧");
+        assert!(stretch.tracks.hand_left.iter().any(|k| k.y != 0.0), "双手要抬起来");
+    }
+
     #[test]
     fn bad_or_missing_behavior_falls_back_to_default() {
         let root = std::env::temp_dir().join("curseen_behavior_missing");
@@ -657,4 +771,17 @@ mod tests {
             Behavior::default().wander_range
         );
     }
+}
+
+/// 供设置面板校验用户输入的极简配方；真正的解析与动作继承在 actions.rs。
+pub fn validate_recipe(root: &Path, text: &str) -> Result<Vec<String>, String> {
+    actions::validate_recipe(root, text)
+}
+
+/// 校验自定义方案文件名，避免写穿资产目录。
+pub fn validate_recipe_name(name: &str) -> Result<(), String> {
+    if !actions::valid_recipe_id(name) {
+        return Err("方案名只能用英文字母、数字、下划线和连字符，且不超过 64 字".into());
+    }
+    Ok(())
 }

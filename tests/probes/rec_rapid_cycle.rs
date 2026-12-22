@@ -15,7 +15,7 @@
 //! 末尾再补一轮 **MP4 → GIF → MP4 跨类型切换**：GIF 与 MP4 共用同一条采集会话、
 //! 只换封装器，而 `runtime` 层是"串行切换"（桌面复制只有一份），快捷键连按就会撞上。
 //!
-//! 跑：`python build/probe.py run rec_rapid_cycle`
+//! 跑：`python tools/build/probe.py run rec_rapid_cycle`
 
 #![cfg(windows)]
 

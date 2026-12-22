@@ -34,7 +34,7 @@
 //! B/G/R）。没崩但内容错了，判据一样红。
 //!
 //! ```text
-//! python build/probe.py run clip_crash_repro
+//! python tools/build/probe.py run clip_crash_repro
 //! ```
 //!
 //! probe-group: fast

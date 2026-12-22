@@ -15,6 +15,7 @@
 use std::path::PathBuf;
 
 use curseen_ui::core::config::{ParamValue, VirtualKeyboardSettings};
+use curseen_ui::core::paths;
 use curseen_ui::modules::virtual_keyboard::vk_config::{ControlOwner, VkConfig};
 
 /// default 与当前值折成同一种可比字符串：颜色走大写 `#RRGGBBAA`，数值走三位小数。
@@ -28,9 +29,7 @@ fn canon(p: &ParamValue) -> String {
 }
 
 fn main() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets")
-        .join("VirtualKeyboards");
+    let root = paths::keyboard_asset_dir();
     let catalog = curseen_ui::modules::virtual_keyboard::registry::load_catalog(&root);
     let mut entries: Vec<_> = catalog
         .styles

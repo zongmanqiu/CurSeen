@@ -23,7 +23,7 @@
 //! - color 参数额外做「只改 alpha」对照：输出相同即判定脚本忽略了颜色自带透明度。
 //! - 无已知例外：本包不用 `ctx:backdrop_circle`（真抓屏路径），探针环境无盲区。
 //!
-//! 跑法：`python build/probe.py run mfcmouse_param_audit`
+//! 跑法：`python tools/build/probe.py run mfcmouse_param_audit`
 
 #![cfg(windows)]
 

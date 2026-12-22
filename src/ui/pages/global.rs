@@ -106,7 +106,7 @@ use crate::ui::tokens::to_color;
 /// 在设置里看到「截图与贴图」，翻到屏幕页找到的卡片标题也叫「截图与贴图」。名字各写
 /// 一份就会慢慢走偏，所以有 `module_switch_names_match` 测试钉住。
 #[cfg(test)]
-const MODULE_NAMES: [&str; 17] = [
+const MODULE_NAMES: [&str; 16] = [
     // 鼠标页
     "拖尾效果",
     "悬浮标",
@@ -116,7 +116,6 @@ const MODULE_NAMES: [&str; 17] = [
     "击键回显",
     "击键音效",
     "虚拟键盘",
-    "键盘桌宠 - Tee",
     // 屏幕页
     "屏幕标注",
     "画中画放大",
@@ -148,7 +147,6 @@ fn module_switches(m: &PanelModel) -> Vec<(&'static str, Signal<bool>)> {
         ("击键回显", m.enabled_key),
         ("击键音效", m.ksound_enabled),
         ("虚拟键盘", m.vk_enabled),
-        ("键盘桌宠 - Tee", m.keyboard_pet_enabled),
         ("屏幕标注", m.enabled_draw),
         ("画中画放大", m.pip_enabled),
         ("全屏放大", m.fs_enabled),

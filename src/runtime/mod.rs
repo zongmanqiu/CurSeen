@@ -10,6 +10,9 @@ pub mod mem_stats;
 pub mod lua_tool;
 pub mod overlay;
 mod panel;
+/// 帧计数只在测量时编入，见 `Cargo.toml` 的 `probe-metrics` feature。
+#[cfg(feature = "probe-metrics")]
+pub mod probe_metrics;
 mod record;
 pub mod render;
 mod scroll;
@@ -128,6 +131,17 @@ pub static MOUSE_INPUT_NEEDED: AtomicBool = AtomicBool::new(false);
 ///
 /// 读端在桥接线程（`coalesce_policy`），写端在 [`Runtime::sync_input_gate`]。
 pub static MOVE_SAMPLES_NEEDED: AtomicBool = AtomicBool::new(false);
+
+/// ★ 鼠标移动的通道唤醒已被拖尾续帧覆盖（浏览器源 + 拖尾动画）。
+///
+/// 与 [`MOUSE_INPUT_NEEDED`] 不同，这不是“要不要收鼠标”的门，而是发送方式的门：
+/// 读端在输入桥接线程，为真时覆盖期内到达的六类输入（`KeyDown` / `KeyUp` /
+/// `MouseMove` / `MouseDown` / `MouseUp` / `MouseWheel`）全部用
+/// `Sender::send_without_wake` 静默入队，因为覆盖层的 30ms 直播帧已经会消费它们；
+/// 再发 `Waker::wake` 只会把宿主额外推成高帧率。
+/// 写端在 UI 线程的 [`Runtime::sync_input_gate`]；该原子只在“浏览器源活动 +
+/// 拖尾正在动画”时置真，其余情形一律走普通 `send` 唤醒。
+pub static INPUT_WAKE_COVERED_BY_TRAIL: AtomicBool = AtomicBool::new(false);
 
 /// ★ 虚拟键盘的**鼠标按下/抬起**门（新增）。
 ///
@@ -248,6 +262,21 @@ pub struct Runtime {
     /// 引用时才拿得回来），同容量直接重填，省掉每帧一次的分配（30fps × 0.6MB 起步
     /// 的分配流量）；池空（浏览器在用/尺寸变化）时退回正常分配。
     pub(crate) web_frame_reuse: RefCell<Option<Vec<u8>>>,
+    /// 浏览器源与窗口源共用的离屏 GPU 渲染器槽：浏览器源默认启用（`CURSEEN_BROWSER_GPU=0`
+    /// 强制 CPU），窗口源仍需 `CURSEEN_LIVE_WINDOW_GPU=1` 才 opt-in；
+    /// 槽为空时由先启用的那个源惰性创建，两个都启用时共用同一 D3D 设备。
+    /// ★ 未启用的源不得读取/消费/修改本槽（窗口源先启用后，浏览器源若被 `=0` 关闭仍走 CPU）。
+    pub(crate) web_gpu: RefCell<Option<crate::platform::gpu_sprite::GpuOffscreenRenderer>>,
+    /// 浏览器源对 `CURSEEN_BROWSER_GPU` 的判定缓存（首次发布时读一次，`None`=尚未读；
+    /// 未设置默认启用，只有值恰为 `0` 才关闭）。
+    /// 与窗口源的开关分开存，互不可见。
+    web_gpu_opt_in: Cell<Option<bool>>,
+    /// 浏览器源自己的 GPU 失败标记：只让浏览器源回退 CPU 并停止重试，不阻断窗口源。
+    pub(crate) web_gpu_failed: Cell<bool>,
+    /// 窗口源对 `CURSEEN_LIVE_WINDOW_GPU` 的判定缓存（首次绘制时读一次）。
+    live_window_gpu_opt_in: Cell<Option<bool>>,
+    /// 窗口源自己的 GPU 失败标记：只让窗口源回退 CPU 并停止重试，不阻断浏览器源。
+    pub(crate) live_window_gpu_failed: Cell<bool>,
 
     /// ── 键盘桌宠的直播捕获（与虚拟键盘那套完全独立）──
     /// 桌宠自己的第二份绘制指令：只画桌宠，由 `layer/live_window.rs` 渲到
@@ -292,6 +321,12 @@ pub struct Runtime {
     /// 拖尾走自己的采样队列（[`TrailModule::push_sample`]），其余模块在这里逐条消费——
     /// 一帧只喂最后一条事件的话，快速连按会丢按键。
     input_queue: Vec<InputEvent>,
+    /// 最近一次桌面输入的时刻（[`Self::feed`] 入口写入）；`None` = 启动后还没有输入。
+    ///
+    /// 帧门据此做空闲连续动画限速（E5）：有输入后 500ms 内保持原帧率跟手，之后
+    /// `<32ms` 的连续补帧抬到 32ms（约 30fps）。只记录 `feed` 收到的桌面输入：
+    /// 窗口 / 浏览器直播输出不经过 `feed`，不算"有人在操作"。
+    last_input_at: Cell<Option<Instant>>,
     /// 脚本热键名单缓存（config_version 失效）：见 [`Self::script_hotkeys_with_state`]。
     script_hotkeys_cache: std::cell::RefCell<Option<(u64, ScriptHotkeyList)>>,
     /// 虚拟键盘上被鼠标按住的键（见 [`Runtime::vk_pointer_begin`]）。
@@ -600,7 +635,7 @@ impl ModuleEnabled {
             trail: TrailModule::enabled_in(config),
             key: config.key_display.enabled,
             vk: config.virtual_keyboard.enabled,
-            pet: config.keyboard_pet.enabled,
+            pet: config.pet_layer_active(),
             drawing: config.drawing.enabled,
             rec_mp4: config.record.enabled,
             rec_gif: config.gif.enabled,
@@ -700,14 +735,60 @@ impl Runtime {
         }
     }
 
+    /// GPU dev opt-in 值的唯一判定：只有环境变量值恰为 `"1"` 才启用（未设置、空串、
+    /// `"0"`、`"true"` 等一律 CPU）。用于窗口源；浏览器源从默认 GPU 改为显式关闭
+    /// 后走 [`browser_gpu_default_value`]，不共用这里的口径。
+    pub(crate) fn gpu_opt_in_value(value: Option<&str>) -> bool {
+        matches!(value, Some("1"))
+    }
+
+    /// ★ W6：单源 GPU 启用判定。只看**本源自己的** opt-in 与**本源自己的**失败标记；
+    /// `own_failed` 是闭包，未 opt-in 时短路不调用——即"未启用时不得读取自身失败标记"，
+    /// 更不触碰共享渲染器槽或另一个源的状态。
+    /// 浏览器源传 `browser_gpu_requested()` + `web_gpu_failed`；窗口源传
+    /// `live_window_gpu_requested()` + `live_window_gpu_failed`。
+    pub(crate) fn source_gpu_enabled(own_opt_in: bool, own_failed: impl FnOnce() -> bool) -> bool {
+        own_opt_in && !own_failed()
+    }
+
+    /// 浏览器源是否请求了 GPU：只在 `CURSEEN_BROWSER_GPU` 恰为 `"0"` 时关闭，其余
+    /// （未设置、`"1"`、空串等）默认启用；首次发布时读一次并缓存。
+    /// 返回 false 时调用方必须直接走 CPU，不得触碰共享槽或任何失败标记——窗口源可能
+    /// 正开着 GPU 占着那个槽。
+    pub(crate) fn browser_gpu_requested(&self) -> bool {
+        if let Some(on) = self.web_gpu_opt_in.get() {
+            return on;
+        }
+        let on = Self::browser_gpu_default_value(std::env::var("CURSEEN_BROWSER_GPU").ok().as_deref());
+        self.web_gpu_opt_in.set(Some(on));
+        on
+    }
+
+    /// 浏览器源的 GPU 默认值：只有环境变量恰为 `"0"` 才显式关闭（强制 CPU 回退），
+    /// 未设置或其它值都默认启用。与窗口源"只有 1 才开"的保守口径分开，避免默认切换后
+    /// 旧用户把 `CURSEEN_BROWSER_GPU=1` 留着仍能工作，同时提供明确的关闭开关。
+    pub(crate) fn browser_gpu_default_value(value: Option<&str>) -> bool {
+        !matches!(value, Some("0"))
+    }
+
+    /// 窗口源是否请求了 GPU：只看 `CURSEEN_LIVE_WINDOW_GPU`（首次绘制时读一次并缓存）。
+    /// 与浏览器源的开关分开缓存，互不可见。
+    pub(crate) fn live_window_gpu_requested(&self) -> bool {
+        if let Some(on) = self.live_window_gpu_opt_in.get() {
+            return on;
+        }
+        let on = Self::gpu_opt_in_value(std::env::var("CURSEEN_LIVE_WINDOW_GPU").ok().as_deref());
+        self.live_window_gpu_opt_in.set(Some(on));
+        on
+    }
+
     /// ★ 面板信号只在 `PanelModel::from_config` 时读一次配置，之后**不会自己回读**；
     /// 用户从标题栏 × 关掉那扇窗时若只改 `config.live.mode`，面板还停在「独立窗口」——
     /// 那就是用户说的"两边不同步"。`panel` 字段是本模块私有的，回灌只能走这里。
     pub(crate) fn panel_uncheck_live_window(&mut self, target: crate::runtime::layer::LiveTarget) {
         if let Some(model) = self.panel.as_mut() {
-            match target {
-                crate::runtime::layer::LiveTarget::VirtualKeyboard => model.live_mode.set(0),
-                crate::runtime::layer::LiveTarget::KeyboardPet => model.pet_live_mode.set(0),
+            if target == crate::runtime::layer::LiveTarget::VirtualKeyboard {
+                model.live_mode.set(0);
             }
         }
     }
@@ -721,7 +802,7 @@ impl Runtime {
         if let Some(model) = self.panel.as_mut() {
             let sig = match target {
                 crate::runtime::layer::LiveTarget::VirtualKeyboard => &model.live_url,
-                crate::runtime::layer::LiveTarget::KeyboardPet => &model.pet_live_url,
+                crate::runtime::layer::LiveTarget::KeyboardPet => return,
             };
             if sig.get() != url {
                 sig.set(url);
@@ -741,7 +822,7 @@ impl Runtime {
             let s = format!("{w} × {h}");
             let sig = match target {
                 crate::runtime::layer::LiveTarget::VirtualKeyboard => &model.live_out_size,
-                crate::runtime::layer::LiveTarget::KeyboardPet => &model.pet_live_out_size,
+                crate::runtime::layer::LiveTarget::KeyboardPet => return,
             };
             if sig.get() != s {
                 sig.set(s);
@@ -811,12 +892,18 @@ impl Runtime {
             live_draw_list: DrawList::new(),
             live_frame_pending: Cell::new(false),
             live_view: Cell::new((0.0, 0.0)),
+            last_input_at: Cell::new(None),
             web_frames: crate::runtime::layer::web_out::FrameHub::new(),
             web_server: None,
             web_retry_at: None,
             web_text: RefCell::new(None),
             web_last_size: Cell::new((0, 0)),
             web_frame_reuse: RefCell::new(None),
+            web_gpu: RefCell::new(None),
+            web_gpu_opt_in: Cell::new(None),
+            web_gpu_failed: Cell::new(false),
+            live_window_gpu_opt_in: Cell::new(None),
+            live_window_gpu_failed: Cell::new(false),
             pet_live_draw_list: DrawList::new(),
             pet_live_frame_pending: Cell::new(false),
             pet_live_view: Cell::new((0.0, 0.0)),
@@ -1454,24 +1541,12 @@ impl PanelHost for Runtime {
         ) {
             model.live_out_size.set(format!("{w} × {h}"));
         }
-        // 键盘桌宠的浏览器源初值（与虚拟键盘各自独立）。
-        if let Some((w, h)) = crate::runtime::layer::web_out::output_size(
-            self,
-            crate::runtime::layer::LiveTarget::KeyboardPet,
-        ) {
-            model.pet_live_out_size.set(format!("{w} × {h}"));
-        }
         // 「复制地址」用**实际**在用的端口（首选被占时服务会顺延）。
         let url = match self.web_server.as_ref() {
             Some(srv) => format!("http://127.0.0.1:{}/", srv.port()),
             None => self.config.live.browser_url(),
         };
         model.live_url.set(url);
-        let pet_url = match self.pet_web_server.as_ref() {
-            Some(srv) => format!("http://127.0.0.1:{}/", srv.port()),
-            None => self.config.pet_live.browser_url(),
-        };
-        model.pet_live_url.set(pet_url);
         self.panel = Some(model);
         // 面板每次打开都是一套全新的信号，其中可能包含与"当前配置"一致的初值；
         // 清掉脏标记，避免刚打开就白写一次盘。
@@ -1597,7 +1672,7 @@ mod tests {",
     }
 
     /// ★ 用户口径：监听**整个 `assets/`**，不只 `assets/lua`——往
-    /// `MouseTrail/`、`VirtualKeyboards/` 里丢文件也要触发刷新。这里钉住启动时的
+    /// `MouseTrail/`、`Keyboard/` 里丢文件也要触发刷新。这里钉住启动时的
     /// 监听根与标签（避免以后又收窄回 `assets/lua`）。
     #[test]
     fn assets_watch_covers_the_whole_assets_tree() {
@@ -1619,7 +1694,7 @@ mod tests {",
     #[test]
     fn a_script_notice_asks_for_frames_only_while_it_is_visible() {
         let mut cfg = crate::core::config::Config::default();
-        cfg.keyboard_pet.enabled = false; // ★ 出厂默认开桌宠后，"全关"语义要显式关
+        cfg.keyboard_pet.enabled = false; // 显式关掉桌宠类型，钉"全关"语义
         let mut rt = Runtime::new(cfg);
         assert!(!rt.input_needs_frame(), "什么都没开时覆盖层该能 park");
         rt.action_notice("正在运行：2.ocr_text");
@@ -1679,6 +1754,7 @@ mod tests {",
     #[test]
     fn disabling_pet_releases_baked_caches() {
         let mut cfg = Config::default();
+        cfg.virtual_keyboard.enabled = true;
         cfg.keyboard_pet.enabled = true;
         cfg.trail.trail_enabled = true; // 对照组：关桌宠不该波及拖尾
         let mut rt = Runtime::new(cfg);
@@ -2064,6 +2140,82 @@ requires = { \"./tools/x.exe\" }
         ] {
             assert!(arm.contains(needle), "下载开始缺少：{needle}");
         }
+    }
+
+    /// ★ W6：GPU 开关只认值恰为 `"1"` 的环境变量；两个源各读各的变量、各记各的
+    /// 失败，共用渲染器槽不改变"未 opt-in 不得碰槽/失败标记"的约定。
+    #[test]
+    fn gpu_opt_in_and_source_decision_are_isolated_per_source() {
+        assert!(Runtime::gpu_opt_in_value(Some("1")));
+        for other in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("true"),
+            Some("on"),
+            Some(" 1"),
+            Some("1 "),
+            Some("11"),
+            Some("01"),
+        ] {
+            assert!(
+                !Runtime::gpu_opt_in_value(other),
+                "GPU 只认值恰为 \"1\"，{other:?} 不应启用"
+            );
+        }
+
+        // 未 opt-in：直接 CPU，连本源失败标记都不读（闭包不执行）。
+        assert!(!Runtime::source_gpu_enabled(false, || panic!(
+            "未 opt-in 时不得读取自身失败标记"
+        )));
+        // 已 opt-in 且本源未失败 → 可用 GPU；本源失败过 → 只有本源回退 CPU。
+        assert!(Runtime::source_gpu_enabled(true, || false));
+        assert!(!Runtime::source_gpu_enabled(true, || true));
+        // 判定只吃传入的本源状态：另一个源失败不在这个结果里（调用方传的是各自的
+        // `web_gpu_failed` / `live_window_gpu_failed`，字段在 `Runtime` 上分开存）。
+        assert!(Runtime::source_gpu_enabled(true, || false));
+    }
+
+    /// ★ W6：两个源的 opt-in 读取互不串：各读各的环境变量/缓存，只读开关不得创建或
+    /// 消费共享渲染器槽，也不得改动任一方的失败标记。
+    #[test]
+    fn gpu_request_probes_are_independent_and_leave_gpu_state_untouched() {
+        let rt = Runtime::new(crate::core::config::Config::default());
+        let browser_env = std::env::var("CURSEEN_BROWSER_GPU").ok();
+        let window_env = std::env::var("CURSEEN_LIVE_WINDOW_GPU").ok();
+        assert_eq!(
+            rt.browser_gpu_requested(),
+            Runtime::browser_gpu_default_value(browser_env.as_deref())
+        );
+        assert_eq!(
+            rt.live_window_gpu_requested(),
+            Runtime::gpu_opt_in_value(window_env.as_deref())
+        );
+        // 只读开关：共享槽与两源失败标记都原样（未创建设备、未置位）。
+        assert!(rt.web_gpu.borrow().is_none());
+        assert!(!rt.web_gpu_failed.get());
+        assert!(!rt.live_window_gpu_failed.get());
+        // 两个缓存格独立：浏览器源为 true 不会把窗口源也带成 true。
+        rt.web_gpu_opt_in.set(Some(true));
+        rt.live_window_gpu_opt_in.set(Some(false));
+        assert!(rt.browser_gpu_requested());
+        assert!(!rt.live_window_gpu_requested());
+        // 一个源的失败标记不影响另一个源。
+        rt.web_gpu_failed.set(true);
+        assert!(!rt.live_window_gpu_failed.get());
+        rt.live_window_gpu_failed.set(true);
+        assert!(rt.live_window_gpu_failed.get());
+    }
+
+    #[test]
+    fn browser_gpu_is_on_by_default_and_only_zero_opts_out() {
+        for value in [None, Some(""), Some("1"), Some("true"), Some(" 0")] {
+            assert!(Runtime::browser_gpu_default_value(value), "{value:?} 应默认启用");
+        }
+        assert!(!Runtime::browser_gpu_default_value(Some("0")));
+        // 窗口源保持 opt-in，不受浏览器默认值影响。
+        assert!(!Runtime::gpu_opt_in_value(None));
+        assert!(Runtime::gpu_opt_in_value(Some("1")));
     }
 
 

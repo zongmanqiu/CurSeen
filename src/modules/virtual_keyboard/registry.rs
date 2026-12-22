@@ -17,38 +17,38 @@ use super::legacy;
 const BUILTIN_LAYOUTS: &[(&str, &str)] = &[
     (
         "ansi_104",
-        include_str!("../../../assets/VirtualKeyboards/layouts/ansi_104.layout.json"),
+        include_str!("../../../assets/Keyboard/layouts/ansi_104.layout.json"),
     ),
     (
         "ansi_60",
-        include_str!("../../../assets/VirtualKeyboards/layouts/ansi_60.layout.json"),
+        include_str!("../../../assets/Keyboard/layouts/ansi_60.layout.json"),
     ),
 ];
 
 const BUILTIN_STYLES: &[(&str, &str)] = &[
     (
         "curseen_default",
-        include_str!("../../../assets/VirtualKeyboards/styles/curseen_default.style.json"),
+        include_str!("../../../assets/Keyboard/styles/curseen_default.style.json"),
     ),
     (
         "ansi_dual",
-        include_str!("../../../assets/VirtualKeyboards/styles/ansi_dual.style.json"),
+        include_str!("../../../assets/Keyboard/styles/ansi_dual.style.json"),
     ),
     (
         "kb_double",
-        include_str!("../../../assets/VirtualKeyboards/styles/kb_double.style.json"),
+        include_str!("../../../assets/Keyboard/styles/kb_double.style.json"),
     ),
     (
         "kiosk_dark",
-        include_str!("../../../assets/VirtualKeyboards/styles/kiosk_dark.style.json"),
+        include_str!("../../../assets/Keyboard/styles/kiosk_dark.style.json"),
     ),
     (
         "vhand_dark",
-        include_str!("../../../assets/VirtualKeyboards/styles/vhand_dark.style.json"),
+        include_str!("../../../assets/Keyboard/styles/vhand_dark.style.json"),
     ),
     (
         "zh_light",
-        include_str!("../../../assets/VirtualKeyboards/styles/zh_light.style.json"),
+        include_str!("../../../assets/Keyboard/styles/zh_light.style.json"),
     ),
 ];
 

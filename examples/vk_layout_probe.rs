@@ -4,7 +4,7 @@
 //! **生产同一个 DrawList** → 生产翻译层 `translate_offset` → `DibTarget` →
 //! 预乘合成 → PNG。绕开窗口与输入，只读资产，不改系统状态。
 //!
-//! 用途：把 assets/VirtualKeyboards 里指定布局 + 风格渲染成 PNG，肉眼验收
+//! 用途：把 assets/Keyboard 里指定布局 + 风格渲染成 PNG，肉眼验收
 //! "键帽是否变形 / 图例是否被遮挡"。
 //!
 //! 跑法（cwd 必须是 `main/`，资产按相对路径解析）：

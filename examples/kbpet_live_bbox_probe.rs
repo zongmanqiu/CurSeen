@@ -85,10 +85,12 @@ fn main() {
     pet.offset_x_pct = 0.0;
     pet.offset_y_pct = 0.0;
 
-    let cfg = Config {
+    let mut cfg = Config {
         keyboard_pet: pet,
         ..Default::default()
     };
+    // ★ 2026-12-16 键盘合并：桌宠是「键盘 + Tee 桌宠」类型，键盘总开关不开整层不画。
+    cfg.virtual_keyboard.enabled = true;
     let pcfg = cfg.keyboard_pet.clone();
 
     let mut module = KeyboardPetModule::new(&cfg);
@@ -103,7 +105,7 @@ fn main() {
     }
 
     // ── 反解 dest ────────────────────────────────────────────────────
-    let Some(cb) = module.content_bounds(&pcfg) else {
+    let Some(cb) = module.content_bounds(&cfg) else {
         println!("✗ content_bounds 返回 None：皮肤没加载，探针无法继续。");
         return;
     };
@@ -196,7 +198,7 @@ fn main() {
         module.tick(&tick(t_ms), &cfg, &None);
         let f = render(&mut module, &cfg, &mut buf, &mut engine, win);
         // 信封稳定性：同一配置下不应该随帧变化（否则窗子/浏览器源会反复改尺寸）。
-        let env = module.live_content_bounds(&pcfg);
+        let env = module.live_content_bounds(&cfg);
         match env0 {
             None => env0 = env,
             Some(a) if env != Some(a) => env_drift += 1,
@@ -238,7 +240,7 @@ fn main() {
 
     // ── 新实现：直播专用紧致信封（`live_content_bounds`）──
     let live = module
-        .live_content_bounds(&pcfg)
+        .live_content_bounds(&cfg)
         .expect("有皮肤时必须给出直播信封");
     println!();
     println!(

@@ -34,12 +34,16 @@ pub use defaults::{
 };
 pub use sections::{
     default_card_expanded, default_keyboard_pet_width_pct, default_pet_live, AudioRecordSettings, ButtonRippleCfg,
-    ButtonSoundCfg, ClipPanelGeom, ClipSettings, DrawingHotkeys, DrawingSettings, GeneralSettings,
+    ButtonSoundCfg, BubblePlacement, ClipPanelGeom, ClipSettings, DrawingHotkeys, DrawingSettings, GeneralSettings,
     GlobalSettings, HotkeySettings, KeyDisplaySettings, KeyboardPetSettings, LiveLayerSettings,
-    LiveMode, MagnifierFullscreenSettings, MagnifierPipSettings, NoteSettings, OverlaySettings,
+    LiveMode, MagnifierFullscreenSettings, MagnifierPipSettings, MouseReactionMode, NoteSettings,
+    OverlaySettings,
     ParamValue, Pen, RecordSettings, ScreenshotSettings, TimerSettings, TrailDetail, TrailSettings,
     UiSettings, VirtualKeyboardSettings, CARD_IDS, CLIP_ENTRIES_LABELS, CLIP_ENTRIES_VALUES,
     FULLSCREEN_ZOOM_MAX, FULLSCREEN_ZOOM_MIN, KEYBOARD_PET_DEFAULT_KEY_RADIUS,
+    KEYBOARD_PET_JELLY_SPEED_RANGE,
+    KEYBOARD_PET_BUBBLE_MAX_DEFAULT, KEYBOARD_PET_BUBBLE_MAX_RANGE,
+    KEYBOARD_PET_DESKMAT_FILL_DEFAULT, KEYBOARD_PET_DESKMAT_FILL_LEGACY,
     KEYBOARD_PET_KEY_FONT_RATIO_DEFAULT, NOTE_ALPHA_MAX,
     NOTE_ALPHA_MIN, NOTE_FONT_MAX, NOTE_FONT_MIN, PIP_PANEL_MAX, PIP_PANEL_MIN, PIP_ZOOM_MAX,
     PIP_ZOOM_MIN, TIMER_DURATION_MAX, TIMER_DURATION_MIN, TIMER_FONT_MAX, TIMER_FONT_MIN,
@@ -178,6 +182,14 @@ pub struct Config {
     /// 恒 false 时不写盘（避免"打开面板零操作也改配置"）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resolution_order_v2: bool,
+    /// ★ 一次性迁移标记：虚拟键盘 + 键盘桌宠已合并为**唯一键盘**——旧配置里
+    /// 桌宠启用时的布局/视角/板级参数在 JSON 层搬进 `virtual_keyboard.*`，只做一次。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unified_keyboard_v1: bool,
+    /// 二次迁移：桌宠是键盘的呈现类型，不再是独立开关——旧配置「桌宠开、虚拟键盘关」
+    /// 自动抬成「键盘开 + 桌宠类型」，之后总开关由用户控制（不再反复改写）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unified_keyboard_v2: bool,
 }
 
 impl Config {
@@ -1057,36 +1069,355 @@ mod tests {
         );
     }
 
-    /// 键盘页结构（二）：**一张父卡「虚拟键盘」+ 三张固定子卡「基础 / 工具 / 直播捕获」**。
-    /// 父卡装开关 + 布局下拉；风格分组卡由所选风格的 `roles` 动态生成，不占 `CARD_IDS`
-    /// （否则风格作者每加一个角色就要改一次程序）。
-    ///
-    /// 这条同时是上一版错误结构的防回归锁（曾拆成「窗口 / 方案配置」两张父卡 + 六张子卡，
-    /// 又曾把「显示 / 颜色」拆成两张按字段类型划的卡）。
+    /// 桌布缺省 = 完全透明（2026-12-22 用户口径）：不画桌布，也不再塞一个出厂色。
     #[test]
-    fn virtual_keyboard_cards_are_one_parent_plus_three() {
+    fn default_config_has_transparent_deskmat() {
+        let cfg = Config::default();
+        assert_eq!(cfg.keyboard_pet.deskmat_fill, "", "缺省桌布色应为空串（= 不画）");
+        assert!(!cfg.keyboard_pet.deskmat_enabled, "缺省桌布开关应为关闭");
+    }
+
+    /// ★ 用户显式选过的旧出厂色 `#20242C70` 在 load 的 JSON 迁移后必须原样保留：
+    /// 重启不许把一个用户自己挑的颜色悄悄改成 `#20242CB0`。
+    #[test]
+    fn explicit_legacy_deskmat_color_is_not_rewritten_on_load() {
+        let mut v =
+            serde_json::json!({"keyboard_pet": {"deskmat_fill": KEYBOARD_PET_DESKMAT_FILL_LEGACY}});
+        // 直接跑 load 用的整条迁移链（纯 JSON 层，不读磁盘、不依赖 HOME）：
+        // 手工重放单个迁移会漏掉后来加回链里的迁移（migrate_deskmat_alpha 就是这样回潮的）。
+        Config::migrate_json(&mut v);
+        let cfg: Config = serde_json::from_value(v).expect("迁移后的 JSON 应能读成 Config");
+        assert_eq!(
+            cfg.keyboard_pet.deskmat_fill, KEYBOARD_PET_DESKMAT_FILL_LEGACY,
+            "用户显式配置的桌布色不得被 load 迁移改写"
+        );
+    }
+
+    /// 键盘页结构：合并后的**统一「键盘」父卡**——共享工具 / 键盘风格 / 直播捕获，
+    /// 下挂虚拟键盘与键盘桌宠两个独立壳（各有开关，可同时开）；桌宠专属卡片留在
+    /// 桌宠壳内。旧的「虚拟键盘」「键盘桌宠」两张并列父卡及其旧 id 已退役。
+    #[test]
+    fn migrate_unified_keyboard_moves_pet_board_when_pet_enabled() {
+        let mut v = serde_json::json!({
+            "keyboard_pet": {
+                "enabled": true,
+                "layout": "game",
+                "view_rot_x": 12.0,
+                "view_rot_y": -8.0,
+                "view_rot_z": 3.0,
+                "margin": 120
+            },
+            "virtual_keyboard": {
+                "layout": "ansi_104",
+                "view_rot_x": 0.0,
+                "view_rot_y": 0.0,
+                "view_rot_z": 0.0
+            }
+        });
+        assert!(Config::migrate_unified_keyboard(&mut v));
+        assert_eq!(v["virtual_keyboard"]["layout"], "game");
+        assert_eq!(v["virtual_keyboard"]["view_rot_x"], 12.0);
+        assert_eq!(v["virtual_keyboard"]["view_rot_y"], -8.0);
+        assert_eq!(v["virtual_keyboard"]["view_rot_z"], 3.0);
+        assert_eq!(
+            v["virtual_keyboard"]["legacy_margin_px"], 120,
+            "旧桌宠 margin 必须落到独立字段，绘制端才能按屏幕边消费"
+        );
+        assert!(!Config::migrate_unified_keyboard(&mut v), "幂等：再迁一次无改动");
+        // 桌宠未启用时不动统一键盘配置。
+        let mut off = serde_json::json!({
+            "keyboard_pet": { "enabled": false, "layout": "game" },
+            "virtual_keyboard": { "layout": "ansi_104" }
+        });
+        assert!(!Config::migrate_unified_keyboard(&mut off));
+        assert_eq!(off["virtual_keyboard"]["layout"], "ansi_104");
+    }
+
+    /// `plate_*` 是旧版桌宠从未落过盘的键名：迁移表不许把它们搬进统一键盘。
+    /// 搬了就是凭空给 `virtual_keyboard` 写 opacity/highlight/press_sink/scale，
+    /// 覆盖用户真正设置过的值。
+    #[test]
+    fn migrate_unified_keyboard_ignores_never_existing_plate_keys() {
+        let mut v = serde_json::json!({
+            "keyboard_pet": {
+                "enabled": true,
+                "plate_opacity": 0.5,
+                "plate_highlight": true,
+                "plate_press_sink": 2.0,
+                "plate_scale": 1.5
+            },
+            "virtual_keyboard": { "opacity": 0.9, "scale": 1.1 }
+        });
+        assert!(
+            !Config::migrate_unified_keyboard(&mut v),
+            "只含从未存在的 plate_* 键时应无改动"
+        );
+        assert_eq!(v["virtual_keyboard"]["opacity"], 0.9);
+        assert_eq!(v["virtual_keyboard"]["scale"], 1.1);
+        assert!(v["virtual_keyboard"].get("highlight").is_none());
+        assert!(v["virtual_keyboard"].get("press_sink").is_none());
+    }
+
+    /// ★ P1-1：2.4.0 里**只启用虚拟键盘**时，`layout:"game"` 是「大鼠标」；现在
+    /// `game` 是「小鼠标」，旧值必须改写成 `game_large`，布局参数桶整桶跟随。
+    /// 旧实现只在桌宠启用时迁字段，这条路径完全没动，参数还会按新 `game` 解释。
+    #[test]
+    fn migrate_unified_keyboard_vk_only_game_becomes_game_large() {
+        let mut v = serde_json::json!({
+            "keyboard_pet": { "enabled": false },
+            "virtual_keyboard": {
+                "layout": "game",
+                "params": {
+                    "game": { "defaults.keySize": 44 },
+                    "ansi_104": { "defaults.keySize": 20 }
+                }
+            }
+        });
+        assert!(Config::migrate_unified_keyboard(&mut v));
+        assert_eq!(v["virtual_keyboard"]["layout"], "game_large");
+        assert_eq!(
+            v["virtual_keyboard"]["params"]["game_large"]["defaults.keySize"], 44,
+            "旧 game 参数桶必须整桶迁到 game_large"
+        );
+        assert!(
+            v["virtual_keyboard"]["params"].get("game").is_none(),
+            "迁走后的旧桶不该留在 game 名下"
+        );
+        assert_eq!(
+            v["virtual_keyboard"]["params"]["ansi_104"]["defaults.keySize"], 20,
+            "其它布局的桶不许被顺手改掉"
+        );
+        // 幂等：再迁一次无改动（真实加载另由 unified_keyboard_v1 标记锁住）。
+        assert!(!Config::migrate_unified_keyboard(&mut v), "第二次迁移必须无改动");
+        assert_eq!(v["virtual_keyboard"]["layout"], "game_large");
+    }
+
+    /// P1-1 的反向守卫：桌宠启用时旧 `game` 本来就是小鼠标，必须仍是 `game`，
+    /// 不能套用 VK-only 的 `game → game_large` 规则。
+    #[test]
+    fn migrate_unified_keyboard_pet_game_stays_small_mouse() {
+        let mut v = serde_json::json!({
+            "keyboard_pet": { "enabled": true, "layout": "game" },
+            "virtual_keyboard": {
+                "layout": "ansi_104",
+                "params": { "game": { "defaults.keySize": 44 } }
+            }
+        });
+        assert!(Config::migrate_unified_keyboard(&mut v));
+        assert_eq!(
+            v["virtual_keyboard"]["layout"], "game",
+            "桌宠路径的 game 是小鼠标，不得改写成 game_large"
+        );
+        assert_eq!(
+            v["virtual_keyboard"]["params"]["game"]["defaults.keySize"], 44,
+            "桌宠路径不迁参数桶"
+        );
+    }
+
+    /// P1-1：目标桶已存在时不许覆盖（用户在新 `game_large` 上调过的值优先），
+    /// 旧桶也不许放回活跃 `game`——那正是小鼠标会读到的大鼠标参数。
+    #[test]
+    fn migrate_unified_keyboard_does_not_overwrite_existing_game_large_params() {
+        let mut v = serde_json::json!({
+            "virtual_keyboard": {
+                "layout": "game",
+                "params": {
+                    "game": { "defaults.keySize": 44 },
+                    "game_large": { "defaults.keySize": 55 }
+                }
+            }
+        });
+        assert!(Config::migrate_unified_keyboard(&mut v), "布局本身仍要迁移");
+        assert_eq!(v["virtual_keyboard"]["layout"], "game_large");
+        assert_eq!(
+            v["virtual_keyboard"]["params"]["game_large"]["defaults.keySize"], 55,
+            "已有 game_large 桶必须原样保留，不许被旧桶覆盖"
+        );
+        assert!(
+            v["virtual_keyboard"]["params"].get("game").is_none(),
+            "冲突时旧桶不得放回活跃 game（会被新小鼠标误用）"
+        );
+        assert_eq!(
+            v["virtual_keyboard"]["params"]["game.legacy"]["defaults.keySize"], 44,
+            "旧桶必须隔离保留，供用户手工取回"
+        );
+    }
+
+    /// ★ 审查项 7：桌宠启用且旧 VK 也是 `game`（2.4.0 = 大鼠标）时，统一后活跃
+    /// `game` 是桌宠的小鼠标；旧 VK 的 `params["game"]` 是大鼠标参数，必须迁到
+    /// `game_large`，否则会被新小鼠标整桶误用。
+    #[test]
+    fn migrate_unified_keyboard_pet_game_moves_legacy_vk_params_to_game_large() {
+        let mut v = serde_json::json!({
+            "keyboard_pet": { "enabled": true, "layout": "game" },
+            "virtual_keyboard": {
+                "layout": "game",
+                "params": {
+                    "game": { "defaults.keySize": 44 },
+                    "ansi_104": { "defaults.keySize": 20 }
+                }
+            }
+        });
+        assert!(Config::migrate_unified_keyboard(&mut v));
+        assert_eq!(
+            v["virtual_keyboard"]["layout"], "game",
+            "新 active 是桌宠的小鼠标 game"
+        );
+        assert_eq!(
+            v["virtual_keyboard"]["params"]["game_large"]["defaults.keySize"], 44,
+            "2.4.0 的 VK game 桶是大鼠标参数，必须迁到 game_large"
+        );
+        assert!(
+            v["virtual_keyboard"]["params"].get("game").is_none(),
+            "旧大鼠标桶不得留在活跃 game 名下（会被小鼠标误用）"
+        );
+        assert_eq!(
+            v["virtual_keyboard"]["params"]["ansi_104"]["defaults.keySize"], 20,
+            "其它布局的桶不许被顺手改掉"
+        );
+        assert!(!Config::migrate_unified_keyboard(&mut v), "幂等：第二次无改动");
+    }
+
+    /// ★ 审查项 7：桌宠路径下若 `game_large` 已有（用户在新布局上调过），保留新桶，
+    /// 旧大鼠标桶隔离为 `game.legacy`，绝不覆盖、也绝不放回活跃 `game`。
+    #[test]
+    fn migrate_unified_keyboard_pet_game_isolates_conflicting_legacy_params() {
+        let mut v = serde_json::json!({
+            "keyboard_pet": { "enabled": true, "layout": "game" },
+            "virtual_keyboard": {
+                "layout": "game",
+                "params": {
+                    "game": { "defaults.keySize": 44 },
+                    "game_large": { "defaults.keySize": 55 }
+                }
+            }
+        });
+        assert!(Config::migrate_unified_keyboard(&mut v));
+        assert_eq!(
+            v["virtual_keyboard"]["layout"], "game",
+            "新 active 仍是桌宠的小鼠标 game"
+        );
+        assert_eq!(
+            v["virtual_keyboard"]["params"]["game_large"]["defaults.keySize"], 55,
+            "已有 game_large 桶必须原样保留"
+        );
+        assert!(
+            v["virtual_keyboard"]["params"].get("game").is_none(),
+            "冲突时旧桶不得放回活跃 game"
+        );
+        assert_eq!(
+            v["virtual_keyboard"]["params"]["game.legacy"]["defaults.keySize"], 44,
+            "旧桶必须隔离保留"
+        );
+        assert!(!Config::migrate_unified_keyboard(&mut v), "幂等：第二次无改动");
+    }
+
+    /// H5：旧桌宠的角落位置在统一键盘迁移后必须保住。旧版只有桌宠可见
+    /// （`virtual_keyboard.enabled=false`），定位读的是 `keyboard_pet.placement`；
+    /// 新版只读 `virtual_keyboard.placement`，不搬就变成只写不读的遗留键。
+    #[test]
+    fn task4a2_h5_legacy_pet_placement_migrates_to_unified_keyboard() {
+        let mut v = serde_json::json!({
+            "keyboard_pet": { "enabled": true, "placement": "top_left", "margin": 120 },
+            "virtual_keyboard": { "enabled": false }
+        });
+        assert!(Config::migrate_unified_keyboard(&mut v));
+        assert_eq!(
+            v["virtual_keyboard"]["placement"], "top_left",
+            "旧桌宠角落必须写进统一键盘的 placement"
+        );
+    }
+
+    /// ★ 新装配置必须带齐一次性迁移标记：缺 `unified_keyboard_v1` 时第二次启动会把
+    /// 用户刚选的 `game`（小鼠标）当 2.4.0 的旧语义迁成 `game_large`；缺 v2 时
+    /// 「只选桌宠类型、没开键盘」会被误抬成键盘开。
+    #[test]
+    fn fresh_default_marks_all_one_shot_migrations_done() {
+        let cfg = Config::fresh_default();
+        assert!(cfg.color_hex_v2, "颜色串标记");
+        assert!(cfg.resolution_order_v2, "分辨率档顺序标记");
+        assert!(cfg.unified_keyboard_v1, "统一键盘字段迁移标记");
+        assert!(cfg.unified_keyboard_v2, "统一键盘类型迁移标记");
+    }
+
+    /// 新装 → 用户在面板选 `game` 小鼠标 → 保存 → 下一次启动重走 JSON 迁移链，
+    /// 布局必须仍是 `game`。同一份 JSON 去掉 v1 标记就是老配置，迁移必须生效
+    /// （反证：证明这条测试真的盯着迁移，而不是永远成立）。
+    #[test]
+    fn fresh_install_game_layout_survives_reload() {
+        let mut v = serde_json::to_value(Config::fresh_default()).expect("出厂配置可序列化");
+        v["virtual_keyboard"]["layout"] = serde_json::json!("game");
+        Config::migrate_json(&mut v);
+        let cfg: Config = serde_json::from_value(v.clone()).expect("迁移后仍是合法配置");
+        assert_eq!(
+            cfg.virtual_keyboard.layout, "game",
+            "新装选的 game 不得被当旧口径迁走"
+        );
+
+        let mut legacy = serde_json::to_value(Config::default()).expect("默认配置可序列化");
+        legacy["virtual_keyboard"]["layout"] = serde_json::json!("game");
+        Config::migrate_json(&mut legacy);
+        assert_eq!(
+            legacy["virtual_keyboard"]["layout"], "game_large",
+            "反证：无标记的老配置仍须迁移（2.4.0 的 game 是大鼠标）"
+        );
+    }
+
+    /// 新装（v2 标记已在）里用户只启用桌宠类型：键盘总开关必须保持用户选择。
+    #[test]
+    fn fresh_install_v2_migration_does_not_raise_keyboard() {
+        let mut fresh = Config::fresh_default();
+        fresh.keyboard_pet.enabled = true;
+        fresh.virtual_keyboard.enabled = false;
+        assert!(!Config::migrate_unified_keyboard_v2(&mut fresh));
+        assert!(!fresh.virtual_keyboard.enabled, "新装不得被误抬键盘总开关");
+
+        // 老配置（无标记）仍按原口径抬开：旧版桌宠是独立开关。
+        let mut legacy = Config::default();
+        legacy.keyboard_pet.enabled = true;
+        legacy.virtual_keyboard.enabled = false;
+        assert!(Config::migrate_unified_keyboard_v2(&mut legacy));
+        assert!(legacy.virtual_keyboard.enabled);
+        assert!(legacy.unified_keyboard_v2);
+    }
+
+    #[test]
+    fn keyboard_page_unified_parent_with_shared_and_shells() {
         for id in [
-            "virtual_keyboard",
-            "virtual_keyboard.basic",
-            "virtual_keyboard.layout_studio",
-            "virtual_keyboard.live",
+            "keyboard",
+            "keyboard.tools",
+            "keyboard.style",
+            "keyboard.layout",
+            "keyboard.place",
+            "keyboard.view",
+            "keyboard.live",
+            "keyboard.tee",
+            "keyboard_pet.parts",
+            "keyboard_pet.appearance",
+            "keyboard_pet.bubble",
         ] {
             assert!(CARD_IDS.contains(&id), "CARD_IDS 缺少 {id}");
         }
         for id in [
-            "virtual_keyboard.pos",
-            "virtual_keyboard.window",
-            "virtual_keyboard.look",
-            "virtual_keyboard.color",
-            "virtual_keyboard.scheme",
-            "virtual_keyboard.scheme_color",
-            "virtual_keyboard.size",
+            "virtual_keyboard",
+            "virtual_keyboard.basic",
+            "virtual_keyboard.style",
+            "virtual_keyboard.layout_studio",
+            "virtual_keyboard.live",
+            "keyboard_pet",
+            "keyboard_pet.style",
+            "keyboard_pet.live",
+            "keyboard_pet.asset_download",
+            "keyboard.virtual_keyboard",
+            "keyboard.keyboard_pet",
+            "keyboard_pet.plate",
+            "keyboard_pet.position",
         ] {
             assert!(!CARD_IDS.contains(&id), "{id} 已废弃，不该再出现");
         }
         assert!(
-            !default_card_expanded("virtual_keyboard"),
-            "「虚拟键盘」父卡出厂折叠（全部卡片默认收起）"
+            !default_card_expanded("keyboard"),
+            "「键盘」父卡出厂折叠（全部卡片默认收起）"
         );
     }
 
@@ -1123,28 +1454,18 @@ mod tests {
         assert!(!cfg.ui.expanded.is_empty(), "作废键应被原样保留");
     }
 
-    /// 键盘页的卡片总数：**2 张功能父卡 + 6 张子卡 = 8**（击键回显 3 张、虚拟键盘 3 张）。
-    ///
-    /// 单看上面两条用例，漏掉一张卡、或多插一张卡都不会被抓住（它们只断言"该在的在"）。
-    /// 这条从**数量与集合**侧收紧：父卡 2 张，固定子卡数与各自的参数面一一对应 ——
-    /// 「击键回显」三张（位置 / 显示 / 颜色）、「虚拟键盘」三张（基础 / 工具 / 直播捕获）；
-    /// 风格分组卡是动态的，不在这里。
-    /// 键盘桌宠的「直播捕获」子卡展开 id 必须在表内（`m.expand("keyboard_pet.live")`），
-    /// 否则展开信号落到共享的 `no_expand`，子卡永远收起。
+    /// 键盘页的卡片集合：击键回显三子卡 + 统一「键盘」父卡及其共享卡/两壳/桌宠子卡。
     #[test]
-    fn keyboard_pet_live_subcard_id_is_registered() {
-        assert!(
-            CARD_IDS.contains(&"keyboard_pet.live"),
-            "CARD_IDS 缺少 keyboard_pet.live（桌宠直播捕获子卡的展开 id）"
-        );
-    }
-
-    #[test]
-    fn keyboard_page_has_two_parents_with_three_and_three_subcards() {
+    fn keyboard_page_has_unified_parent_and_expected_subcards() {
         let mut page: Vec<&str> = CARD_IDS
             .iter()
             .copied()
-            .filter(|id| id.starts_with("key_display") || id.starts_with("virtual_keyboard"))
+            .filter(|id| {
+                id.starts_with("key_display")
+                    || id.starts_with("keyboard.")
+                    || id.starts_with("keyboard_pet.")
+                    || *id == "keyboard"
+            })
             .collect();
         page.sort_unstable();
         assert_eq!(
@@ -1154,20 +1475,25 @@ mod tests {
                 "key_display.color",
                 "key_display.display",
                 "key_display.pos",
-                "virtual_keyboard",
-                "virtual_keyboard.basic",
-                "virtual_keyboard.layout_studio",
-                "virtual_keyboard.live",
+                "keyboard",
+                "keyboard.layout",
+                "keyboard.live",
+                "keyboard.place",
+                "keyboard.style",
+                "keyboard.tee",
+                "keyboard.tools",
+                "keyboard.view",
+                "keyboard_pet.appearance",
+                "keyboard_pet.bubble",
+                "keyboard_pet.parts",
             ],
-            "键盘页卡片集合变了：应为 2 张父卡 + 6 张固定子卡（3 + 3）"
+            "键盘页卡片集合变了：应为击键回显父卡+3子卡，以及统一键盘父卡+共享卡/两壳/桌宠子卡"
         );
-        for (parent, want) in [("key_display", 3usize), ("virtual_keyboard", 3usize)] {
-            let kids = page
-                .iter()
-                .filter(|id| id.starts_with(&format!("{parent}.")))
-                .count();
-            assert_eq!(kids, want, "「{parent}」应有 {want} 张子卡，实为 {kids}");
-        }
+        let kids = page.iter().filter(|id| id.starts_with("keyboard.")).count();
+        assert_eq!(
+            kids, 7,
+            "「虚拟键盘」父卡应有 7 张子卡（工具/直播/布局外观/位置窗口/3D视角/风格/Tee桌宠）"
+        );
     }
 
     /// 屏幕页抓取录制三卡的卡片结构：**3 张顶层卡（截图与贴图 / GIF录制 / 视频录制）**，
@@ -2241,11 +2567,13 @@ mod tests {
         let cfg: Config = serde_json::from_str(r#"{"trail":{},"keyboard_pet":{}}"#).unwrap();
         assert_eq!(cfg.trail.cursor_arc, TrailSettings::default().cursor_arc);
         assert_eq!(cfg.trail.cursor_arc, 5);
-        assert_eq!(
-            cfg.keyboard_pet.key_radius,
-            crate::core::config::KeyboardPetSettings::default().key_radius
-        );
-        assert_eq!(cfg.keyboard_pet.key_radius, -1.0);
+        // 2026-12-14 键帽配色字段（key_radius 等）已随"跟随 vk 风格"移除；
+        // 老配置里的同名键由 serde 静默忽略——留一条旧配置读取不报错的钉子。
+        let legacy: Config = serde_json::from_str(
+            r##"{"keyboard_pet":{"key_radius":0.3,"key_fill":"#FFFFFF","style":"midnight"}}"##,
+        )
+        .unwrap();
+        assert_eq!(legacy.keyboard_pet, KeyboardPetSettings::default());
     }
 
     #[test]
@@ -2507,7 +2835,7 @@ mod tests {
     /// 这一组是"打开就用、不用调"的观感，散在十来个 `default_vk_*` 函数里，
     /// 改一处就会悄悄偏离定档 —— 逐项钉住，谁改谁知道。
     ///
-    /// ★ 圆角必须**同时**钉 `assets/VirtualKeyboards/styles/curseen_default.style.json`
+    /// ★ 圆角必须**同时**钉 `assets/Keyboard/styles/curseen_default.style.json`
     /// 的 `tokens.radius`（圆角归风格，见 `default_vk_corner_radius`），
     /// 只改一处等于没改。
     #[test]

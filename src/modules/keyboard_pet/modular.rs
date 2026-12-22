@@ -20,6 +20,7 @@ use std::rc::Rc;
 use crate::core::image::RgbaBitmap;
 
 use super::hand3d::{self, FootRest, RestSpec};
+use super::keyboard::KeyboardPetStyle;
 use super::{PartImage, PartsSkin};
 
 /// 0.6 标清图集的一格边长。DDNet 0.7 UHD 的格宽可能是 360，但**渲染口径不跟着变**：
@@ -571,14 +572,9 @@ pub(super) struct SkinIds<'a> {
     pub skin: &'a str,
     pub layout: &'a str,
     pub hue: f32,
-    /// UI 键盘风格卡片的值（空串 = 用内建默认；圆角负数 = 未设置、0 = 直角）。
-    pub key_fill: &'a str,
-    pub key_fill_pressed: &'a str,
-    pub key_border: &'a str,
-    pub key_text: &'a str,
-    pub frame_fill: &'a str,
-    pub key_radius: f32,
-    pub key_font_ratio: f32,
+    /// 键帽配色：**已从 vk 风格体系解析好**（见 [`super::style::resolve`]），
+    /// 布局选 bundle 时随 bundle 内嵌风格。测试注入用 `KeyboardPetStyle::builtin()`。
+    pub style: KeyboardPetStyle,
     /// 紧凑键盘样式：只影响几何缩放，不改变布局数据本身。
     pub compact: bool,
     /// 键帽大小（画布 px，6~72，出厂 24）：直接定义每格尺寸，见 `PetBoard::load`。
@@ -613,11 +609,14 @@ fn load_inner(
     keep_standalone_eyes: bool,
 ) -> Result<Option<PartsSkin>, String> {
     let idstr = ids.skin;
+    if !super::actions::readable_asset_id(idstr) {
+        return Ok(None);
+    }
     let skin_png = root.join("skins").join(format!("{idstr}.png"));
     if !skin_png.exists() {
         return Ok(None);
     }
-    // 皮肤只认 PNG：布局来自虚拟键盘目录（`VirtualKeyboards/layouts/`），
+    // 皮肤只认 PNG：布局来自虚拟键盘目录（`Keyboard/layouts/`），
     // 不再要求桌宠目录里有同名布局——"丢一张 PNG 就能用"因此才成立。
     let raw = super::load_file(&skin_png)?;
 
@@ -821,59 +820,10 @@ fn load_inner(
         })
     };
 
-    // 键盘配色来自 UI 卡片（写 config），不再是文件资产。空值 → 内建默认。
-    let style = {
-        use serde_json::json;
-        let mut roles = serde_json::Map::new();
-        let mut key_idle = serde_json::Map::new();
-        if !ids.key_fill.is_empty() {
-            key_idle.insert("fill".into(), json!(ids.key_fill));
-        }
-        // 圆角语义：负数 = 未设置（回落内建默认），0 = 直角（真写 0）。
-        if ids.key_radius >= 0.0 {
-            key_idle.insert("radius".into(), json!(ids.key_radius));
-        }
-        if ids.key_font_ratio > 0.0 {
-            key_idle.insert("font_ratio".into(), json!(ids.key_font_ratio));
-        }
-        if !ids.key_border.is_empty() {
-            key_idle.insert("border".into(), json!(ids.key_border));
-        }
-        // 键帽文字色：idle 写入，pressed 经 `field()` 的 role.state→idle 回落自动继承。
-        if !ids.key_text.is_empty() {
-            key_idle.insert("text".into(), json!(ids.key_text));
-        }
-        if !key_idle.is_empty() {
-            roles.insert("key".into(), json!({ "idle": key_idle }));
-        }
-        let mut key_pressed = serde_json::Map::new();
-        if !ids.key_fill_pressed.is_empty() {
-            key_pressed.insert("fill".into(), json!(ids.key_fill_pressed));
-        }
-        // ★ 描边色两态同源：按下时描边色与 idle 一致（键鼠统一）。
-        if !ids.key_border.is_empty() {
-            key_pressed.insert("border".into(), json!(ids.key_border));
-        }
-        if let Some(k) = roles.get_mut("key") {
-            if let Some(obj) = k.as_object_mut() {
-                obj.insert("pressed".into(), json!(key_pressed));
-            }
-        } else if !key_pressed.is_empty() {
-            roles.insert("key".into(), json!({ "pressed": key_pressed }));
-        }
-        if !ids.frame_fill.is_empty() {
-            roles.insert(
-                "frame".into(),
-                json!({ "idle": { "fill": ids.frame_fill } }),
-            );
-        }
-        if roles.is_empty() {
-            super::keyboard::KeyboardPetStyle::builtin()
-        } else {
-            super::keyboard::KeyboardPetStyle::from_json(json!({ "roles": roles }))
-        }
-    };
-    // 键盘板：直接消费虚拟键盘的布局（`VirtualKeyboards/layouts/`）。布局失败时
+    // 键帽配色已由 mod.rs 从 vk 风格体系解析好（`style::resolve`），这里直接用；
+    // 布局选 bundle 时风格随 bundle 内嵌样式（与 vk 行为一致）。
+    let style = ids.style.clone();
+    // 键盘板：直接消费虚拟键盘的布局（`Keyboard/layouts/`）。布局失败时
     // 仍然保留人物（空布局 = 只有人物），不让一张坏 JSON 把整个桌宠拖没。
     let kb_layout = match super::board::PetBoard::load(
         ids.layout,
@@ -898,7 +848,6 @@ fn load_inner(
 
     Ok(Some(PartsSkin {
         canvas,
-        body_fill: super::pet_util::alpha_fill_h(&body_bmp),
         body,
         eyes,
         eyes_pair,
@@ -1098,7 +1047,7 @@ mod defringe_tests {
             CUT_HAND_FILL, CUT_HAND_OUTLINE, EYE_BAKE, HAND_BAKE,
         };
         use std::path::Path;
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/KeyboardPet/skins");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Keyboard/skins");
         let pairs = [
             (CUT_BODY_FILL, CUT_BODY_OUTLINE, (BODY_BAKE, BODY_BAKE), "body"),
             (CUT_HAND_FILL, CUT_HAND_OUTLINE, (HAND_BAKE, HAND_BAKE), "hand"),

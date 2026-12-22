@@ -14,8 +14,9 @@
 //! 与 `update/`（版本检查 / 下载）各自用自己的超时参数调 [`agent`]。
 
 use std::io::{Read, Write};
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// 构造一个 HTTP 客户端（带全局超时）。**全仓唯一的构造点。**
 ///
@@ -109,8 +110,8 @@ pub fn post_json(url: &str, headers: &[(String, String)], body: &str) -> (i64, S
     }
 }
 
-/// 流式下载到文件：先写 `<dest>.partial`，成功后再**原子改名**；任何中途失败都删掉半成品。
-/// 返回落盘字节数。
+/// 流式下载到文件：先写目标同目录的唯一临时文件，成功后再**原子改名**；
+/// 任何中途失败都只删掉本次的半成品。返回落盘字节数。
 ///
 /// 这一份是**全仓唯一的流式下载实现**（从 `update/downloader` 搬来并参数化）：
 /// 更新包与脚本的 `ext:download` 都走它——分块读写（不把整包堆进内存）、
@@ -145,14 +146,8 @@ pub fn download_to_file_with_agent<F: FnMut(u64, u64)>(
     dest: &Path,
     headers: &[(String, String)],
     max_bytes: u64,
-    mut on_progress: F,
+    on_progress: F,
 ) -> Result<u64, String> {
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("创建下载目录失败: {e}"))?;
-    }
-    let partial = dest.with_extension("partial");
-    let _ = std::fs::remove_file(&partial);
-
     let mut req = agent.get(url);
     for (k, v) in headers {
         req = req.header(k.as_str(), v.as_str());
@@ -160,47 +155,99 @@ pub fn download_to_file_with_agent<F: FnMut(u64, u64)>(
     // 这里只给"连接这一层"的上下文；"下载失败"的外层前缀由调用方加，避免出现
     // 「下载失败：下载失败: …」这种重复（更新页与商店各自有自己的动作名）。
     let mut resp = req.call().map_err(|e| format!("连接失败: {e}"))?;
+    stream_body_to_file(resp.body_mut(), dest, max_bytes, on_progress)
+}
+
+/// 把响应体流式写入 `dest`：每次下载在目标同目录建唯一临时文件，成功后原子改名，
+/// 任何中途失败都只删掉自己的临时文件。返回落盘字节数。
+///
+/// 需要自己处理重定向的调用方（更新包下载）在拿到最终响应后也走这里，落盘纪律只写一遍。
+pub fn stream_body_to_file<F: FnMut(u64, u64)>(
+    body: &mut ureq::Body,
+    dest: &Path,
+    max_bytes: u64,
+    on_progress: F,
+) -> Result<u64, String> {
     // `content_length()` 在分块传输/gzip 下可能为 None，那时退化成"未知总量"。
-    let total = resp.body().content_length().unwrap_or(0);
-    let mut reader = resp.body_mut().with_config().limit(max_bytes).reader();
-    let mut file = std::fs::File::create(&partial).map_err(|e| format!("创建临时文件失败: {e}"))?;
+    let total = body.content_length().unwrap_or(0);
+    let mut reader = body.with_config().limit(max_bytes).reader();
+    write_stream_to_path(&mut reader, total, dest, on_progress)
+}
+
+/// 本次下载专用的临时文件路径（目标同目录，保证原子 rename 不跨卷）。
+/// 固定 `<dest>.partial` 会让并发/重复下载相互覆盖并清理对方的半成品，故每次取新名。
+fn unique_temp_path(dest: &Path) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    for _ in 0..64 {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = dir.join(format!(".curseen-dl-{pid}-{seq}-{nanos}.part"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!(".curseen-dl-{pid}-{seq}-{nanos}.part"))
+}
+
+/// 成功改名后清空路径，其余任何返回路径（含提前 Err）都只清理自己这一个临时文件。
+struct TempGuard(PathBuf);
+
+impl Drop for TempGuard {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+}
+
+fn write_stream_to_path<R: Read, F: FnMut(u64, u64)>(
+    reader: &mut R,
+    total: u64,
+    dest: &Path,
+    mut on_progress: F,
+) -> Result<u64, String> {
+    if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建下载目录失败: {e}"))?;
+    }
+    let mut guard = TempGuard(unique_temp_path(dest));
+    let mut file =
+        std::fs::File::create(&guard.0).map_err(|e| format!("创建临时文件失败: {e}"))?;
     let mut buf = vec![0u8; CHUNK];
     let mut received = 0u64;
     loop {
-        let n = reader.read(&mut buf).map_err(|e| {
-            let _ = std::fs::remove_file(&partial);
-            format!("读取响应失败: {e}")
-        })?;
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("读取响应失败: {e}"))?;
         if n == 0 {
             break;
         }
         if let Err(e) = file.write_all(&buf[..n]) {
-            let _ = std::fs::remove_file(&partial);
             return Err(format!("写入临时文件失败: {e}"));
         }
         received += n as u64;
         on_progress(received, total);
     }
     if let Err(e) = file.flush() {
-        let _ = std::fs::remove_file(&partial);
         return Err(format!("写入临时文件失败: {e}"));
     }
     drop(file);
     if received == 0 {
-        let _ = std::fs::remove_file(&partial);
         return Err("下载内容为空".to_string());
     }
     // 服务端给了 Content-Length 就校验：对不上说明传输被截断。
     if total != 0 && received != total {
-        let _ = std::fs::remove_file(&partial);
         return Err(format!(
             "下载不完整: 收到 {received} 字节 / 期望 {total} 字节"
         ));
     }
-    std::fs::rename(&partial, dest).map_err(|e| {
-        let _ = std::fs::remove_file(&partial);
-        format!("保存下载文件失败: {e}")
-    })?;
+    std::fs::rename(&guard.0, dest).map_err(|e| format!("保存下载文件失败: {e}"))?;
+    guard.0.clear();
     Ok(received)
 }
 
@@ -238,3 +285,119 @@ pub const SCRIPT_DOWNLOAD_MAX: u64 = 512 * 1024 * 1024;
 
 /// 默认 UA：与更新包同一串（有些站点直接拒绝 ureq 的默认 UA）。
 pub const DEFAULT_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) CurSeen/2.0";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(tag: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "curseen_http_{tag}_{}_{}_{}",
+                std::process::id(),
+                nanos,
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn temp_path_is_unique_per_dest_and_call() {
+        let dir = TestDir::new("unique");
+        let a = dir.path().join("a.bin");
+        let b = dir.path().join("b.bin");
+        let p1 = unique_temp_path(&a);
+        let p2 = unique_temp_path(&a);
+        assert_eq!(p1.parent(), a.parent(), "临时文件必须与目标同目录");
+        assert_ne!(p1, p2, "同一目标重复调用必须给不同临时路径");
+        assert_ne!(p1, unique_temp_path(&b));
+        assert_ne!(p1.extension().and_then(|s| s.to_str()), Some("partial"));
+    }
+
+    #[test]
+    fn stream_write_commits_and_leaves_legacy_partial_untouched() {
+        let dir = TestDir::new("commit");
+        let dest = dir.path().join("out.bin");
+        let legacy = dest.with_extension("partial");
+        std::fs::write(&legacy, b"stale").unwrap();
+
+        let mut reader = io::Cursor::new(b"hello world".to_vec());
+        let mut progress = Vec::new();
+        let written = write_stream_to_path(&mut reader, 11, &dest, |got, total| {
+            progress.push((got, total));
+        })
+        .unwrap();
+
+        assert_eq!(written, 11);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"hello world");
+        assert_eq!(progress, vec![(11, 11)]);
+        assert_eq!(std::fs::read(&legacy).unwrap(), b"stale", "旧 partial 不该被碰");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            2,
+            "只应留下目标与旧 partial，无本轮临时文件"
+        );
+    }
+
+    struct FailingReader;
+
+    impl Read for FailingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("模拟读取失败"))
+        }
+    }
+
+    #[test]
+    fn stream_write_failure_cleans_only_own_temp() {
+        let dir = TestDir::new("fail");
+        let dest = dir.path().join("out.bin");
+        let legacy = dest.with_extension("partial");
+        std::fs::write(&legacy, b"stale").unwrap();
+
+        let err = write_stream_to_path(&mut FailingReader, 10, &dest, |_, _| {}).unwrap_err();
+        assert!(err.contains("读取响应失败"), "错误须带操作上下文: {err}");
+        assert!(!dest.exists(), "失败不得产出目标文件");
+        assert_eq!(std::fs::read(&legacy).unwrap(), b"stale", "旧 partial 不该被删");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "本轮临时文件必须清理"
+        );
+    }
+
+    #[test]
+    fn stream_write_rename_failure_cleans_own_temp() {
+        let dir = TestDir::new("rename");
+        let dest = dir.path().join("already_a_dir");
+        std::fs::create_dir(&dest).unwrap();
+        let mut reader = io::Cursor::new(b"payload".to_vec());
+        let err = write_stream_to_path(&mut reader, 7, &dest, |_, _| {}).unwrap_err();
+        assert!(err.contains("保存下载文件失败"), "错误须带操作上下文: {err}");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "改名失败也要删自己的临时文件"
+        );
+    }
+}

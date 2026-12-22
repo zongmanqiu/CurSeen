@@ -56,12 +56,12 @@ fn live_env_is_tighter_than_overlay_bounds_but_covers_dest() {
     let mut m = module_with_board(&cfg);
     draw_once(&mut m, &cfg);
 
-    let dest = m.dest_rect(&cfg.keyboard_pet);
+    let dest = m.dest_rect(&cfg);
     let live = m
-        .live_content_bounds(&cfg.keyboard_pet)
+        .live_content_bounds(&cfg)
         .expect("有皮肤时必须给出直播信封");
     let overlay = m
-        .content_bounds(&cfg.keyboard_pet)
+        .content_bounds(&cfg)
         .expect("有皮肤时必须给出覆盖层矩形");
 
     let (lx, ly) = (live.x as f32, live.y as f32);
@@ -91,7 +91,7 @@ fn live_env_is_stable_across_frames() {
     let cfg = enabled_config();
     let mut m = module_with_board(&cfg);
     draw_once(&mut m, &cfg);
-    let first = m.live_content_bounds(&cfg.keyboard_pet).expect("信封");
+    let first = m.live_content_bounds(&cfg).expect("信封");
 
     for ms in [16.0f32, 33.0, 120.0, 400.0, 900.0, 1500.0] {
         let t = Tick {
@@ -103,7 +103,7 @@ fn live_env_is_stable_across_frames() {
         m.tick(&t, &cfg, &None);
         draw_once(&mut m, &cfg);
         assert_eq!(
-            m.live_content_bounds(&cfg.keyboard_pet),
+            m.live_content_bounds(&cfg),
             Some(first),
             "直播信封必须与帧时刻无关（否则窗子会抖）：ms={ms}"
         );
@@ -122,8 +122,8 @@ fn live_env_grows_upward_when_bubble_column_overflows() {
     let measure = |cfg: &Config| -> (ScreenRect, f32) {
         let mut m = module_with_board(cfg);
         draw_once(&mut m, cfg);
-        let dest = m.dest_rect(&cfg.keyboard_pet);
-        let live = m.live_content_bounds(&cfg.keyboard_pet).expect("信封");
+        let dest = m.dest_rect(&cfg);
+        let live = m.live_content_bounds(&cfg).expect("信封");
         (live, dest.y)
     };
     let (small, small_dest_y) = measure(&small_cfg);
@@ -156,8 +156,66 @@ fn live_env_falls_back_to_overlay_bounds_before_first_draw() {
     let cfg = enabled_config();
     let m = module_with_board(&cfg);
     assert_eq!(
-        m.live_content_bounds(&cfg.keyboard_pet),
-        m.content_bounds(&cfg.keyboard_pet),
+        m.live_content_bounds(&cfg),
+        m.content_bounds(&cfg),
         "首帧之前必须退回覆盖层矩形（宁可大也不裁）"
     );
+}
+
+/// ★ M2：直播取景必须包住桌布的**四个**投影角。
+///
+/// 透视 + 俯仰/偏航下左上、右下不再是极值（另两角会探出去）；旧实现只投这两角，
+/// 直播画幅就会裁掉桌布边缘。这里按同一视角独立投影四角，逐个核对它们都在
+/// `live_content_bounds` 内。
+#[test]
+fn live_env_contains_all_four_projected_deskmat_corners() {
+    use crate::modules::virtual_keyboard::projection::{Projection, View};
+    let mut cfg = enabled_config();
+    cfg.virtual_keyboard.view_rot_x = 20.0;
+    cfg.virtual_keyboard.view_rot_y = 45.0;
+    // 出厂桌布已改为透明；本用例验的正是桌布四角，必须显式打开。
+    cfg.keyboard_pet.deskmat_enabled = true;
+    if cfg.keyboard_pet.deskmat_fill.trim().is_empty() {
+        cfg.keyboard_pet.deskmat_fill =
+            crate::core::config::KEYBOARD_PET_DESKMAT_FILL_DEFAULT.to_string();
+    }
+    let mut m = module_with_board(&cfg);
+    m.action.set(KeyboardPetAction::Type); // 键盘可见，桌布才在绘制/取景里
+    draw_once(&mut m, &cfg);
+
+    let dest = m.dest_rect(&cfg);
+    let live = m.live_content_bounds(&cfg).expect("画过必有信封");
+    let skin = m.skin.as_ref().expect("皮肤");
+    let kb = skin.kb_layout.as_ref().expect("键盘板");
+    let scene = (skin.scene.0 as f32, skin.scene.1 as f32);
+    let kb_x = (scene.0 - kb.width) / 2.0;
+    let kb_y = scene.1 - kb.height - super::KB_BOTTOM_PAD;
+    let extra = kb.width.min(kb.height) * 0.05;
+    let proj = Projection::fit(
+        View {
+            rot_x: 20.0,
+            rot_y: 45.0,
+            rot_z: 0.0,
+        },
+        scene,
+        dest,
+    );
+    let (rx1, ry1) = ((live.x + live.w) as f32, (live.y + live.h) as f32);
+    for (name, (x, y)) in [
+        ("左上", (kb_x - extra, kb_y - extra)),
+        ("右上", (kb_x + kb.width + extra, kb_y - extra)),
+        ("右下", (kb_x + kb.width + extra, kb_y + kb.height + extra)),
+        ("左下", (kb_x - extra, kb_y + kb.height + extra)),
+    ] {
+        let q = proj.project(x, y);
+        assert!(
+            q.x >= live.x as f32 - 0.5
+                && q.x <= rx1 + 0.5
+                && q.y >= live.y as f32 - 0.5
+                && q.y <= ry1 + 0.5,
+            "桌布{name}角 ({x:.1},{y:.1}) 投影到 ({:.1},{:.1}) 落在直播信封 {live:?} 之外（会被裁）",
+            q.x,
+            q.y
+        );
+    }
 }

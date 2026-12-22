@@ -54,13 +54,16 @@
 //! 事，最小化不碰开关、也不自动弹回来。代价照实说：最小化的窗按平台规则捕获软件拿不到
 //! （OBS 排 `IsIconic`），直播端那时是空的——这是用户自己的选择，不是我们要替他纠正的误操作。
 
+use crate::platform::gpu_sprite::GpuOffscreenRenderer;
 use crate::runtime::layer::LiveTarget;
 use crate::runtime::Runtime;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windui::core::{EventCtx, Widget};
 use windui::geometry::Rect;
 use windui::prelude::*;
+use windui::render::image::{Fit, Image as WImage};
 use windui::render::Canvas;
 use windui::text::TextEngine;
 
@@ -73,7 +76,10 @@ pub const LIVE_TITLE: &str = "CurSeen 虚拟键盘";
 pub const PET_LIVE_TITLE: &str = "CurSeen 键盘桌宠 - Tee";
 
 /// 对账节拍（也是呈现上限：约 30fps）。
-pub(crate) const LIVE_POLL_MS: u64 = 33;
+///
+/// 不能取 33：Win32 定时器粒度为 15.6ms 时，33 常落到 47ms（约 21fps）；
+/// 30ms 落在 windui 的 `HIRES_MAX_MS=32` 以内，可由 1ms 高精度定时器保到 30fps。
+pub(crate) const LIVE_POLL_MS: u64 = 30;
 
 /// 一扇直播捕获窗的全部**建窗参数**。`x/y` 是"窗现在应该在哪"，其余任何一项变了都要重建窗。
 ///
@@ -149,7 +155,7 @@ fn shape_of(rt: &Runtime, target: LiveTarget) -> Option<Shape> {
     })
 }
 
-/// 开 / 关 / 改形状对账（挂在覆盖层的 33ms 轮询上，`gif_bar` 的 sync 同族）。
+/// 开 / 关 / 改形状对账（挂在覆盖层的 30ms 轮询上，`gif_bar` 的 sync 同族）。
 ///
 /// 本函数**不再**驱动重绘：出不出帧由覆盖层那一侧的帧门决定（生产侧脏标记见
 /// `frame.rs::render()`），这里只负责窗的存在性与它的样式挂载。
@@ -337,6 +343,9 @@ fn open_live_window(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, target: LiveT
             // 进画面；② 它会挡住自己那一块的鼠标（想拦得少一点就把它拖到不碍事处）。
             .resizable(false)
             .position(sh.x, sh.y)
+            // ★ CurSeen 补丁 106：直播窗不走 App::channel，且由 live_beat_once 按需失效；
+            // 退出通道唤醒广播，免得每条后台消息都把它整窗重画一次。
+            .wake_on_channel(false)
             .bg(windui::geometry::Color::rgba(
                 sh.bg[0], sh.bg[1], sh.bg[2], 255,
             ))
@@ -344,11 +353,51 @@ fn open_live_window(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>, target: LiveT
     );
 }
 
+/// 窗口源 GPU 失败只提示一次（跨窗也限频）；错误细节足够定位，重复刷日志没有新信息。
+static WINDOW_GPU_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// 与 windui `geometry::round_half_up` 同口径：`f32::round` 对负半数向 −∞ 偏，需校正。
+fn round_half_up(v: f32) -> f32 {
+    let r = v.round();
+    if r - v == -0.5 {
+        r + 1.0
+    } else {
+        r
+    }
+}
+
+/// 窗口源 GPU 离屏目标的物理像素尺寸：四边取整方式与 windui `Rect::scaled` 一致，
+/// 使目标尺寸 == `draw_image(bounds, Fit::Physical)` 的物理 dst 尺寸（差 1px 就退出
+/// 1:1 纯 blit 快路）。空 bounds / 非有限 dpi 返回 `None`，由调用方直接走 CPU。
+fn gpu_target_size(bounds: Rect, display_dpi: f32) -> Option<(u32, u32)> {
+    if !display_dpi.is_finite() || display_dpi <= 0.0 {
+        return None;
+    }
+    if bounds.w <= 0 || bounds.h <= 0 {
+        return None;
+    }
+    let x0 = round_half_up(bounds.x as f32 * display_dpi);
+    let y0 = round_half_up(bounds.y as f32 * display_dpi);
+    let x1 = round_half_up(bounds.right() as f32 * display_dpi);
+    let y1 = round_half_up(bounds.bottom() as f32 * display_dpi);
+    let w = x1 - x0;
+    let h = y1 - y0;
+    // f32 在 2^32 附近已无法精确表示 u32 上界；越过即拒绝，交给 CPU 分支。
+    const U32_LIMIT: f32 = 4_294_967_296.0;
+    if w < 1.0 || h < 1.0 || w >= U32_LIMIT || h >= U32_LIMIT {
+        return None;
+    }
+    Some((w as u32, h as u32))
+}
+
 /// 直播画布：把 `live_draw_list` 经与桌面覆盖层同一条渲染路径画出来。
 struct LiveCanvas {
     runtime: Rc<RefCell<Runtime>>,
     dpi: f32,
     target: LiveTarget,
+    /// GPU 回读缓冲跨帧复用；`WImage::from_rgba` 每帧仍要再复制+预乘一遍
+    /// （windui 公开 API 没有"预乘像素直接建 Image"的入口，这是过渡实现的代价）。
+    gpu_rgba: RefCell<Vec<u8>>,
 }
 
 impl LiveCanvas {
@@ -361,7 +410,88 @@ impl LiveCanvas {
                 1.0
             },
             target,
+            gpu_rgba: RefCell::new(Vec::new()),
         }
+    }
+
+    /// 窗口源 GPU 仅 dev opt-in：`CURSEEN_LIVE_WINDOW_GPU=1`；默认仍是 CPU。
+    ///
+    /// ★ W6：开关（`live_window_gpu_opt_in`）与失败标记（`live_window_gpu_failed`）都
+    /// 归窗口源自己，存在 `Runtime` 上；浏览器源默认启用 GPU、用 `CURSEEN_BROWSER_GPU=0`
+    /// 关闭，它的开关和 `web_gpu_failed` 与窗口源无关。两个都启用时唯一共享的是
+    /// `Runtime.web_gpu` 渲染器槽；本窗失败只置自己的标记并清掉失效槽，不阻断浏览器源（反之亦然）。
+    fn wants_gpu(&self, rt: &Runtime) -> bool {
+        Runtime::source_gpu_enabled(rt.live_window_gpu_requested(), || {
+            rt.live_window_gpu_failed.get()
+        })
+    }
+
+    /// GPU 路径：离屏渲染 → 回读 RGBA → `WImage::from_rgba` → `Canvas::draw_image(Fit::Physical)`。
+    ///
+    /// 这是**过渡呈现**：GPU 只接管 DrawList 光栅化；回读之后仍要走一次整帧 CPU 复制/
+    /// 预乘与 windui 软光栅 blit（公开 Canvas API 不能直接提交预乘 Pixmap）。
+    /// 不透明色键底清屏（α=1）使 GPU 输出 α 恒为 1（SourceOver/Plus 的 α 混合都是
+    /// ONE/INV_SRC_ALPHA，目标 α=1 保持 1），所以 `from_rgba` 的预乘在这里是恒等变换，
+    /// 不会二次预乘/边缘发暗；若将来改成透明底清屏，必须先换预乘直入的呈现路径。
+    fn paint_via_gpu(
+        &self,
+        rt: &Runtime,
+        canvas: &mut dyn Canvas,
+        bounds: Rect,
+        bg: [u8; 4],
+        display_dpi: f32,
+        target_size: (u32, u32),
+    ) -> Result<(), String> {
+        let (target_w, target_h) = target_size;
+        let world_dpi = self.dpi;
+        // 世界 → 本窗逻辑：与 CPU 分支 `translate_offset(draw, canvas, 1/self.dpi,
+        // -vx/self.dpi, -vy/self.dpi)` 同一换算；再由 render_with_view 按 display_dpi
+        // 换算到物理像素（与 windui Canvas 把逻辑 bounds 物理化同源）。
+        let scale = 1.0 / world_dpi;
+        let (vx, vy) = rt.live_view_for(self.target).get();
+        let draw_list = rt.live_draw_list_for(self.target);
+        let clear = [
+            bg[0] as f32 / 255.0,
+            bg[1] as f32 / 255.0,
+            bg[2] as f32 / 255.0,
+            1.0,
+        ];
+        let image = {
+            let mut slot = rt.web_gpu.borrow_mut();
+            if slot.is_none() {
+                let renderer = GpuOffscreenRenderer::new()
+                    .map_err(|e| format!("初始化 GpuOffscreenRenderer 失败：{e}"))?;
+                *slot = Some(renderer);
+                log::info!(
+                    "直播捕获窗：窗口源 GPU 离屏已启用（物理目标 {}×{}，display_dpi={:.2}，world_dpi={:.2}）",
+                    target_w,
+                    target_h,
+                    display_dpi,
+                    world_dpi
+                );
+            }
+            let renderer = slot
+                .as_mut()
+                .ok_or_else(|| "Runtime.web_gpu 槽为空".to_string())?;
+            let mut rgba = self.gpu_rgba.borrow_mut();
+            renderer
+                .render_with_view(
+                    draw_list,
+                    &mut rgba,
+                    (target_w, target_h),
+                    display_dpi,
+                    scale,
+                    (vx, vy),
+                    clear,
+                )
+                .map_err(|e| format!("GPU 离屏渲染失败：{e}"))?;
+            WImage::from_rgba(target_w, target_h, &rgba)
+                .map_err(|e| format!("GPU 回读转 WImage 失败：{e}"))?
+        };
+        // Fit::Physical：1 图片像素 = 1 物理像素、整数落点纯 blit；目标物理尺寸与
+        // bounds.scaled(display_dpi) 一致，不经过缩放重采样。
+        canvas.draw_image(&image, bounds, Fit::Physical, 0.0, 1.0);
+        Ok(())
     }
 }
 
@@ -379,16 +509,44 @@ impl Widget for LiveCanvas {
         canvas: &mut dyn Canvas,
         _style: &Style,
     ) {
+        #[cfg(feature = "probe-metrics")]
+        crate::runtime::probe_metrics::count_live_window_paint();
+        let bg = {
+            let rt = self.runtime.borrow();
+            self.target.settings(&rt).bg
+        };
+        // ★ 窗口源 GPU（T2，dev opt-in）：只有 `CURSEEN_LIVE_WINDOW_GPU=1` 且窗口源尚未
+        // 失败时才尝试，默认保持原 CPU 路径。GPU 自己完成不透明色键清屏与 DrawList
+        // 光栅化，成功时不再走下面的 clear + 底色填充（避免 CPU 再整窗填一遍，视觉相同）。
+        // 开关/失败只看窗口源自己的状态；未启用时不读失败标记、不碰共享槽。
+        let display_dpi = canvas.dpi_scale();
+        if let Some(target_size) = gpu_target_size(bounds, display_dpi) {
+            let rt = self.runtime.borrow();
+            if self.wants_gpu(&rt) {
+                match self.paint_via_gpu(&rt, canvas, bounds, bg, display_dpi, target_size) {
+                    Ok(()) => return,
+                    Err(err) => {
+                        // 只标记窗口源自身失败并清掉可能已失效的共享槽（若槽里是浏览器源
+                        // 刚建好的 renderer 而窗口侧渲染失败，清槽让浏览器源下次按自己的
+                        // 开关重建）；不改 `web_gpu_failed`，浏览器源不受阻断。
+                        rt.live_window_gpu_failed.set(true);
+                        *rt.web_gpu.borrow_mut() = None;
+                        drop(rt);
+                        if !WINDOW_GPU_WARNED.swap(true, Ordering::Relaxed) {
+                            log::warn!(
+                                "直播捕获窗：GPU 路径失败，已回退 CPU（本会话窗口源不再重试 GPU）：{err}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
         canvas.clear_rect(0.0, 0.0, bounds.w as f32, bounds.h as f32);
         // ★ 抠图色底（用户实测）：clear 是**透明**，而独立窗口是非分层窗、
         // alpha 通道被直接压成黑——窗口捕获抓到的底永远是黑，「抠图色」于是只对
         // 浏览器源生效。先用抠图色填满客户区再画键帽：透明区露出的就是抠图色，
         // 窗口捕获一样可以直接色键（`Window::bg` 的窗底色在 D2D 全覆盖下不可见，
         // 保留它只是句柄层面的兜底）。透明度也尊重配置（默认不透明）。
-        let bg = {
-            let rt = self.runtime.borrow();
-            self.target.settings(&rt).bg
-        };
         canvas.fill_rect(
             0.0,
             0.0,
@@ -437,5 +595,22 @@ mod tests {
             b.h
         );
         assert_ne!((a.w, a.h), (b.w, b.h), "窗口宽高必须按实际键盘走");
+    }
+
+    /// GPU 离屏目标必须与 windui `Rect::scaled` 的物理 dst 同尺寸（1:1 纯 blit 的前提）。
+    #[test]
+    fn window_gpu_target_size_follows_canvas_dpi_and_rounding() {
+        let bounds = Rect::new(0, 0, 104, 41);
+        assert_eq!(gpu_target_size(bounds, 1.0), Some((104, 41)));
+        assert_eq!(gpu_target_size(bounds, 1.5), Some((156, 62)), "61.5 → 62");
+        assert_eq!(gpu_target_size(bounds, 2.0), Some((208, 82)));
+        // 非零起点按四边取整（与 Rect::scaled 的 x1 - x0 同口径）。
+        let shifted = Rect::new(1, 1, 3, 3);
+        assert_eq!(gpu_target_size(shifted, 1.5), Some((4, 4)));
+        // 非法/空尺寸不进入 GPU 路径（保持 CPU 回退且不污染失败标记）。
+        assert_eq!(gpu_target_size(bounds, 0.0), None);
+        assert_eq!(gpu_target_size(bounds, f32::NAN), None);
+        assert_eq!(gpu_target_size(Rect::new(0, 0, 0, 41), 1.5), None);
+        assert_eq!(gpu_target_size(Rect::new(0, 0, 104, 0), 2.0), None);
     }
 }

@@ -59,7 +59,7 @@ fn layouter_html_fixtures_all_pass() {
     let root = repo_root();
     let dir = root.join("main/tests/fixtures/vk_html");
     assert!(dir.is_dir(), "夹具目录不存在：{}", dir.display());
-    let html = root.join("main/assets/VirtualKeyboards/虚拟键鼠布局器.html");
+    let html = root.join("main/assets/Keyboard/虚拟键鼠布局器.html");
     assert!(html.is_file(), "随包布局器 HTML 不存在：{}", html.display());
 
     let mut ran = 0usize;
@@ -87,4 +87,66 @@ fn layouter_html_fixtures_all_pass() {
         ran += 1;
     }
     assert_eq!(ran, FIXTURES.len(), "夹具没跑全");
+}
+
+/// DDNet 资源页必须能脱离 CurSeen 单独打开：无宿主会话时零端口探测；有注入会话才带令牌走代理。
+#[test]
+fn ddnet_standalone_fixture_all_pass() {
+    let Some(version) = node() else {
+        println!("SKIPPED DDNet 独立运行判据：本机没有 node，未测试");
+        return;
+    };
+    let root = repo_root();
+    let fixture = root.join("main/tests/fixtures/vk_html/ddnet_standalone.js");
+    let html = root.join("main/assets/Keyboard/DDNet.html");
+    let out = Command::new("node")
+        .arg(&fixture)
+        .env("CURSEEN_DDNET_HTML", &html)
+        .output()
+        .unwrap_or_else(|e| panic!("{} 起不来：{e}", fixture.display()));
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let oks = stdout.lines().filter(|l| l.starts_with("OK")).count();
+    let failed: Vec<&str> = stdout.lines().filter(|l| l.starts_with("FAIL")).collect();
+    assert!(
+        out.status.success() && failed.is_empty() && stdout.contains("ALL PASS"),
+        "DDNet 独立运行判据未通过（node {version}）：{failed:?}\n{stdout}"
+    );
+    assert!(oks >= 12, "DDNet 独立运行判据只跑了 {oks} 条，夹具可能没执行完");
+    println!("PASS ddnet_standalone: {oks} 条断言");
+}
+
+/// 两把随包 HTML 都是自包含单文件：无外链脚本/样式/同目录资源，也不携带会话令牌。
+#[test]
+fn shipped_html_tools_are_self_contained_single_files() {
+    let root = repo_root();
+    for name in ["虚拟键鼠布局器.html", "DDNet.html"] {
+        let p = root.join("main/assets/Keyboard").join(name);
+        let html = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("读 {} 失败：{e}", p.display()));
+        for bad in ["<script src", "<link rel=\"stylesheet\"", "<link href", "src=\"assets/", "src=\"Keyboard/"] {
+            assert!(!html.to_ascii_lowercase().contains(&bad.to_ascii_lowercase()), "{name} 仍依赖外部本地资源：{bad}");
+        }
+        assert!(html.contains("<script>"), "{name} 应内联脚本");
+        assert!(html.contains("<style>"), "{name} 应内联样式");
+        assert!(!html.contains("<script>window.__CURSEEN_PROXY__="), "{name} 随包原文不得内含代理会话注入");
+    }
+}
+
+/// DDNet 工具页拼地图预览地址时必须整段编码文件名。
+///
+/// 只替换空格（旧写法）会让 `#` / `%` 原样进 URL：`#` 之后的内容是片段，根本不会
+/// 发给上游；`%` 则可能被上游再解一次。`encodeURIComponent` 把两者分别编成
+/// `%23` / `%25`，与本地代理白名单“只解一层、原样转发”的约定对齐。
+#[test]
+fn ddnet_map_url_encodes_the_whole_file_name() {
+    let p = repo_root().join("main/assets/Keyboard/DDNet.html");
+    let html = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("读 {} 失败：{e}", p.display()));
+    let line = html
+        .lines()
+        .find(|l| l.contains("function mapMapURL("))
+        .expect("DDNet.html 应有 mapMapURL");
+    assert!(
+        line.contains("encodeURIComponent(name)"),
+        "地图名必须整段编码：{line}"
+    );
+    assert!(!line.contains("replace(/ /g"), "不能只替换空格：{line}");
 }

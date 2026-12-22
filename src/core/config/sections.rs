@@ -81,7 +81,7 @@ pub struct TrailSettings {
     ///
     /// 语义用 [`Option`] 表达三态，避免"从默认值补齐"产生伪落盘（见 DESIGN 门禁）：
     /// - `None`（不落盘）：用户从没管过列表 —— 消费端按 [`Self::hover_type`] 播种
-    /// （老配置/新装机 = 单选语义，行为与旧版完全一致）；
+    ///   （老配置/新装机 = 单选语义，行为与旧版完全一致）；
     /// - `Some(vec)`：用户明确管过（勾了至少一个，或全清了）—— 播种永不复活。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hover_active: Option<Vec<String>>,
@@ -638,14 +638,14 @@ pub struct VirtualKeyboardSettings {
     /// 本功能卡片的开关（唯一开关，在「虚拟键盘」父卡标题行）。
     #[serde(default)]
     pub enabled: bool,
-    /// 方案 id = `assets/VirtualKeyboards/layouts/<id>.layout.json` 的文件名（去 `.layout.json`），
+    /// 方案 id = `assets/Keyboard/layouts/<id>.layout.json` 的文件名（去 `.layout.json`），
     /// 也兼容旧平铺单文件方案与自包含 bundle。
     ///
     /// 内置兜底两套新格式布局（`ansi_104` / `ansi_60`，见 `registry::BUILTIN_LAYOUTS`）；
     /// 用户往方案目录里丢一个 JSON 文件就能在下拉里看到并使用，不需要改配置也不需要重编译。
     #[serde(default = "default_vk_layout")]
     pub layout: String,
-    /// 风格 id = `assets/VirtualKeyboards/styles/<id>.style.json`。固定风格 bundle 忽略此项。
+    /// 风格 id = `assets/Keyboard/styles/<id>.style.json`。固定风格 bundle 忽略此项。
     #[serde(default = "default_vk_style")]
     pub style: String,
     #[serde(default = "default_placement")]
@@ -663,6 +663,10 @@ pub struct VirtualKeyboardSettings {
     pub left_offset: f32,
     #[serde(default = "default_vk_right_offset")]
     pub right_offset: f32,
+    /// 旧桌宠 `margin` 的一次性迁移落点（屏幕像素，仅旧桌宠启用配置写入）。
+    /// 当前面板不编辑它；新装/坏配置默认 0，避免旧版缺省 24px 误套到新配置。
+    #[serde(default)]
+    pub legacy_margin_px: i32,
     /// 一个标准键（1u）的边长（逻辑像素）。整块键盘由它等比放大缩小。
     #[serde(default = "default_vk_key_size")]
     pub key_size: u32,
@@ -689,6 +693,15 @@ pub struct VirtualKeyboardSettings {
     /// 旧 `hold` 字段已删除，原 intra-doc 链接指向不存在的项）。
     #[serde(default = "default_vk_press_sink")]
     pub press_sink: f32,
+    /// 键帽描边**粗细**（**物理像素**，不随 DPI/整体缩放——延续原 1px 恒定口径；
+    /// 0.5~4.0），出厂 1.0。
+    ///
+    /// ★ 2026-12-15 用户拍板全局化（原桌宠 config 专属 `keyboard_pet.key_border_width`
+    /// 退役）：面板写在 `virtual_keyboard.border_width`（或按布局的
+    /// `params.defaults.borderWidth`），出现在「整体」组卡——vk 矢量键帽与键盘桌宠
+    /// 的键帽描边同吃这一个值，两页同步。
+    #[serde(default = "default_vk_border_width")]
+    pub border_width: f32,
     /// 键帽图例字号（逻辑像素）。由风格 `tokens.font_size` 决定，旧字段只读迁移。
     #[serde(default = "default_vk_font_size", skip_serializing)]
     pub font_size: u32,
@@ -738,6 +751,14 @@ pub struct VirtualKeyboardSettings {
     /// `params[布局].defaults.hueShift`，此项是无覆盖时的兜底。
     #[serde(default)]
     pub hue_shift: f32,
+    /// 三维视角（度）：X 俯仰 / Y 偏航 / Z 平面旋转，0/0/0 = 正对画面。
+    /// 统一键盘视角：仅键盘与桌宠两种类型共用同一份（桌宠额外叠加 180° 翻转）。
+    #[serde(default)]
+    pub view_rot_x: f32,
+    #[serde(default)]
+    pub view_rot_y: f32,
+    #[serde(default)]
+    pub view_rot_z: f32,
     /// ★ **方案控件的用户取值**：`方案 id → 控件 id → 值`。
     ///
     /// 虚拟键盘「风格/位置/窗口」与各风格分组卡下的方案控件是**方案 JSON 声明出来的**
@@ -1131,15 +1152,20 @@ pub const CARD_IDS: [&str; 49] = [
     "ripple.x2",
     // 点击声音：平铺单卡（每键只有一行下拉，没有子卡）。
     "sound",
-    // 键盘页 · 键盘桌宠（父卡 + 资源/调参子卡）
-    "keyboard_pet",
+    // 键盘页 · 统一「键盘」父卡：共享工具 / 键盘风格 / 直播捕获，下挂两个独立壳
+    // （虚拟键盘 / 键盘桌宠）。两壳各自的实例参数与桌宠专属卡片仍各自落盘。
+    "keyboard",
+    "keyboard.tools",
+    "keyboard.style",
+    "keyboard.layout",
+    "keyboard.place",
+    "keyboard.view",
+    "keyboard.live",
+    // 桌宠类型专属子卡（切换类型时显隐，配置保留）
+    "keyboard.tee",
     "keyboard_pet.parts",
-    "keyboard_pet.position",
     "keyboard_pet.appearance",
-    "keyboard_pet.view",
-    "keyboard_pet.style",
-    // 键盘桌宠 · 直播捕获（与虚拟键盘卡共用底层 config.live.*，独立展开 id）
-    "keyboard_pet.live",
+    "keyboard_pet.bubble",
     // 键盘页 · 击键回显（父卡 + 三张子卡）
     "key_display",
     "key_display.pos",
@@ -1162,13 +1188,6 @@ pub const CARD_IDS: [&str; 49] = [
     "record.video.hotkey",
     "record.video.image",
     "record.video.audio",
-    // 键盘页 · 虚拟键盘（父卡 + 基础「风格/位置/窗口」/ 工具 / 直播捕获；风格分组卡动态生成）
-    "virtual_keyboard",
-    "virtual_keyboard.basic",
-    // 工具：无开关卡，一键打开随包的布局器与皮肤-ddnet HTML（裁切器入口也在这里）。
-    // id 沿用 layout_studio 不变——id 只管展开态落盘。
-    "virtual_keyboard.layout_studio",
-    "virtual_keyboard.live",
     // 设置页（id 前缀 global. 为历史遗留；global.timer 计时器卡现挂工具页，id 保留）
     // ★ 「功能开关」卡（原「模块开关」+「脚本开关」两张卡合并，正文分两段）
     // 与「快捷键」卡（原「快捷键」+「脚本快捷键」合并）**各只留一个展开态**——
@@ -1506,7 +1525,7 @@ pub struct ClipPanelGeom {
 /// 与便签同构：**没有第二处总开关以外的开关**——`enabled` 即功能总开关，`hotkey`
 /// 为空串即停用呼出面板。一条独立原生 Win32 顶层窗承载「列表 + 搜索 + 分类页签 + 收藏
 /// + 悬停预览」，复制即记录、点击条目即写回剪贴板并模拟 Ctrl+V（见 `platform::clipboard`
-/// 与 `modules::clipboard`）。
+///   与 `modules::clipboard`）。
 ///
 /// 明确不做（超出范围）：多设备同步 / 富文本保留 / 密码箱 / 分片 / 标签 / 云存储 / SQLite。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1696,21 +1715,20 @@ fn default_keyboard_pet_behavior() -> String {
 fn default_keyboard_pet_sheet() -> String {
     "default".into()
 }
-fn default_keyboard_pet_layout() -> String {
-    // 出厂方案 = 随包 `game`（游戏键位 + 左右鼠标键），与 `PetBoard::DEFAULT_LAYOUT_ID` 同源。
-    "game".into()
-}
-/// 键帽圆角内建默认（相对键高），与 `keyboard::KeyboardPetStyle::builtin` 一致。
+/// 键帽圆角内建默认（相对键高）。2026-12-14 起圆角由 vk 风格的 `tokens.radius`
+/// 驱动（见 `keyboard_pet::style::resolve`），本常量保留作 board 缺省语义的对照。
 pub const KEYBOARD_PET_DEFAULT_KEY_RADIUS: f32 = 0.16;
-fn default_keyboard_pet_key_radius() -> f32 {
-    -1.0
-}
-/// `keyboard_pet.key_font_ratio` 的内建默认（相对键高）。配置里 `0` 是"用这个默认"
-/// 的哨兵——面板滑杆量程 0.2~0.8 里没有哨兵位，显示与对账都用它换算；
-/// 键帽图例的可读性判据（`board::legends_visible`）也用它作样式缺省。
+/// `key_font_ratio` 的内建默认（相对键高）。2026-12-14 起由 vk 风格的
+/// `tokens.font_size ÷ tokens.unit` 驱动；风格缺字号时的兜底仍是它——
+/// 键帽印字（`board::PetBoard::draw`）与气泡列尺寸派生也用它作样式缺省。
 /// 0.36 → 0.5：2026-12-11 用户拍板，出厂默认整体对齐其 config.json 现行设定。
 pub const KEYBOARD_PET_KEY_FONT_RATIO_DEFAULT: f32 = 0.5;
 
+/// Q弹速率量程（**唯一正本**）：0 = 关闭形变，上限 20。
+/// 面板滑条、读盘夹取、写回同步三处都从这里取——此前三个地方各写一份 10.0，
+/// 抬上限时漏掉一处就会"滑条画到 20 但输入被夹回 10"。
+/// 上限钉 20 而不是 100：`duration_scale` 的钳位让 ≥15 之后不再有可见差别。
+pub const KEYBOARD_PET_JELLY_SPEED_RANGE: (f32, f32) = (0.0, 20.0);
 fn default_keyboard_pet_jelly_speed() -> f32 {
     5.0
 }
@@ -1726,26 +1744,8 @@ fn default_keyboard_pet_activity_width() -> f32 {
 fn default_keyboard_pet_wander_wait_sec() -> f32 {
     5.0
 }
-fn default_keyboard_pet_keyboard_scale() -> f32 {
-    1.0
-}
-fn default_keyboard_pet_key_size() -> f32 {
-    // 36 → 24：2026-12-11 用户拍板（config.json 现行设定固化为出厂默认）。
-    24.0
-}
 fn default_keyboard_pet_kb_gap_pct() -> f32 {
     -20.0
-}
-fn default_keyboard_pet_bubble_text() -> String {
-    "#FF0000".into()
-}
-/// 气泡描边出厂默认（2026-12-12 用户截图固化为 #00000090：8 位 RRGGBBAA，带 alpha）。
-fn default_keyboard_pet_bubble_border() -> String {
-    "#00000090".into()
-}
-/// 气泡底色出厂默认（2026-12-12 用户截图固化：#FFFFFF85，半透明白，带 alpha）。
-fn default_keyboard_pet_bubble_fill() -> String {
-    "#FFFFFF85".into()
 }
 /// 气泡字号出厂哨兵：0 = 用内建 20px（截图里的"20"就是这个内建值）。
 /// 保持 0 而非显式 20：apply 侧滑杆把 0 当"未设置"写回，写 20 会在首帧被清成 0
@@ -1753,28 +1753,63 @@ fn default_keyboard_pet_bubble_fill() -> String {
 fn default_keyboard_pet_bubble_font() -> f32 {
     0.0
 }
-/// 按键色出厂默认（截图 #FFFFFF）。
-fn default_keyboard_pet_key_fill() -> String {
-    "#FFFFFF".into()
+/// 气泡整体倍率（0.6–2.0，出厂 1.0）：只缩放气泡几何，不联动字号。
+fn default_keyboard_pet_bubble_scale() -> f32 {
+    KeyboardPetSettings::BUBBLE_SCALE_DEFAULT
 }
-/// 按下色出厂默认（截图 #FFFF00ED，8 位 RRGGBBAA）。
-fn default_keyboard_pet_key_fill_pressed() -> String {
-    "#FFFF00ED".into()
+/// 气泡背景色（含 alpha），出厂固化 `curseen_default` 的 `key.idle.fill` 观感。
+fn default_keyboard_pet_bubble_fill() -> String {
+    KeyboardPetSettings::BUBBLE_FILL_DEFAULT.to_string()
 }
-/// 键帽描边出厂默认（截图 #000000）。
-fn default_keyboard_pet_key_border() -> String {
-    "#000000".into()
+/// 气泡文字色（含 alpha），出厂固化 `curseen_default` 的 `key.idle.text` 观感。
+fn default_keyboard_pet_bubble_text() -> String {
+    KeyboardPetSettings::BUBBLE_TEXT_DEFAULT.to_string()
 }
-/// 键帽文字色出厂默认：空串哨兵 → UI 显示为全透明 #00000000（截图值）。
-/// 保持空串而非显式 "#00000000"：apply 侧把 alpha=0 写回空串，空串才能往返稳定
-/// （显式写 "#00000000" 会在首帧被改成空串，触发"面板零操作却报改动"）。
-/// 字不可见由 key_size×font_ratio 判，与该色无关。
-fn default_keyboard_pet_key_text() -> String {
+/// 气泡边框色（含 alpha），出厂固化 `curseen_default` 的 `key.idle.border` 观感。
+fn default_keyboard_pet_bubble_border() -> String {
+    KeyboardPetSettings::BUBBLE_BORDER_DEFAULT.to_string()
+}
+/// 气泡边框粗细（px，0–4，出厂 1.0）。
+fn default_keyboard_pet_bubble_border_width() -> f32 {
+    KeyboardPetSettings::BUBBLE_BORDER_WIDTH_DEFAULT
+}
+/// 气泡圆角（px，0–20，出厂 7.0）。
+fn default_keyboard_pet_bubble_radius() -> f32 {
+    KeyboardPetSettings::BUBBLE_RADIUS_DEFAULT
+}
+/// 按键/推鼠标时手掌的**等比缩小**系数（0..1，默认 0.65）。平常坐着手撑开是固定
+/// 自然尺寸；按住时手整体缩小（宽高同缩，不是压扁），让出键帽高亮、看清按哪。
+/// ★ 2026-12-15 三次定稿收窄语义：只有**按键**（含按左/右鼠标键）缩小——推鼠标
+/// （光标移动）手贴指示器中心、保持原大小。用户 2026-12-15 从 0.5/0.65/0.8 三档
+/// 对比图选定 0.65。1.0=不缩。面板暂不暴露。
+fn default_keyboard_pet_hand_press_flatten() -> f32 {
+    0.65
+}
+/// 内建桌布色（坏色串回落用；**不是**配置出厂默认）。
+///
+/// 8 位 RRGGBBAA；边缘渐隐由渲染端 SDF 羽化。2026-12-22 起缺省配置为空串
+/// （完全透明、不画桌布），此常量只在用户写了非空坏串时兜底，以及文档引用。
+pub const KEYBOARD_PET_DESKMAT_FILL_DEFAULT: &str = "#20242CB0";
+/// 上一版出厂值（历史字面量，仅供文档/测试引用；不再自动改写用户配置）。
+pub const KEYBOARD_PET_DESKMAT_FILL_LEGACY: &str = "#20242C70";
+/// 桌布出厂默认 = 空串：完全透明、不画桌布（2026-12-22 用户口径）。
+fn default_keyboard_pet_deskmat_fill() -> String {
     String::new()
+}
+/// 桌布开关出厂关（与空串一致：缺省不画；显式配置颜色后可再打开）。
+fn default_keyboard_pet_deskmat_enabled() -> bool {
+    false
 }
 /// 气泡寿命（毫秒）：无顶替时存活时长。高级设置，只进 config 不进 UI。
 fn default_keyboard_pet_bubble_life_ms() -> f64 {
     5_000.0
+}
+/// 按键气泡同时最多显示几颗：出厂 **5**，允许 1~10（面板「按键气泡」卡滑条）。
+pub const KEYBOARD_PET_BUBBLE_MAX_DEFAULT: u32 = 5;
+/// 气泡数量允许范围（含端点）：最少 1 颗、最多 10 颗。手改配置越界时运行时钳到端点。
+pub const KEYBOARD_PET_BUBBLE_MAX_RANGE: (u32, u32) = (1, 10);
+fn default_keyboard_pet_bubble_max() -> u32 {
+    KEYBOARD_PET_BUBBLE_MAX_DEFAULT
 }
 fn default_keyboard_pet_placement() -> String {
     "bottom_right".into()
@@ -1784,6 +1819,9 @@ fn default_keyboard_pet_margin() -> i32 {
 }
 fn default_keyboard_pet_emotes() -> bool {
     true
+}
+fn default_keyboard_pet_emote_scale() -> f32 {
+    1.0
 }
 fn default_keyboard_pet_compact() -> bool {
     false
@@ -1798,6 +1836,216 @@ fn default_keyboard_pet_cycle_ms() -> u32 {
     6000
 }
 
+/// 键盘桌宠对鼠标的反应档位（三选一，2026-12-20 定稿：桌宠开着就是要玩的，
+/// 不做“完全不理鼠标”的关闭档；只删关闭，保留 仅手部跟随 / 按键时注视 / 完整反应 三档）。
+///
+/// 只影响**鼠标**驱动的反应：键盘打字（手落键、眼看键帽、身体倾、情绪表情）三档都不变。
+/// 鼠标按键在三档都是强互动（落手、叫回键盘、唤醒/续活动）——区别是：
+/// - [`Self::HandOnly`]：纯移动只跟手；鼠标按键只落手 + 叫回/唤醒（不驱动眼神、倾身、连点情绪表情）；
+/// - [`Self::GazeOnPress`]：纯移动只跟手（不追眼、不倾、不叫回/不唤醒）；鼠标按键走完整按键反应
+///   （落手、眼看鼠标、身体朝它倾、计入频率表情、唤醒/叫回）；
+/// - [`Self::Full`]：纯移动还加眼睛追鼠标 + 把桌宠叫回/保持在键盘前；鼠标按键全反应。
+///
+/// 序列化为字符串（`hand_only` / `gaze_on_press` / `full`）。反序列化兼容旧配置：
+/// - `true` / `full` → [`Self::Full`]；
+/// - `gaze_on_press` → [`Self::GazeOnPress`]；
+/// - `false` / `off` / `hand_only` → [`Self::HandOnly`]
+///   （旧布尔关与已撤掉的“关闭”档归入减频的仅手部跟随）；
+/// - 缺省/认不出的值 → 出厂默认 [`Self::Full`]。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseReactionMode {
+    /// 仅手部跟随（最减频）：纯移动只手跟随（不看不倾不叫回、不唤醒、不续滞留）；
+    /// 鼠标按键只落手，但按键是强互动——照常唤醒睡眠、刷新活动时钟、把活动的桌宠叫回
+    /// 键盘前并落手。鼠标按键不驱动眼神注视、身体倾身，也不计入连点情绪强度表情。
+    HandOnly,
+    /// 按键时注视（中间档）：纯移动只手跟随（眼睛不追、不倾、不叫回、不唤醒、不刷新活动）；
+    /// 鼠标按键走完整按键反应——落手、眼睛看鼠标、身体朝它倾、计入频率表情、唤醒/叫回。
+    GazeOnPress,
+    /// 完整反应（出厂默认）：纯移动就手跟 + 眼睛追鼠标，并把桌宠叫回/保持在键盘前
+    /// （唤醒、刷新活动时钟、续打字滞留、显示键盘）；鼠标按键全反应（落手、注视、倾身、
+    /// 计入频率表情）。
+    #[default]
+    Full,
+}
+
+impl MouseReactionMode {
+    /// 下拉顺序 / 配置索引的唯一映射（0=仅手部跟随，1=按键时注视，2=完整反应）。
+    pub const ALL: [MouseReactionMode; 3] = [
+        MouseReactionMode::HandOnly,
+        MouseReactionMode::GazeOnPress,
+        MouseReactionMode::Full,
+    ];
+
+    pub fn index(self) -> usize {
+        match self {
+            MouseReactionMode::HandOnly => 0,
+            MouseReactionMode::GazeOnPress => 1,
+            MouseReactionMode::Full => 2,
+        }
+    }
+
+    /// 越界（手改配置/旧下标）回出厂档「完整反应」。
+    pub fn from_index(i: usize) -> Self {
+        Self::ALL.get(i).copied().unwrap_or_default()
+    }
+
+    /// 是否完整反应档（纯移动也眼神追鼠标/叫回工作态；鼠标按键走完整按键反应）。
+    pub fn is_full(self) -> bool {
+        matches!(self, MouseReactionMode::Full)
+    }
+
+    /// 纯光标移动时，眼睛要不要看向鼠标（只有完整反应档追）。
+    pub fn gaze_on_move(self) -> bool {
+        self.is_full()
+    }
+
+    /// 纯光标移动算不算"正在用鼠标"的工作态信号（把自由行动的桌宠叫回键盘前、
+    /// 保持打字坐姿、延长工作等待、唤醒、刷新活动时钟）：只有完整反应档。
+    /// 仅手部跟随 / 按键时注视两档只在它本来就在键盘前时让手跟随，纯移动不打断走动/休息/睡眠。
+    pub fn recall_on_move(self) -> bool {
+        self.is_full()
+    }
+
+    /// 按鼠标键时，是否走完整按键反应里的"眼神看鼠标 + 身体倾 + 计入连点情绪表情"：
+    /// 「按键时注视」「完整反应」两档为真；「仅手部跟随」档的鼠标按键只落手
+    /// （外加叫回/唤醒/活动的强信号，不含眼神/倾身/连点表情）。
+    pub fn full_button_react(self) -> bool {
+        matches!(self, MouseReactionMode::GazeOnPress | MouseReactionMode::Full)
+    }
+}
+
+impl<'de> Deserialize<'de> for MouseReactionMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct ModeVisitor;
+        impl<'de> serde::de::Visitor<'de> for ModeVisitor {
+            type Value = MouseReactionMode;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str(
+                    "鼠标反应档位（hand_only / gaze_on_press / full，或旧版 true / false / off）",
+                )
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(if v {
+                    MouseReactionMode::Full
+                } else {
+                    MouseReactionMode::HandOnly
+                })
+            }
+            // null / 数字不是合法档位：回落出厂默认而不是报错。反序列化失败会让
+            // persist 把整份 config.json 备份成坏文件并重置出厂值，代价远大于一个键。
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(MouseReactionMode::default())
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(MouseReactionMode::default())
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(MouseReactionMode::default())
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(MouseReactionMode::default())
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(match v {
+                    "full" => MouseReactionMode::Full,
+                    "gaze_on_press" => MouseReactionMode::GazeOnPress,
+                    "hand_only" | "off" => MouseReactionMode::HandOnly,
+                    _ => MouseReactionMode::Full,
+                })
+            }
+        }
+        deserializer.deserialize_any(ModeVisitor)
+    }
+}
+
+/// 按键气泡的停靠位置（三选一，2026-12-20 定稿：只提供右/左/下三边；不放上方，避免遮挡人物）。
+///
+/// - [`Self::RightVertical`]（出厂默认）：桌宠/键盘右缘外侧一列，从下往上冒（现状）。
+/// - [`Self::LeftVertical`]：左缘外侧一列，右竖排的镜像。
+/// - [`Self::BottomHorizontal`]：桌布底沿之外的预留气泡带里横排一行（固定不动，
+///   不翻到上方）。选这一档时整组内容会常驻上移一行气泡带的高度，见 `pet_util::bubble_row_height`。
+///
+/// 序列化为 `right_vertical` / `left_vertical` / `bottom_horizontal`；缺省或认不出的值
+/// （含旧配置里没有此键）回落默认右竖排，不让一个坏值拖垮整份配置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BubblePlacement {
+    /// 右侧竖排（出厂默认，现状）。
+    #[default]
+    RightVertical,
+    /// 左侧竖排：右竖排的镜像。
+    LeftVertical,
+    /// 下方横排：桌布底沿之外的固定横排（预留气泡带、整组上移）。
+    BottomHorizontal,
+}
+
+impl BubblePlacement {
+    /// 下拉顺序 / 配置索引的唯一映射（0=右侧竖排，1=左侧竖排，2=下方横排）。
+    pub const ALL: [BubblePlacement; 3] = [
+        BubblePlacement::RightVertical,
+        BubblePlacement::LeftVertical,
+        BubblePlacement::BottomHorizontal,
+    ];
+
+    pub fn index(self) -> usize {
+        match self {
+            BubblePlacement::RightVertical => 0,
+            BubblePlacement::LeftVertical => 1,
+            BubblePlacement::BottomHorizontal => 2,
+        }
+    }
+
+    /// 越界（手改配置/旧下标）回出厂默认「右侧竖排」。
+    pub fn from_index(i: usize) -> Self {
+        Self::ALL.get(i).copied().unwrap_or_default()
+    }
+
+    /// 是否为下方横排（需要预留底部气泡带）。
+    pub fn is_bottom(self) -> bool {
+        self == BubblePlacement::BottomHorizontal
+    }
+}
+
+impl<'de> Deserialize<'de> for BubblePlacement {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct PlacementVisitor;
+        impl<'de> serde::de::Visitor<'de> for PlacementVisitor {
+            type Value = BubblePlacement;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("气泡位置（right_vertical / left_vertical / bottom_horizontal）")
+            }
+            // null / 数字不是合法位置：回落出厂默认而不是报错（一个坏值不能拖垮整份配置）。
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(BubblePlacement::default())
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(BubblePlacement::default())
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(BubblePlacement::default())
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(BubblePlacement::default())
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(match v {
+                    "left_vertical" => BubblePlacement::LeftVertical,
+                    "bottom_horizontal" => BubblePlacement::BottomHorizontal,
+                    _ => BubblePlacement::RightVertical,
+                })
+            }
+        }
+        deserializer.deserialize_any(PlacementVisitor)
+    }
+}
+
 /// 键盘桌宠设置（独立于虚拟键盘；皮肤 / 布局 / 行为 / 三类图集各自按 id 替换）。
 /// ★ 2026-12-11：全组出厂默认 = 用户 `build/config.json` 的现行桌宠设定（拍板）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1809,11 +2057,6 @@ pub struct KeyboardPetSettings {
     /// 皮肤 id（`skins/<id>.png`）。空 / `_` 前缀（共享目录）时回退随包出厂形象 `twintri`。
     #[serde(default = "default_keyboard_pet_skin")]
     pub skin: String,
-    /// 键盘布局 id（`KeyboardPet/layouts/*.layout.json`，与虚拟键盘解耦），缺省 = 随包 `game`
-    /// （游戏键位 + 左右鼠标键，2026-12-09 用户拍板；目录另有 ansi_104 / ansi_60 /
-    /// ansi_60_mouse 可选）。
-    #[serde(default = "default_keyboard_pet_layout")]
-    pub layout: String,
     /// 行为方案 id（`behaviors/<id>.json`）。缺省 = 随包 `default`。
     #[serde(default = "default_keyboard_pet_behavior")]
     pub behavior: String,
@@ -1827,52 +2070,84 @@ pub struct KeyboardPetSettings {
     /// 粒子图集 id（`particles/<id>.png`），缺省 = 随包 `default`。
     #[serde(default = "default_keyboard_pet_sheet")]
     pub particle_sheet: String,
-    /// ★ 键盘配色改由 UI 卡片调参（写 config），不再是文件资产；
-    /// 老配置里的 `style` 字段由 serde 静默忽略，无需迁移。
+    /// ★ 键帽配色（fill/pressed/border/text/radius/font_ratio）2026-12-14 起**完全
+    /// 跟随虚拟键盘的风格体系**（同一条 compose+resolver+覆盖链，见
+    /// `keyboard_pet::style::resolve`），本节不再有这些字段——老配置里的对应键被
+    /// serde 静默忽略，无需迁移。桌宠专属外观只剩下面这些。
     /// 形象整体色相旋转（度，-180~180；0 = 原色）。对切出的所有部件位图生效，
     /// 任意皮肤可用（不要求灰度源图）。
     #[serde(default)]
     pub hue_rotate: f32,
-    /// 键盘配色 UI 卡片：空串 = 用内建默认色（2026-12-11 起为白键帽 `#FFFFFFCB` /
-    /// 黄按下色 `#FBFF00CA` / 黑描边 `#000000CA`，见 `board::UNIFIED_*`，
-    /// 由用户 config.json 现行设定固化）。
-    #[serde(default = "default_keyboard_pet_key_fill")]
-    pub key_fill: String,
-    #[serde(default = "default_keyboard_pet_key_fill_pressed")]
-    pub key_fill_pressed: String,
-    #[serde(default = "default_keyboard_pet_key_border")]
-    pub key_border: String,
-    /// 键帽**文字**颜色（空串 = 内建默认红 `#FF0000`）。与键帽色/描边色一样走「键盘风格」卡片。
-    #[serde(default = "default_keyboard_pet_key_text")]
-    pub key_text: String,
-    #[serde(default)]
-    pub frame_fill: String,
-    /// 键帽圆角（相对键高的比例）。**负数 = 未设置**（回落内建默认），**0 = 直角**，
-    /// 0.5 = 胶囊。面板滑条只在用户真的动过之后才写非负值。
-    #[serde(default = "default_keyboard_pet_key_radius")]
-    pub key_radius: f32,
-    /// 字号比例（相对键高，0 = 用内建默认 0.5）。
-    #[serde(default)]
-    pub key_font_ratio: f32,
-    /// 键盘风格 5 项里的气泡三项（空串/0 = 用内建默认：半透明白底 `#FFFFFFC6` /
-    /// 20px / 黑字）。按键色/按下色复用上面的 `key_fill`/`key_fill_pressed`（键鼠统一用这两个）。
-    #[serde(default = "default_keyboard_pet_bubble_fill")]
-    pub bubble_fill: String,
+    /// 按键（含鼠标键）时手掌**等比缩小**系数（0..1，默认 0.65，1=不缩）：宽高同缩、不是压扁；推鼠标不缩。面板暂不暴露（手改 config.json）。见 default 函数。
+    #[serde(default = "default_keyboard_pet_hand_press_flatten")]
+    pub hand_press_flatten: f32,
+    /// 桌布底色：键盘/鼠标区最底层的柔和垫子（空串 = 不画，出厂即空）。
+    /// ★ 2026-12-15 三次定稿开放进面板（「键盘风格」父卡整体卡的桌布颜色行）。
+    #[serde(default = "default_keyboard_pet_deskmat_fill")]
+    pub deskmat_fill: String,
+    /// 桌布开关（出厂关）：关闭后不画桌布，`deskmat_fill` 颜色仍保留。
+    #[serde(default = "default_keyboard_pet_deskmat_enabled")]
+    pub deskmat_enabled: bool,
+    /// 气泡字号（屏幕 px；0 = 内建 20px）。
+    ///
+    /// ★ 气泡样式 2026-12-22 起是**全局独立**的一套（见下方 `bubble_scale` /
+    /// `bubble_fill` / `bubble_text` / `bubble_border`）：不再取当前键盘风格
+    /// `key.idle` 的三色，切键盘风格时气泡外观不变。本字段只控制字号与空格自绘字形。
     #[serde(default = "default_keyboard_pet_bubble_font")]
     pub bubble_font: f32,
-    /// 气泡文字颜色（出厂红 #FF0000，2026-12-11 用户拍板）。
+    /// 气泡整体大小倍率（0.6–2.0，出厂 1.0）。
+    ///
+    /// ★ 为什么全局独立：气泡是浮在桌宠旁的可读性提示，不是键帽的一部分。跟着
+    /// 键盘风格走会出现"浅色风格下黄字看不见"这类与用户所选风格无关的坏结果，
+    /// 也没法单独调；独立成 `keyboard_pet.bubble_*` 后与风格 JSON / `style_overrides`
+    /// 完全无关。
+    ///
+    /// ★ 为什么不与字号联动：用户口径"气泡大小是整体倍率，文字大小独立"——
+    /// 想放大气泡留白又不把字撑爆时，两者必须能分开调。
+    #[serde(default = "default_keyboard_pet_bubble_scale")]
+    pub bubble_scale: f32,
+    /// 气泡背景色（`#RRGGBB` / `#RRGGBBAA`，出厂 `#000000BF`）。
+    ///
+    /// ★ 全局独立，与键盘风格无关（理由见 [`Self::bubble_scale`]）；出厂值固化
+    /// 当前出厂风格 `curseen_default.style.json` 的 `key.idle.fill` 观感。
+    /// 坏色串由消费端回落内建默认，不改写用户原串。
+    #[serde(default = "default_keyboard_pet_bubble_fill")]
+    pub bubble_fill: String,
+    /// 气泡文字色（含空格 ␣ 自绘字形），出厂 `#FFFF00FF`。全局独立，同
+    /// [`Self::bubble_fill`]。
     #[serde(default = "default_keyboard_pet_bubble_text")]
     pub bubble_text: String,
-    /// 气泡描边色（空 = 内建半透明深灰，保持出厂观感）。
-    /// 气泡描边色（出厂黑 #000000，2026-12-11 用户拍板）。
+    /// 气泡边框线颜色，出厂 `#00FFFFBF`。全局独立，同 [`Self::bubble_fill`]。
     #[serde(default = "default_keyboard_pet_bubble_border")]
     pub bubble_border: String,
+    /// 气泡边框粗细（px，0–4，出厂 1.0）。运行期钳制；全局独立，同
+    /// [`Self::bubble_fill`]。
+    #[serde(default = "default_keyboard_pet_bubble_border_width")]
+    pub bubble_border_width: f32,
+    /// 气泡圆角（px，0–20，出厂 7.0）。绘制时再钳到气泡高的一半；全局独立，同
+    /// [`Self::bubble_fill`]。
+    #[serde(default = "default_keyboard_pet_bubble_radius")]
+    pub bubble_radius: f32,
+    /// ★ 气泡接管键帽文字（2026-12-15 用户拍板，二值开关）：开 = 键帽文字隐藏，
+    /// 按键一律冒气泡（气泡就是文字的替身）；不勾 = 键帽文字**总是**显示、不冒
+    /// 气泡——旧版"字号低于可读线整板隐藏"的自动判据已删，键帽显隐只由本开关
+    /// 与紧凑样式决定（紧凑样式恒不印字，与本开关叠加）。
+    #[serde(default)]
+    pub bubble_takeover: bool,
     /// 气泡存活毫秒数（没有被新键顶替时的显示时长）。高级设置：只写 config，
     /// 面板 UI 不暴露。0/负数回落默认 5000。
     #[serde(default = "default_keyboard_pet_bubble_life_ms")]
     pub bubble_life_ms: f64,
+    /// 按键气泡数量：同时最多显示几颗（1~10，出厂 5）。面板「按键气泡」卡滑条；
+    /// 入队封顶、绘制上限与直播取景上沿高度都按 `pet_util::config_bubble_max` 钳制后的值算。
+    #[serde(default = "default_keyboard_pet_bubble_max")]
+    pub bubble_max: u32,
+    /// 按键气泡停靠位置（右侧竖排[出厂默认] / 左侧竖排 / 下方横排）。下方横排固定在桌布
+    /// 底沿之外的预留气泡带里，选它时整组内容常驻上移一条带的高度；详见 [`BubblePlacement`]。
+    #[serde(default)]
+    pub bubble_placement: BubblePlacement,
     /// Q 弹（jelly）速率倍率：0 = 关闭形变，1~10 = 越大回弹越快（出厂 5.0）。
-    /// Q弹时间常数 ∝ 1/speed；0 时 tick 跳过弹簧并清零形变（面板「形象调整」）。
+    /// Q弹时间常数 ∝ 1/speed；0 时 tick 跳过弹簧并清零形变（面板「Tee 形象」）。
     #[serde(default = "default_keyboard_pet_jelly_speed")]
     pub jelly_speed: f32,
     /// 画面宽度占屏幕宽度的百分比（高度按皮肤画布等比）。
@@ -1884,7 +2159,7 @@ pub struct KeyboardPetSettings {
     #[serde(default = "default_keyboard_pet_width_pct")]
     pub width_pct: f32,
     /// 人物比例（0.1~5.0，出厂 1.0）：只缩放 tee 人物（含手/脚/武器，同 base 缩放），
-    /// 不改键盘板。放「形象调整」卡；脚底仍贴键盘顶（tee_y 按 base 反解）。
+    /// 不改键盘板。放「Tee 形象」卡；脚底仍贴键盘顶（tee_y 按 base 反解）。
     #[serde(default = "default_keyboard_pet_pet_scale")]
     pub pet_scale: f32,
     /// 活动宽度（单位 = 人物可见宽度，出厂 3、最高 10）：人物离中央的**单侧**活动范围。
@@ -1895,28 +2170,19 @@ pub struct KeyboardPetSettings {
     /// 替代原来的 `TYPE_EXIT_LINGER_MS` 常量：手离开键盘后先坐/站够这段时间再起身。
     #[serde(default = "default_keyboard_pet_wander_wait_sec")]
     pub wander_wait_sec: f32,
-    /// 【已废弃，不再参与渲染】旧「键盘比例」（间接量，换布局键帽突变）。
-    /// 2026-12-11 改为 [`Self::key_size`] 直控每格尺寸，本字段仅保留兼容。
-    #[serde(default = "default_keyboard_pet_keyboard_scale")]
-    pub keyboard_scale: f32,
-    /// 键帽大小（画布 px，6~72，出厂 24）：直接定义键盘每格尺寸——板宽=内容×格尺寸，
-    /// 键帽字=格尺寸×`key_font_ratio`、鼠标件同格派生（换布局键帽大小不变）。
-    /// 紧凑样式自动取 0.23 倍；超出布局自适应上限会被钳制（板不出画布）。
-    /// 放「键盘风格」卡。24 = 2026-12-11 用户 config.json 现行值固化为出厂默认。
-    #[serde(default = "default_keyboard_pet_key_size")]
-    pub key_size: f32,
     /// 人物与键盘的额外距离（**人物高度的百分比**，出厂 -20 = 键盘叠到脚上，
     /// 2026-12-11 用户拍板的出厂观感）。
     /// 正值把人物上移拉开间隔；负值让人物下压、键盘叠到脚上（"键盘放在坐姿脚上"）。
     /// 放「位置」卡。应用点：`tee_y -= gap_pct/100 × base`。
     #[serde(default = "default_keyboard_pet_kb_gap_pct")]
     pub kb_gap_pct: f32,
-    /// 贴哪个角（与击键回显同一套取值：`top_left` / `top_right` / `bottom_left` /
-    /// `bottom_right`，见 `ui::model::PLACEMENTS`）。
-    #[serde(default = "default_keyboard_pet_placement")]
+    /// **已废弃**：桌宠位置统一由 `virtual_keyboard.placement` + 四向偏移决定，无读取方。
+    /// 保留只为旧配置可读：`persist` 的 JSON 迁移在反序列化前仍看得到原始键；新保存不再
+    /// 写回（`skip_serializing`）。不要新增读取方。
+    #[serde(default = "default_keyboard_pet_placement", skip_serializing)]
     pub placement: String,
-    /// 距屏幕边的像素边距。
-    #[serde(default = "default_keyboard_pet_margin")]
+    /// **已废弃**：见 `placement`；旧像素边距由 `persist` 迁移成 `legacy_margin_px`。
+    #[serde(default = "default_keyboard_pet_margin", skip_serializing)]
     pub margin: i32,
     /// 水平/垂直**偏移**（占屏幕宽/高的百分比，-25~25，出厂 0）。
     /// 与虚拟键盘的四向偏移同口径：placement 定锚点，偏移再平移。
@@ -1924,19 +2190,22 @@ pub struct KeyboardPetSettings {
     pub offset_x_pct: f32,
     #[serde(default)]
     pub offset_y_pct: f32,
-    /// 三维视角（度）：X 俯仰 / Y 偏航 / Z 平面旋转，0/0/0 = 正对画面。
-    /// 人物与键盘**一起**旋转（整场景），透视固定，见 `keyboard_pet::scene3d`。
-    /// 老配置没有这三个字段，serde 缺省即 0——视觉与升级前一致。
-    #[serde(default)]
-    pub view_rot_x: f32,
-    #[serde(default)]
-    pub view_rot_y: f32,
-    #[serde(default)]
-    pub view_rot_z: f32,
     /// 游戏官方表情（emoticons.png）：唤醒/连击/撞墙/睡眠时头顶浮起。
     /// 渲染口径与游戏一致（players.cpp:908-936），见 `keyboard_pet::emote`。
     #[serde(default = "default_keyboard_pet_emotes")]
     pub emotes: bool,
+    /// 鼠标反应档位（`hand_only` 仅手部跟随 / `gaze_on_press` 按键时注视 / `full` 完整反应，
+    /// 出厂 [`MouseReactionMode::Full`]）。字段名沿用旧名 `mouse_move_reaction` 以保配置兼容；
+    /// 旧 `false`/`off` 读盘归入仅手部跟随，`true`/`full` 归入完整反应（详见 [`MouseReactionMode`]）。
+    #[serde(default)]
+    pub mouse_move_reaction: MouseReactionMode,
+    /// 头顶表情符号的独立大小倍率（面板滑条 0.5~2.0，出厂 1.0 = 现行观感）。
+    ///
+    /// 2026-12-14 用户反馈"表情有点大"：此前表情与人物绑死比例（`EMOTE_SIZE × base`），
+    /// 现在乘上本系数独立缩放；≤0 视为未设置回落 1.0（与 vk `border_width`
+    /// 的"≤0 回落内建"同口径），见 `keyboard_pet::scene::emote_scale_of`。
+    #[serde(default = "default_keyboard_pet_emote_scale")]
+    pub emote_scale: f32,
     /// 键盘样式开关（见 [`default_keyboard_pet_compact`]）。
     #[serde(default = "default_keyboard_pet_compact")]
     pub compact_keyboard: bool,
@@ -1962,50 +2231,190 @@ pub struct KeyboardPetSettings {
     pub keymap: std::collections::BTreeMap<String, String>,
 }
 
+impl KeyboardPetSettings {
+    /// 气泡整体倍率范围（含端点）：面板滑条、写回钳制、渲染几何共用这一份。
+    pub const BUBBLE_SCALE_RANGE: (f32, f32) = (0.6, 2.0);
+    /// 气泡整体倍率出厂值。
+    pub const BUBBLE_SCALE_DEFAULT: f32 = 1.0;
+    /// 气泡边框粗细范围（px）。
+    pub const BUBBLE_BORDER_WIDTH_RANGE: (f32, f32) = (0.0, 4.0);
+    /// 气泡边框粗细出厂值。
+    pub const BUBBLE_BORDER_WIDTH_DEFAULT: f32 = 1.0;
+    /// 气泡圆角范围（px；参考虚拟键盘 `CornerRadius` 的 0–40px 口径，
+    /// 与气泡整体倍率同比缩放后，绘制时再钳到气泡高的一半）。
+    pub const BUBBLE_RADIUS_RANGE: (f32, f32) = (0.0, 40.0);
+    /// 气泡圆角出厂值。
+    pub const BUBBLE_RADIUS_DEFAULT: f32 = 7.0;
+    /// 气泡背景色内建默认 = 出厂值（坏色串兜底与出厂默认同源）。
+    pub const BUBBLE_FILL_DEFAULT: &'static str = "#000000BF";
+    /// 气泡文字色内建默认 = 出厂值。
+    pub const BUBBLE_TEXT_DEFAULT: &'static str = "#FFFF00FF";
+    /// 气泡边框色内建默认 = 出厂值。
+    pub const BUBBLE_BORDER_DEFAULT: &'static str = "#00FFFFBF";
+}
+
 impl Default for KeyboardPetSettings {
     fn default() -> Self {
         Self {
             enabled: default_keyboard_pet_enabled(),
             skin: default_keyboard_pet_skin(),
-            layout: default_keyboard_pet_layout(),
             behavior: default_keyboard_pet_behavior(),
             weapon_sheet: default_keyboard_pet_sheet(),
             emote_sheet: default_keyboard_pet_sheet(),
             particle_sheet: default_keyboard_pet_sheet(),
             hue_rotate: 0.0,
-            key_fill: default_keyboard_pet_key_fill(),
-            key_fill_pressed: default_keyboard_pet_key_fill_pressed(),
-            key_border: default_keyboard_pet_key_border(),
-            key_text: default_keyboard_pet_key_text(),
-            frame_fill: String::new(),
-            key_radius: default_keyboard_pet_key_radius(),
-            key_font_ratio: 0.0,
-            bubble_fill: default_keyboard_pet_bubble_fill(),
+            hand_press_flatten: default_keyboard_pet_hand_press_flatten(),
+            deskmat_fill: default_keyboard_pet_deskmat_fill(),
+            deskmat_enabled: default_keyboard_pet_deskmat_enabled(),
             bubble_font: default_keyboard_pet_bubble_font(),
+            bubble_scale: default_keyboard_pet_bubble_scale(),
+            bubble_fill: default_keyboard_pet_bubble_fill(),
             bubble_text: default_keyboard_pet_bubble_text(),
             bubble_border: default_keyboard_pet_bubble_border(),
+            bubble_border_width: default_keyboard_pet_bubble_border_width(),
+            bubble_radius: default_keyboard_pet_bubble_radius(),
+            bubble_takeover: false,
             bubble_life_ms: default_keyboard_pet_bubble_life_ms(),
+            bubble_max: default_keyboard_pet_bubble_max(),
+            bubble_placement: BubblePlacement::RightVertical,
             jelly_speed: default_keyboard_pet_jelly_speed(),
             width_pct: default_keyboard_pet_width_pct(),
             pet_scale: default_keyboard_pet_pet_scale(),
             activity_width: default_keyboard_pet_activity_width(),
             wander_wait_sec: default_keyboard_pet_wander_wait_sec(),
-            keyboard_scale: default_keyboard_pet_keyboard_scale(),
-            key_size: default_keyboard_pet_key_size(),
             kb_gap_pct: default_keyboard_pet_kb_gap_pct(),
             placement: default_keyboard_pet_placement(),
             margin: default_keyboard_pet_margin(),
             offset_x_pct: 0.0,
             offset_y_pct: 0.0,
-            view_rot_x: 0.0,
-            view_rot_y: 0.0,
-            view_rot_z: 0.0,
             emotes: true,
+            mouse_move_reaction: MouseReactionMode::Full,
+            emote_scale: default_keyboard_pet_emote_scale(),
             compact_keyboard: default_keyboard_pet_compact(),
             expression: default_keyboard_pet_expression(),
             expression_mode: default_keyboard_pet_expression_mode(),
             expression_cycle_ms: default_keyboard_pet_cycle_ms(),
             keymap: Default::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pet(json: &str) -> KeyboardPetSettings {
+        serde_json::from_str(json).unwrap_or_else(|e| panic!("{json} 应可读：{e}"))
+    }
+
+    /// 一个坏值只回落它自己的默认，不能让整份 keyboard_pet 反序列化失败——
+    /// persist 对读不出的配置会备份成坏文件并重置出厂值，代价是整份用户配置。
+    #[test]
+    fn mouse_reaction_mode_bad_values_fall_back_to_default() {
+        for bad in [r#"null"#, r#"0"#, r#"-1"#, r#"1.5"#, r#""bogus""#] {
+            let json = format!(r#"{{"mouse_move_reaction": {bad}}}"#);
+            assert_eq!(
+                pet(&json).mouse_move_reaction,
+                MouseReactionMode::Full,
+                "{bad} 应回落出厂默认"
+            );
+        }
+        for (raw, want) in [
+            (r#""hand_only""#, MouseReactionMode::HandOnly),
+            (r#""off""#, MouseReactionMode::HandOnly),
+            (r#"false"#, MouseReactionMode::HandOnly),
+            (r#""gaze_on_press""#, MouseReactionMode::GazeOnPress),
+            (r#""full""#, MouseReactionMode::Full),
+            (r#"true"#, MouseReactionMode::Full),
+        ] {
+            let json = format!(r#"{{"mouse_move_reaction": {raw}}}"#);
+            assert_eq!(pet(&json).mouse_move_reaction, want, "{raw}");
+        }
+    }
+
+    #[test]
+    fn bubble_placement_bad_values_fall_back_to_default() {
+        for bad in [r#"null"#, r#"0"#, r#"-1"#, r#"1.5"#, r#""bogus""#] {
+            let json = format!(r#"{{"bubble_placement": {bad}}}"#);
+            assert_eq!(
+                pet(&json).bubble_placement,
+                BubblePlacement::RightVertical,
+                "{bad} 应回落出厂默认"
+            );
+        }
+        for (raw, want) in [
+            (r#""right_vertical""#, BubblePlacement::RightVertical),
+            (r#""left_vertical""#, BubblePlacement::LeftVertical),
+            (r#""bottom_horizontal""#, BubblePlacement::BottomHorizontal),
+        ] {
+            let json = format!(r#"{{"bubble_placement": {raw}}}"#);
+            assert_eq!(pet(&json).bubble_placement, want, "{raw}");
+        }
+    }
+
+    /// 气泡样式七项（全局独立）：出厂默认、显式字段 JSON 往返、坏色/越界原样保留。
+    ///
+    /// 范围钳制在消费端（面板 `apply_to` 与渲染 `pet_util`），**配置层不校验**：
+    /// 一次坏值只该回落它自己的默认，不能让整份 keyboard_pet 反序列化失败
+    /// （persist 会备份并重置整份用户配置），也不该把用户的原始值悄悄改写。
+    #[test]
+    fn bubble_style_defaults_and_json_roundtrip() {
+        let d = KeyboardPetSettings::default();
+        assert_eq!(d.bubble_scale, 1.0);
+        assert_eq!(d.bubble_fill, "#000000BF");
+        assert_eq!(d.bubble_text, "#FFFF00FF");
+        assert_eq!(d.bubble_border, "#00FFFFBF");
+        assert_eq!(d.bubble_border_width, 1.0);
+        assert_eq!(d.bubble_radius, 7.0);
+        assert_eq!(d.bubble_font, 0.0, "字号 0 = 内建 20 的哨兵");
+
+        // 旧配置缺这些键：全部走内建默认，不报错。
+        assert_eq!(pet("{}"), d);
+
+        // 显式字段：读入 → 写出 → 读回完全一致。
+        let cfg = pet(r##"{
+                "bubble_scale": 1.5,
+                "bubble_fill": "#11223344",
+                "bubble_text": "#AABBCCDD",
+                "bubble_border": "#01020304",
+                "bubble_border_width": 2.5,
+                "bubble_radius": 12.0,
+                "bubble_font": 26.0
+            }"##);
+        assert_eq!(cfg.bubble_scale, 1.5);
+        assert_eq!(cfg.bubble_fill, "#11223344");
+        assert_eq!(cfg.bubble_text, "#AABBCCDD");
+        assert_eq!(cfg.bubble_border, "#01020304");
+        assert_eq!(cfg.bubble_border_width, 2.5);
+        assert_eq!(cfg.bubble_radius, 12.0);
+        assert_eq!(cfg.bubble_font, 26.0);
+        let out = serde_json::to_value(&cfg).expect("可序列化");
+        let back: KeyboardPetSettings = serde_json::from_value(out).expect("写出的配置可读回");
+        assert_eq!(back, cfg);
+
+        // 坏色串 / 越界数值：配置层原样保留，消费者各自兜底与钳制。
+        let raw = pet(
+            r#"{"bubble_scale":9.0,"bubble_fill":"not-a-color","bubble_border_width":-3.0,"bubble_radius":99.0}"#,
+        );
+        assert_eq!(raw.bubble_scale, 9.0);
+        assert_eq!(raw.bubble_fill, "not-a-color");
+        assert_eq!(raw.bubble_border_width, -3.0);
+        assert_eq!(raw.bubble_radius, 99.0);
+    }
+
+    /// 废弃键：旧配置仍可读（persist 的 JSON 迁移在反序列化前看原始键），
+    /// 但新保存不再写回死键。
+    #[test]
+    fn deprecated_placement_and_margin_read_but_do_not_serialize() {
+        let cfg = pet(r#"{"placement":"top_left","margin":120}"#);
+        assert_eq!(cfg.placement, "top_left");
+        assert_eq!(cfg.margin, 120);
+
+        let out = serde_json::to_value(&cfg).expect("可序列化");
+        assert!(out.get("placement").is_none(), "废弃键不应再写回：{out}");
+        assert!(out.get("margin").is_none(), "废弃键不应再写回：{out}");
+        assert!(out.get("bubble_placement").is_some(), "其它字段照常写回");
+        let back: KeyboardPetSettings = serde_json::from_value(out).expect("写出的配置可读回");
+        assert_eq!(back, KeyboardPetSettings::default());
     }
 }

@@ -13,8 +13,8 @@
 //! # 跑法
 //!
 //! ```text
-//! python build/probe.py run rec_pip_share            # 子进程载体（生产默认路径）
-//! python build/probe.py run rec_pip_share --in-process  # 进程内线程载体
+//! python tools/build/probe.py run rec_pip_share            # 子进程载体（生产默认路径）
+//! python tools/build/probe.py run rec_pip_share --in-process  # 进程内线程载体
 //! ```
 //!
 //! 本探针扮演"主进程"：直接向 `capture_share` 发布一块**纯红测试面板**（真实

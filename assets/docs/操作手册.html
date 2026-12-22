@@ -168,37 +168,41 @@ body{padding-left:340px}
 <li>音效文件同样可以放到 <code>assets/Sounds/</code> 后在下拉里选。</li>
 </ul>
 
-<h3 id="虚拟键盘">虚拟键盘</h3>
+<h3 id="虚拟键盘">统一「虚拟键盘」父卡：选择类型，同一套设置</h3>
 <ul>
-<li>标题栏的「方案」下拉选<strong>布局</strong>；普通布局下面还有一行「风格」下拉，<br />
-  任何布局都能套任何风格。自带固定配色的布局不显示风格行。</li>
-<li>「工具」子卡（无开关）三行「布局器 / 皮肤-ddnet / 地图-ddnet」，点「打开」即启动对应的
-  随包 HTML 工具；「直播捕获」决定键盘画在
-  哪个表面；「风格/位置/窗口」子卡放风格选择、位置（四角 + 水平/垂直偏移）、
-  鼠标穿透、总不透明度、<strong>按键高亮</strong>（开关）、<strong>按下下沉</strong>（幅度）、
-  <strong>整体色相</strong>（-180°~+180°，0 = 不改色）与缩放等全局项。</li>
-<li>再往下是<strong>风格生成的卡片</strong>：<code>overall</code> 决定「整体」卡有哪些行，
+<li>键盘页只有一张<strong>「虚拟键盘」父卡</strong>：标题行是总开关 + <strong>类型下拉</strong>
+  （<code>仅键盘</code> / <code>键盘 + Tee 桌宠</code>，二选一）。切换只换呈现，不复制也不重置
+  任何设置；仅键盘时只有键盘板，桌宠类型下同一块键盘自动翻转 180° 并叠加人物、手和气泡。
+  子卡顺序：工具 → 直播捕获 → 键盘布局 / 外观 → 键盘风格 → 位置 / 窗口 → 3D 视角 → Tee 桌宠（卡片+子卡片）；
+  所有卡片常显，不按类型隐藏，虚拟键盘设置切到桌宠类型也照常沿用。</li>
+<li>全部共享：<strong>键盘布局 / 外观</strong>（标题栏选布局 + 不透明度/高亮/下沉/缩放/色相）、<strong>位置 / 窗口</strong>（位置、水平/垂直偏移、鼠标穿透）、<strong>3D 视角</strong>（旋转 X/Y/Z、
+  透视参数）、<strong>工具</strong>（键盘布局 / DDNet 资源）、<strong>键盘风格</strong>（风格下拉 + 桌布开关/颜色 +
+  整体卡与各 role 分组卡）、<strong>直播捕获</strong>（单套 live 设置，无捕获对象选择）。</li>
+<li>3D 旋转从虚拟键盘阶段就可用；开桌宠后沿用同一份视角并自动叠加 180° 朝向。</li>
+<li>桌宠类型专属子卡（组合方案 / Tee 形象 / 按键气泡）只在类型为「键盘桌宠 - Tee」时显示，
+  切回虚拟键盘时配置保留。</li>
+<li>风格生成的分组卡：<code>overall</code> 决定「整体」卡有哪些行，
   <code>roles</code> 决定分组——同色的字母 / 数字 / 标点 / 小键盘统一归 <code>key</code>，
   真正异色的类别才单列（双色风格多一个 <code>key.function</code>），鼠标件是 <code>mouse</code>。<br />
   有多少组、每组出现哪些参数，都由风格文件声明，行名不再带组名前缀。</li>
 <li>官方风格把键帽基准、侧壁厚度、圆角、空隙、字号放在「整体」卡；
-  <strong>缩放是全几何倍率、归「风格/位置/窗口」全局卡</strong>（不受 <code>overall</code>
+  <strong>缩放是全几何倍率、归「风格 / 位置 / 窗口」全局卡</strong>（不受 <code>overall</code>
   声明影响），同时作用于键帽、空隙、字号、圆角与侧壁厚度。没声明的按键自动继承整体。</li>
 <li>有分组时颜色只在分组卡里调；如果某套风格一个分组都没声明，
   整体会接管颜色，相当于“全部统一”。</li>
-<li>资源来自 <code>assets/VirtualKeyboards/</code>：布局是 <code>*.layout.json</code>，<br />
+<li>资源来自 <code>assets/Keyboard/</code>：布局是 <code>*.layout.json</code>，<br />
   风格是 <code>*.style.json</code>，作者把两者写死时是一个 <code>*.json</code> 自包含方案。<br />
   换布局或改面板参数后，键盘会按新尺寸重排。</li>
 <li><strong>键帽底图有两种来源</strong>：<strong>皮肤-ddnet</strong> 风格给每颗键各一张图（「按键」卡的
-  「皮肤图」下拉，随包 5 件 SVG 皮肤；也能用 <code>皮肤-ddnet.html</code> 把自己的图裁成键帽导进
+  「皮肤图」下拉，随包 5 件 SVG 皮肤；也能用「DDNet 资源」（皮肤分类：拖选框 / 本地 PNG）把图裁成键帽导进
   <code>styles/skin-ddnet/</code>）；<strong>地图-ddnet</strong> 风格是一张<strong>整图</strong>按位置切给每颗键
-  （「整体」卡的「图片」下拉，随包 4 张 DDNet 地图截图；<code>地图-ddnet.html</code> 可按选区 1:1 导出新图）。
+  （「整体」卡的「图片」下拉，随包 4 张 DDNet 地图截图；<code>DDNet.html</code> 的地图分类可按选框导出新图）。
   两套素材的作者与许可见各自文件夹里的 <code>素材来源.md</code>。</li>
 <li>勾选「鼠标穿透」后，键盘不拦鼠标，点击会落到下面的窗口——想正常操作就取消它。</li>
 </ul>
 
 <h3 id="直播捕获">直播捕获</h3>
-<p>在「虚拟键盘 → 直播捕获 → 画面来源」三选一：</p>
+<p>在「键盘 → 直播捕获 → 画面来源」三选一（统一一套设置，当前呈现是什么就捕获什么）：</p>
 <table>
 <thead>
 <tr><th>来源</th><th>怎么用</th><th>注意</th></tr>
@@ -235,10 +239,12 @@ body{padding-left:340px}
 
 <p>桌宠是一只待在键盘上的小 tee：打字时双手落到键帽、头顶按打字速度冒情绪符号；
 不打字时走动、跑步、发呆、坐下、跳跃、挥武器、钩锁摆荡、眨眼，久了就打盹。
-它在设置页有独立的一张卡，功能开关在卡片标题行。</p>
+它不再是独立模块：在「键盘」父卡把类型下拉选为「键盘桌宠 - Tee」，同一块键盘自动翻转
+并出现人物；切回「虚拟键盘」即收起人物与桌宠专属子卡。</p>
 
 <h3 id="组合方案">组合方案：选形象 / 布局 / 行为</h3>
-<p>桌宠卡里的「组合方案」子卡有六类下拉，每一类都是「一个文件 = 一个选项」：</p>
+<p>桌宠壳里的「组合方案」子卡有六类下拉，每一类都是「一个文件 = 一个选项」
+（键盘风格下拉已上收到共享「键盘风格」卡）：</p>
 <table>
 <thead><tr><th>下拉</th><th>选什么</th><th>随包自带</th></tr></thead>
 <tbody>
@@ -249,7 +255,22 @@ body{padding-left:340px}
 </tbody>
 </table>
 <div class="note">往对应目录丢一张新 PNG / 一份新 JSON，约 250ms 内面板就能选到，不用重开面板。
-桌宠的键盘布局与「虚拟键盘」各自独立：给桌宠换键位只改 <code>KeyboardPet/layouts/</code>，不影响虚拟键盘。</div>
+键盘布局池与虚拟键盘共用（<code>assets/Keyboard/layouts/</code>），两壳各自选自己的布局。</div>
+
+<h3 id="桌宠资源下载">工具（资源下载）</h3>
+<p>「键盘」父卡里的共享「工具」子卡收着两行随包 HTML 工具（键盘布局 / DDNet 资源），每行一个「打开」按钮。行为方案不再打开 HTML，改在「Tee 桌宠 → 组合方案」卡里直接编辑触发权重。</p>
+<p><code>DDNet.html</code>：顶层五个平级分类按钮（地图 / 武器 / 粒子 / 表情 / 皮肤），左侧列表可搜索、可排序，右侧是大图预览（滚轮缩放、拖动画面、双击复位）。皮肤与地图带方形选框，右下角「下载选区」把框内另存为 PNG；皮肤另有「本地 PNG…」上传，各类资源都有「下载当前」和「下载所有」（当前分类打包 zip）。地图分类用内嵌 WebGL 渲染完整 <code>.map</code> 后烘焙成单张不透明 PNG，拖动不再分层错位；文件离线时也可用内嵌文字清单。</p>
+<div class="note">下载的是 DDNet 标准 2:1 图集，放进 <code>.\assets\Keyboard\skins|weapons|emotes|particles\</code> 对应目录即可在「组合方案」下拉里选到。打开工具时程序会拉起本机只读数据代理解决图片跨域，不涉及任何上传。</div>
+
+<h3 id="behavior-recipe">行为方案：下拉选择 + 外部配方文件</h3>
+<p>设置页「虚拟键盘 → Tee 桌宠 → 组合方案 → 行为方案」只有一个下拉菜单：选「日常」「仅打字」或你自己放进 <code>.\assets\Keyboard\behaviors\</code> 的方案。面板不编辑 JSON、不显示权重文本、不提供额外按钮。</p>
+<ol>
+<li><strong>自定义在别处做</strong>：用文本编辑器新建 <code>behaviors/&lt;方案名&gt;.json</code>，只写 <code>{"schema":2,"based_on":"default","weights":{...}}</code>。动作 ID 与关系查随包《行为方案自定义说明》。</li>
+<li><strong>权重怎么算</strong>：权重只在抽签池内比较；被选中机会 = 该动作权重 ÷ 当次可触发动作的总权重。不是固定百分比，也不是“多久出现一次”。0 表示关闭。</li>
+<li><strong>生效</strong>：保存文件后约 250ms 自动出现在「行为方案」下拉，选中即可；不重启。改文件就等于改方案，UI 不参与编辑。</li>
+</ol>
+<div class="note"><strong>动作关系由引擎保证：</strong>「正面坐着」是挥挥手／伸懒腰的前置状态；攻击使用当前武器；「空手」状态下攻击信号改为约 0.7 秒的邦邦两拳，直到「切换武器」重新拿枪；只有需要站立的活动与正面坐姿互斥，键鼠输入会打断静坐/手势。</div>
+<div class="note">旧式带 <code>actions</code>/<code>tracks</code> 的方案继续兼容读取，但新自定义不再写坐标。这样面板最简单，文件也最小。</div>
 
 <h3 id="打字情绪">打字情绪（频率 → 表情符号）</h3>
 <p>桌宠会按你的操作快慢冒不同的头顶符号，符号一出现，眼睛也跟着变（这是 DDNet 本体的关联：
@@ -282,9 +303,8 @@ body{padding-left:340px}
   段的 <code>weapon</code>。想改成"一直睡"或调整冒几枚 zzz 才醒，也改 <code>sleep</code> 段。</li>
 </ul>
 
-<h3 id="桌宠直播捕获">直播捕获（桌宠 + 键盘一起上直播）</h3>
-<p>桌宠卡底部有「直播捕获」子卡，和「虚拟键盘」卡里那张是<strong>同一份设置的两个入口</strong>——
-桌宠和虚拟键盘在底层走同一张直播画布，改任意一处另一处跟着变，不能只让一个上直播。
+<h3 id="桌宠直播捕获">直播捕获（桌宠 / 虚拟键盘）</h3>
+<p>「键盘」父卡里只有一张统一「直播捕获」子卡，按当前键盘类型捕获（虚拟键盘或桌宠+键盘）。
 画面来源三选一：<strong>桌面</strong>（出厂，都只在你屏幕上）、<strong>独立窗口</strong>（一起搬进
 <code>CurSeen 虚拟键盘</code> 小窗，直播软件用窗口捕获）、<strong>浏览器源</strong>（本机服务，桌面不出窗、
 带透明通道）。抠图底色、浏览器源地址（「复制地址」按钮）、来源尺寸一直显示。详见随包
@@ -293,10 +313,15 @@ body{padding-left:340px}
 <h3 id="桌宠调参与进阶">调参与进阶（给 AI / modder）</h3>
 <p>桌宠的乐趣之一是可以深度定制。下面这些<strong>都不用改源码</strong>：</p>
 <ul>
-<li><strong>面板直接调</strong>：形象比例（0.1~5）、键帽大小、色相、Q弹速率、常驻表情、头顶符号开关、
-  键盘与气泡配色、3D 视角、位置偏移——都在桌宠卡的「形象调整 / 键盘风格 / 位置」子卡。</li>
-<li><strong>气泡</strong>：键帽字太小时按键自动在右侧冒气泡，没被新键顶替时约显示 <strong>5 秒</strong>；
-  气泡色可带不透明度（如出厂的半透明白），所设 alpha 真实生效。
+<li><strong>面板直接调</strong>：形象比例（0.1~5）、3D 旋转（「3D 视角」卡）、色相、Q弹速率、常驻表情、头顶符号开关
+  ——在桌宠壳的「3D 视角」「Tee 形象」子卡；键盘布局、Tee 形象、行为与图集
+  在「组合方案」子卡；不透明度 / 按键高亮 / 按下下沉 / 缩放已统一到键盘共用设置；
+  气泡接管勾选与气泡字大小在「按键气泡」子卡；共享的
+  「键盘风格」卡（风格下拉 + 桌面桌布开关/颜色 + 分组卡）只出现一次，
+  键帽配色、键间空隙、角色配色、桌布改一处两壳同步。</li>
+<li><strong>气泡</strong>：勾选「气泡接管键帽文字」后键帽文字隐藏、按键自动在键盘右侧冒气泡
+  （不勾 = 键帽文字总是显示）；气泡样式直接承接键帽风格（底/字/描边 = 键帽同三色），
+  没被新键顶替时约显示 <strong>5 秒</strong>。
   想改存活时长：高级设置 <code>config.json</code> 的 <code>keyboard_pet.bubble_life_ms</code>（毫秒，面板不显示）。</li>
 <li><strong>改行为方案 JSON</strong>（<code>behaviors/default.json</code>）：走动 / 跑步 / 坐下 / 攻击 / 跳跃的
   <code>chance</code> 和 <code>weight</code>、眨眼间隔、入睡时间、入睡武器摆放、切枪动画（换枪瞬间
@@ -305,7 +330,7 @@ body{padding-left:340px}
 </ul>
 <div class="note">接了 MCP 的 AI 可以自己查文档、改这些参数。给 AI / 进阶用户的完整参数表与改法示例，
 见随包文档 <code>assets/docs/键盘桌宠.md</code>；配置键全集见 <code>assets/docs/配置说明.md</code>；
-资产目录版图见 <code>assets/KeyboardPet/README.md</code>。</div>
+资产目录版图见 <code>assets/Keyboard/README.md</code>。</div>
 
 <hr />
 <h2 id="六-屏幕">六、屏幕</h2>
@@ -482,6 +507,8 @@ judged=false 的明确告诉我需要真机验收；最后 set_active 启用，�
   <div class="row"><button class="toc-toggle" type="button" aria-expanded="true" aria-label="折叠或展开本章">▾</button><a href="#五-键盘桌宠">五、键盘桌宠</a></div>
   <ul>
     <li><a href="#组合方案">组合方案：选形象 / 布局 / 行为</a></li>
+    <li><a href="#桌宠资源下载">资源下载（皮肤 / 武器 / 表情 / 粒子）</a></li>
+    <li><a href="#behavior-recipe">行为方案：原生权重配方（给 Tee 安排小动作）</a></li>
     <li><a href="#打字情绪">打字情绪（频率 → 表情符号）</a></li>
     <li><a href="#闲暇动作">闲暇动作与睡眠</a></li>
     <li><a href="#桌宠调参与进阶">调参与进阶（给 AI / modder）</a></li>

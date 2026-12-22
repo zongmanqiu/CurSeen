@@ -24,7 +24,8 @@ use curseen_ui::core::color::Argb;
 use curseen_ui::core::config::{Config, ParamValue, VirtualKeyboardSettings};
 use curseen_ui::core::draw::DrawList;
 use curseen_ui::core::geometry::Rect;
-use curseen_ui::modules::virtual_keyboard::{VirtualKeyboardModule, BORDER_W};
+use curseen_ui::core::paths;
+use curseen_ui::modules::virtual_keyboard::VirtualKeyboardModule;
 use curseen_ui::platform::display::ScreenRect;
 
 use curseen_ui::runtime::render::translate_offset;
@@ -33,6 +34,9 @@ use windui::text::DWriteEngine;
 
 const W: u32 = 1400;
 const H: u32 = 900;
+/// 描边粗细：原 `virtual_keyboard::BORDER_W` 常量已升级为出厂配置
+/// `virtual_keyboard.border_width`（同一口径的物理像素），探针取它的出厂值。
+const BORDER_W: f32 = 1.0;
 /// 背景色：必须与填色、描边都拉得开，否则「根本没画」与「被填色盖掉」读起来一模一样。
 const BG: [u8; 3] = [200, 60, 200];
 /// 渲染结果：合成像素、键位矩形（图例 + 外接框）、描边参考色、填色参考色。
@@ -431,9 +435,7 @@ fn tag(ov: &[(&str, f32)]) -> String {
 
 /// 读风格 JSON 里的键帽 idle 描边色与填色（判据的分类器基准，不硬编码颜色）。
 fn style_colors(style: &str) -> ([u8; 3], [u8; 3]) {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets")
-        .join("VirtualKeyboards")
+    let p = paths::keyboard_asset_dir()
         .join("styles")
         .join(format!("{style}.style.json"));
     let txt = std::fs::read_to_string(&p).expect("读风格 JSON");

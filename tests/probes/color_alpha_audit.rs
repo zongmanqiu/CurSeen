@@ -5,7 +5,7 @@
 //! mlua 会把缺失键 Nil 转成 false，导致所有没写 alpha 的颜色选择器都没有透明度。
 //! 修复后颜色默认带 alpha；本探针验证**四个包**的脚本确实把 alpha 乘进了输出。
 //!
-//! 跑法：`python build/probe.py run color_alpha_audit`
+//! 跑法：`python tools/build/probe.py run color_alpha_audit`
 
 #![cfg(windows)]
 

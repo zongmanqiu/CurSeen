@@ -157,6 +157,127 @@ impl DrawList {
             .chain(self.post.iter())
     }
 
+    /// 本帧实际会画出像素的保守外接矩形（世界坐标）。
+    ///
+    /// 这条只供「覆盖层按内容区域缩放」使用，不能当成渲染裁剪器：遇到描边
+    /// （miter join 的尖角会伸出几何外接框）、清屏、文字整形（真实字宽由渲染层
+    /// 的 DirectWrite 决定）一律返回 `None`，调用方必须回退整屏。这样新出现的
+    /// 画法即使没被这里识别，也只是少一次缩窗，不会把内容裁掉。
+    pub fn content_bounds(&self) -> Option<Rect> {
+        self.content_bounds_checked().ok().flatten()
+    }
+
+    /// [`Self::content_bounds`] 的可判定版：`Err(())` 表示本帧有无法安全估算边界的
+    /// 指令；调用方必须回退整屏，不能把 `Ok(None)`（当前没有可绘制内容）当成同类。
+    pub fn content_bounds_checked(&self) -> Result<Option<Rect>, ()> {
+        let mut out: Option<Rect> = None;
+        for cmd in self.ordered() {
+            let r = match cmd {
+                DrawCmd::Fill { shape, .. } => self.shape_bounds(shape),
+                DrawCmd::PushAlpha(_) | DrawCmd::PopAlpha => continue,
+                DrawCmd::Image { dest, angle, .. } => Some(rotated_image_bounds(*dest, *angle)),
+                DrawCmd::Stroke { .. }
+                | DrawCmd::Clear(_)
+                | DrawCmd::Text { .. }
+                | DrawCmd::TextCentered { .. }
+                | DrawCmd::TextInBox { .. } => return Err(()),
+            };
+            if let Some(r) = r {
+                if !(r.x.is_finite() && r.y.is_finite() && r.w.is_finite() && r.h.is_finite()) {
+                    return Err(());
+                }
+                out = Some(match out {
+                    Some(acc) => acc.union(r),
+                    None => r,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// 浏览器直播帧复用用的绘制内容指纹。
+    ///
+    /// 只识别空闲直播帧实际会出现的指令（位图与透明分组）；其它指令一律返回
+    /// `None`，调用方不得复用。新增画法默认回退重新渲染，代价只是少一次跳过，
+    /// 不会因为哈希漏字段而把旧帧当成新帧。
+    ///
+    /// 位图只计 `Rc` 分配身份、不扫像素：同一份 `Rc` 的像素不会变化，而调用方
+    /// 负责让上一帧的 `Rc` 保持存活，避免地址复用造成假命中。
+    pub fn render_reuse_hash(&self) -> Option<u64> {
+        fn feed(hash: &mut u64, bytes: &[u8]) {
+            for &byte in bytes {
+                *hash ^= u64::from(byte);
+                *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        feed(&mut hash, b"curseen-draw-reuse-v1");
+        for cmd in self.ordered() {
+            match cmd {
+                DrawCmd::Image {
+                    idx,
+                    dest,
+                    alpha,
+                    nearest,
+                    angle,
+                } => {
+                    let image = self.images.get(*idx)?;
+                    feed(&mut hash, &[1]);
+                    feed(&mut hash, &(Rc::as_ptr(image) as usize).to_le_bytes());
+                    for value in [dest.x, dest.y, dest.w, dest.h, *alpha, *angle] {
+                        feed(&mut hash, &value.to_bits().to_le_bytes());
+                    }
+                    feed(&mut hash, &[u8::from(*nearest)]);
+                }
+                DrawCmd::PushAlpha(alpha) => {
+                    feed(&mut hash, &[2]);
+                    feed(&mut hash, &alpha.to_bits().to_le_bytes());
+                }
+                DrawCmd::PopAlpha => feed(&mut hash, &[3]),
+                _ => return None,
+            }
+        }
+        Some(hash)
+    }
+
+    /// 与 [`Self::render_reuse_hash`] 同源的帧复用快照：除指纹外，把本帧引用到的
+    /// 位图 `Rc` 一并交出去。调用方在下一帧命中前必须持有这些引用，否则旧地址
+    /// 可能被新位图复用，只比 `Rc` 地址的指纹就会假命中。
+    pub fn render_reuse_snapshot(&self) -> Option<(u64, Vec<Rc<RgbaBitmap>>)> {
+        self.render_reuse_hash()
+            .map(|hash| (hash, self.images.clone()))
+    }
+
+    fn shape_bounds(&self, shape: &Shape) -> Option<Rect> {
+        match shape {
+            Shape::Rect { rect, .. } => Some(*rect),
+            Shape::Circle { center, radius } => {
+                let r = radius.abs();
+                Some(Rect::new(center.x - r, center.y - r, r * 2.0, r * 2.0))
+            }
+            Shape::Ellipse {
+                center,
+                radius_x,
+                radius_y,
+            } => {
+                let rx = radius_x.abs();
+                let ry = radius_y.abs();
+                Some(Rect::new(center.x - rx, center.y - ry, rx * 2.0, ry * 2.0))
+            }
+            Shape::Line { a, b } => Some(Rect::from_points(*a, *b)),
+            Shape::Polyline { points, .. } => {
+                let mut it = self.range(*points).iter();
+                let first = *it.next()?;
+                let mut out = Rect::from_points(first, first);
+                for p in it {
+                    out = out.union(Rect::from_points(*p, *p));
+                }
+                Some(out)
+            }
+        }
+    }
+
     pub fn fill_rect(&mut self, rect: Rect, color: Argb) {
         self.push(DrawCmd::Fill {
             shape: Shape::Rect { rect, radius: 0.0 },
@@ -528,6 +649,19 @@ impl DrawList {
     }
 }
 
+/// 旋转图像的外接矩形（世界坐标）。`angle` 的单位是圈，与 `DrawCmd::Image` 一致。
+fn rotated_image_bounds(dest: Rect, angle: f32) -> Rect {
+    // angle 是圈数（与 DrawCmd::Image / 渲染层一致），三角函数要弧度。
+    let (sin, cos) = (angle * std::f32::consts::TAU).sin_cos();
+    let hw = dest.w * 0.5;
+    let hh = dest.h * 0.5;
+    let ex = hw * cos.abs() + hh * sin.abs();
+    let ey = hw * sin.abs() + hh * cos.abs();
+    let cx = dest.x + hw;
+    let cy = dest.y + hh;
+    Rect::new(cx - ex, cy - ey, ex * 2.0, ey * 2.0)
+}
+
 /// 折线在点池里的引用。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PointRange {
@@ -783,5 +917,94 @@ mod tests {
                                                         // top 的 a 画在 normal 的 b 之上
         assert_eq!(fill_colors(&dl).last(), Some(&a));
         assert_eq!(fill_colors(&dl).first(), Some(&b));
+    }
+
+    #[test]
+    fn content_bounds_unions_fills_and_rotated_images() {
+        let mut dl = DrawList::new();
+        assert!(dl.content_bounds().is_none());
+
+        dl.fill_rect(Rect::new(10.0, 20.0, 30.0, 40.0), Argb(0xFFFF0000));
+        dl.fill_circle(Point::new(60.0, 50.0), 5.0, Argb(0xFFFF0000));
+        let b = dl.content_bounds().expect("fill bounds");
+        assert_eq!((b.x, b.y, b.w, b.h), (10.0, 20.0, 55.0, 40.0));
+
+        dl.clear();
+        let bitmap = RgbaBitmap::new(1, 1, vec![0; 4]).expect("1x1 bitmap");
+        dl.image_rotated(
+            Rc::new(bitmap),
+            Rect::new(100.0, 200.0, 50.0, 20.0),
+            1.0,
+            0.25,
+        );
+        let b = dl.content_bounds().expect("rotated image bounds");
+        // angle 的单位是圈：0.25 圈 = 90°。
+        let (sin, cos) = (0.25 * std::f32::consts::TAU).sin_cos();
+        let hw = 25.0 * cos.abs() + 10.0 * sin.abs();
+        let hh = 25.0 * sin.abs() + 10.0 * cos.abs();
+        assert!((b.x - (125.0 - hw)).abs() < 1e-4);
+        assert!((b.y - (210.0 - hh)).abs() < 1e-4);
+        assert!((b.w - hw * 2.0).abs() < 1e-4);
+        assert!((b.h - hh * 2.0).abs() < 1e-4);
+    }
+
+    /// 90°（0.25 圈）把 100×20 的图转成 20×100 的外接框；按弧度算会得到近似原尺寸。
+    #[test]
+    fn rotated_image_bounds_quarter_turn_swaps_extent() {
+        let mut dl = DrawList::new();
+        let bitmap = RgbaBitmap::new(1, 1, vec![0; 4]).expect("1x1 bitmap");
+        dl.image_rotated(Rc::new(bitmap), Rect::new(0.0, 0.0, 100.0, 20.0), 1.0, 0.25);
+        let b = dl.content_bounds().expect("90° rotated image bounds");
+        assert!((b.w - 20.0).abs() < 1e-4, "90° 后宽应约 20，实际 {}", b.w);
+        assert!((b.h - 100.0).abs() < 1e-4, "90° 后高应约 100，实际 {}", b.h);
+    }
+
+    #[test]
+    fn content_bounds_falls_back_for_unmodelled_commands() {
+        let mut dl = DrawList::new();
+        dl.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Argb(0xFFFF0000));
+        dl.stroke_rect(Rect::new(0.0, 0.0, 10.0, 10.0), 1.0, Argb(0xFFFF0000));
+        assert!(dl.content_bounds().is_none());
+        assert!(dl.content_bounds_checked().is_err());
+
+        dl.clear();
+        dl.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Argb(0xFFFF0000));
+        dl.push(DrawCmd::PushAlpha(0.5));
+        dl.push(DrawCmd::PopAlpha);
+        assert!(dl.content_bounds().is_some());
+    }
+
+    #[test]
+    fn render_reuse_hash_matches_identical_and_differs_on_image_changes() {
+        let make = || Rc::new(RgbaBitmap::new(1, 1, vec![0; 4]).expect("1x1 bitmap"));
+        let rect = Rect::new(10.0, 20.0, 30.0, 40.0);
+        let img = make();
+
+        let mut a = DrawList::new();
+        a.pixel_image(img.clone(), rect, 0.8);
+        a.push(DrawCmd::PushAlpha(0.5));
+        a.push(DrawCmd::PopAlpha);
+        let mut b = DrawList::new();
+        b.pixel_image(img.clone(), rect, 0.8);
+        b.push(DrawCmd::PushAlpha(0.5));
+        b.push(DrawCmd::PopAlpha);
+        assert_eq!(a.render_reuse_hash(), b.render_reuse_hash());
+        assert!(a.render_reuse_hash().is_some());
+
+        let mut moved = DrawList::new();
+        moved.pixel_image(img.clone(), Rect::new(11.0, 20.0, 30.0, 40.0), 0.8);
+        assert_ne!(a.render_reuse_hash(), moved.render_reuse_hash());
+
+        let mut rotated = DrawList::new();
+        rotated.image_rotated(img.clone(), rect, 0.8, 0.009);
+        assert_ne!(a.render_reuse_hash(), rotated.render_reuse_hash());
+
+        let mut other = DrawList::new();
+        other.pixel_image(make(), rect, 0.8);
+        assert_ne!(a.render_reuse_hash(), other.render_reuse_hash());
+
+        let mut with_fill = DrawList::new();
+        with_fill.fill_rect(rect, Argb(0xFFFF0000));
+        assert_eq!(with_fill.render_reuse_hash(), None);
     }
 }

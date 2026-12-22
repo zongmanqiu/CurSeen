@@ -25,9 +25,10 @@ const MIN_DELTA_TIME: f64 = 1.0 / 240.0;
 const MAX_DELTA_TIME: f64 = 1.0 / 20.0;
 
 fn duration_scale(duration_cfg: f32) -> f32 {
-    // 下限从 QmClient 的 0.2 放宽到 0.02：桌宠 jelly_speed 最大 10 时
-    // duration=30/10=3 → duration/100=0.03，原 0.2/0.05 下限会 clamp 掉快速档。
-    let d = (duration_cfg / 100.0).clamp(0.02, 5.0);
+    // 下限从 QmClient 的 0.2 一路放宽到 0.012：速率上限抬到 20 时 duration_cfg=1.5 →
+    // /100=0.015，原 0.02 会把 15~20 整段钳成同一档（滑条后 1/4 变死区）。0.012 让 1~20
+    // 全程单调；再低就没意义了——20 档回落已约 2.5 帧，60fps 下第 3 帧起肉眼无差。
+    let d = (duration_cfg / 100.0).clamp(0.012, 5.0);
     d.powf(1.65)
 }
 
@@ -241,11 +242,12 @@ mod tests {
         assert!(fast < slow, "快速档弹簧应更快回落：fast剩余={fast} slow剩余={slow}");
     }
 
-    /// ★ 速率上限 10（duration=30/10=3 → duration/100=0.03）时弹簧仍稳定收敛：
-    /// 解析解对任意 dt 稳定，这里钉死极端档不产生 NaN / 不发散（用户把速率拉满的场景）。
+    /// ★ 速率上限 20（duration=30/20=1.5 → /100=0.015，靠放宽后的 0.012 下限才没被钳掉）
+    /// 时弹簧仍稳定收敛，且**严格快于 10 档**——后者是"钳位没把上限变成死区"的判据：
+    /// 只钉"不产生 NaN"的话，15~20 全被钳成同一档也照样绿。
     #[test]
     fn fastest_speed_stays_stable() {
-        let duration = 30.0 / 10.0; // jelly_speed=10
+        let duration = 30.0 / 20.0; // jelly_speed=20（面板上限）
         let mut s = JellyState::new();
         s.initialized = true;
         s.prev_input_vel = (0.0, 0.0);
@@ -268,6 +270,37 @@ mod tests {
             s.deform.0.abs() < 1.0,
             "最快档 60 帧应明显衰减到初值 10% 内：{}",
             s.deform.0
+        );
+
+        // ★ 钳位放宽必须换来**真的**更快：上面那个 dt=16.67 的极端循环里 10/20 档都一帧
+        // 归零，分不出差别（只钉"不发散"就放过了"上限是死区"这个缺陷）。这里按生产量级
+        // 的 dt（1/60 秒）比 5 步后的剩余形变，20 档要明显更小。
+        let settle = |duration_cfg: f32| -> f32 {
+            let mut st = JellyState::new();
+            st.initialized = true;
+            st.prev_input_vel = (0.0, 0.0);
+            st.deform = (10.0, 0.0);
+            st.deform_velocity = (0.0, 0.0);
+            for _ in 0..5 {
+                st.update(
+                    (0.0, 0.0),
+                    1.0,
+                    false,
+                    false,
+                    1.0 / 60.0,
+                    duration_cfg,
+                    DEFAULT_STRENGTH_CFG,
+                );
+            }
+            st.deform.0.abs()
+        };
+        let (mid, fast, slow) = (settle(30.0 / 15.0), settle(30.0 / 20.0), settle(30.0 / 10.0));
+        assert!(fast < slow, "20 档应快于 10 档：fast={fast} slow={slow}");
+        // ★ 这条才是"钳位死区"的判据：旧 0.02 下限把 duration_cfg < 2（速率 > 15）全部
+        // 压成同一档，15 与 20 会**完全相等**——只比 10/20 是抓不到的。
+        assert!(
+            mid > fast + 1e-4,
+            "速率 15→20 必须仍在变快，否则钳位把滑条尾段吃成死区：15档={mid} 20档={fast}"
         );
     }
 

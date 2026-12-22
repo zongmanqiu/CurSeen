@@ -4,7 +4,7 @@ const fs = require('fs'), vm = require('vm');
 // 校验对象：随包的布局器 HTML。默认相对本夹具自定位；CURSEEN_VK_HTML 可指向 build 目录那份。
 // 读不到就直接失败——夹具跑不起来不等于通过。
 const HTML = process.env.CURSEEN_VK_HTML
-  || require('path').resolve(__dirname, '../../../assets/VirtualKeyboards/虚拟键鼠布局器.html');
+  || require('path').resolve(__dirname, '../../../assets/Keyboard/虚拟键鼠布局器.html');
 if (!require('fs').existsSync(HTML)) { console.log('FAIL 布局器 HTML 不存在 ' + HTML); process.exit(2); }
 const html = fs.readFileSync(HTML, 'utf8');
 const code = html.match(/<script>([\s\S]*)<\/script>/)[1];
@@ -59,7 +59,7 @@ ok('普通键的「按键文本」不禁用（对照臂）', !/id="pText"[\s\S]*
 
 // ── 2. 另存为：按钮名、选位置通道、取消、回退下载 ────────────────────────
 ok('右上角按钮改名「另存为…」', /id="btnExport"[^>]*>另存为…<\/button>/.test(html) && !/导出布局<\/button>/.test(html));
-ok('中栏底部有「请保存到 …layouts」提示', /请保存到 <code>\.\\assets\\VirtualKeyboards\\layouts<\/code>（相对 exe 目录）/.test(html));
+ok('中栏底部有「请保存到 …layouts」提示', /请保存到 <code>\.\\assets\\Keyboard\\layouts<\/code>（相对 exe 目录）/.test(html));
 R('loadPreset("ansi_60")');
 (async () => {
   let picked = null, written = null;

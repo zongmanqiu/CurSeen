@@ -25,6 +25,7 @@ pub mod sfx;
 pub mod store_state;
 pub mod temp_usage;
 pub mod tokens;
+pub(crate) mod md_rich;
 pub mod update_window;
 
 // 重新导出主要组件

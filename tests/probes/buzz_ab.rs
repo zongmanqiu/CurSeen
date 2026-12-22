@@ -5,7 +5,7 @@
 //! 本探针做决定性 A/B：同一环境连录两段（仅差 denoise 档位），解码落盘交
 //! Python 比对底噪谱。若尖刺只在降噪档出现，伪影实锤。
 //!
-//! 跑法：`python build/probe.py run buzz_ab`（真录两段 6s，合计 ~14s）。
+//! 跑法：`python tools/build/probe.py run buzz_ab`（真录两段 6s，合计 ~14s）。
 
 use std::time::Duration;
 

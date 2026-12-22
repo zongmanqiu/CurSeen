@@ -1,6 +1,6 @@
 [package]
 name = "curseen-ui"
-version = "2.4.0"
+version = "2.5.0"
 edition = "2021"
 rust-version = "1.94"
 # ★ description 与 README 主标题 / 托盘 tooltip / 关于页副标题同一套口径（2026-10-08 定稿）。
@@ -161,6 +161,54 @@ path = "examples/vk_skin_slice_probe.rs"
 name = "wic_decode_probe"
 path = "examples/wic_decode_probe.rs"
 
+# ── 2026-12-21 补登记（第五份差异报告 L8）：以下探针此前只靠 cargo 自动发现 ──
+# 没有条目就没有用途注释，也不能声明 `required-features`。
+# E3 最小 GPU 合成探针：D3D11 + DXGI flip-model + DirectComposition 透明覆盖层。
+[[example]]
+name = "dcomp_gpu_probe"
+path = "examples/dcomp_gpu_probe.rs"
+# E3.3 探针：键盘桌宠的真实 DrawList 直接交给 D3D11+DComp 做精灵合成。
+[[example]]
+name = "dcomp_sprite_probe"
+path = "examples/dcomp_sprite_probe.rs"
+# E1 单帧成本拆分：纯桌面键盘桌宠一帧的覆盖层内部开销（底板/键帽/桌宠/文字/阴影…）。
+[[example]]
+name = "desktop_pet_cost_probe"
+path = "examples/desktop_pet_cost_probe.rs"
+# 直播包围盒实测：桌宠 + 按键气泡实际墨迹包围盒，回答直播窗口该留多少余量。
+[[example]]
+name = "kbpet_live_bbox_probe"
+path = "examples/kbpet_live_bbox_probe.rs"
+# 键盘桌宠设置卡离屏预览：整页按出厂风格渲染成 PNG。
+[[example]]
+name = "kbpet_panel_preview"
+path = "examples/kbpet_panel_preview.rs"
+# 键盘桌宠离屏视觉探针：真实链路（配置 → draw → 翻译层）出 PNG。
+[[example]]
+name = "kbpet_scene_probe"
+path = "examples/kbpet_scene_probe.rs"
+# 直播性能生产等效进程探针：真实覆盖层 / 独立窗 / 浏览器服务 + 合成键鼠输入。
+# `probe-metrics` 可选（打开后 Runtime 才累计帧/直播帧计数）；不打开也能编译运行。
+[[example]]
+name = "live_mode_cost_probe"
+path = "examples/live_mode_cost_probe.rs"
+# MP4 帧导出：按固定帧率把视频逐帧解成 PNG，供相邻帧对比。
+[[example]]
+name = "mp4_frames_dump"
+path = "examples/mp4_frames_dump.rs"
+# E4 组合探针：真实 DrawList 的 D3D11 + DComp 渲染，由 windui 消息循环驱动。
+[[example]]
+name = "windui_dcomp_live_probe"
+path = "examples/windui_dcomp_live_probe.rs"
+# E4 同线程集成：windui 分层输入窗 + 原生 DComp swapchain 视觉窗。
+[[example]]
+name = "windui_dcomp_pair_probe"
+path = "examples/windui_dcomp_pair_probe.rs"
+# E4 试针：windui 分层透明窗（UpdateLayeredWindow）的鼠标命中，与 DComp 探针对照。
+[[example]]
+name = "windui_layered_probe"
+path = "examples/windui_layered_probe.rs"
+
 # ── 真机探针（tests/probes/，需硬件或真实窗口，**不是门禁**） ──
 #
 # ★★★ 这些探针**默认不在 `Cargo.toml` 里登记**，这是刻意的（2026-10-05 实测）：
@@ -289,6 +337,9 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    # E3 GPU 合成原型（examples/dcomp_gpu_probe.rs）：D3D11 纹理 + DirectComposition。
+    # 只打开绑定；产品路径暂时不引用，先验证透明窗合成与系统兼容性。
+    "Win32_Graphics_DirectComposition",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
     # QQ/TIM 粘贴探针（tests/probes/qq_paste.rs）：UIA 读输入框内容验证端到端粘贴。
@@ -363,11 +414,18 @@ rand = "0.8"
 nnnoiseless = { version = "0.5.2", default-features = false }
 
 # ── 构建期/开发期工具特性（2026-09-28 新增，与上面大扫除删除的死 feature 不同：
-#    这里有真实的 `dep:` 消费，且只影响 examples/gen_icon.rs，不进发布产物） ──
+#    每个 feature 都由 examples 消费，默认关闭，不改变默认发布产物） ──
 [features]
 # 打开它才能跑 `cargo run --example gen_icon --features icon-gen`：
 # 由 assets/icons/icon*.svg 与 assets/images/*.svg 光栅化出全部位图产物。
 icon-gen = []
+# 打开后 Runtime 累加帧/直播帧计数，供 examples/live_mode_cost_probe.rs 测量出帧率。
+# 只服务测量，默认关闭；不要在性能对比的不同轮次里混用开关状态。
+probe-metrics = []
+# 打开后 windui 编入 Direct2D 后端，供直播窗 GPU 栅格实验使用；运行时还须设
+# WINDUI_D2D=1 才会实际接管（分层覆盖层由补丁 107 保护，始终走 LayeredBackend）。
+# 默认关闭，不改变发布产物。
+probe-d2d = ["windui/d2d"]
 
 [build-dependencies]
 # ★ 无构建依赖（`[build-dependencies]` 整段为空，故不列）。exe 图标是 `build.rs` 自己
