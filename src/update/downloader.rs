@@ -142,6 +142,8 @@ mod tests {
     fn redirect_whitelist_is_official_only() {
         for good in [
             "https://gitee.com/qiuzongman/curseen/releases/download/2.4.0/CurSeen_2.4.0.zip",
+            "https://gitee.com/qiuzongman/curseen/attach_files/4291231/download/CurSeen_2.5.0.zip",
+            "https://foruda.gitee.com/attach_file/1797951543547492104/curseen_2.5.0.zip?token=x&ts=1797952554&attname=CurSeen_2.5.0.zip",
             "https://github.com/zongmanqiu/CurSeen/releases/download/2.4.0/CurSeen_2.4.0.zip",
             "https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/2?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=x",
             "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?x=y",
@@ -158,6 +160,8 @@ mod tests {
             "https://evil.example/CurSeen_2.4.0.zip",
             "https://objects.githubusercontent.com.evil.example/x",
             "https://github.com.evil.example/zongmanqiu/CurSeen/x.zip",
+            "https://foruda.gitee.com.evil.example/attach_file/x.zip",
+            "https://foruda.gitee.com/other_path/x.zip",
             "http://objects.githubusercontent.com/x",
         ] {
             assert!(

@@ -131,12 +131,16 @@ pub(super) struct EmoteSheet {
 impl EmoteSheet {
     /// 从图集 PNG 切出全部表情。图集缺失/损坏返回 None（调用方静默跳过表情）。
     pub(super) fn load(path: &Path) -> Option<EmoteSheet> {
-        let raw = super::load_file(path).ok()?;
+        Self::from_bitmap(super::load_file(path).ok()?)
+    }
+
+    /// 与 DDNet `CheckImageDivisibility(4×4)` 同口径：任意合法分辨率按 4×4 逻辑网格
+    /// 取样为 16 枚精灵；绘制处固定映射到 `64×64·h` 的逻辑 quad，源 PNG 是高清或非方形
+    /// 像素格都不会改变官方表情的比例。
+    fn from_bitmap(raw: Rc<RgbaBitmap>) -> Option<EmoteSheet> {
+        let raw = super::modular::normalize_atlas_grid(raw, 4, 4)?;
         let cw = raw.w / 4;
         let ch = raw.h / 4;
-        if cw == 0 || ch == 0 {
-            return None;
-        }
         let mut bits = Vec::with_capacity(16);
         for &(_, _, gx, gy) in &Emote::ALL {
             // 单格裁切失败时兜底 1×1 透明图：一枚坏格不拖垮整张图集（渲染处按透明图处理）。
@@ -190,5 +194,35 @@ mod tests {
         }
         // 16 枚全覆盖，无遗漏。
         assert_eq!(Emote::ALL.len(), 16);
+    }
+
+    /// 自定义表情图集与官方一样按 4×4 逻辑网格取样：高清/非方像素只提高细节，
+    /// 每枚表情仍由绘制端映射到固定方形逻辑 quad，不随 PNG 分辨率改变比例或错格。
+    #[test]
+    fn custom_emote_atlas_is_sampled_by_logical_grid() {
+        let (w, h) = (2048u32, 1024u32);
+        let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                rgba[i..i + 4].copy_from_slice(&[(x / 512) as u8, (y / 256) as u8, 99, 255]);
+            }
+        }
+        let sheet = EmoteSheet::from_bitmap(Rc::new(
+            RgbaBitmap::new(w, h, rgba).expect("合成表情图集尺寸合法"),
+        ))
+        .expect("高清异形像素格表情图集应加载");
+        for &(kind, _, gx, gy) in &Emote::ALL {
+            let bmp = sheet.sprite(kind);
+            assert_eq!((bmp.w, bmp.h), (512, 256), "{kind:?} 应按实际 4×4 格切出");
+            for (x, y) in [(0, 0), (511, 255), (257, 128)] {
+                let i = ((y * bmp.w + x) * 4) as usize;
+                assert_eq!(
+                    &bmp.rgba[i..i + 4],
+                    &[gx as u8, gy as u8, 99, 255],
+                    "{kind:?} 像素({x},{y})取自错误格"
+                );
+            }
+        }
     }
 }

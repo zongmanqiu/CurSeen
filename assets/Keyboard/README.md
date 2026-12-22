@@ -77,6 +77,7 @@ assets/Keyboard/
 - `weapons/`、`emotes/`、`particles/`：与皮肤/行为同级的三类 DDNet 图集，各按 id 独立替换
   （随包各一份 `default.png`，下拉显示「DDNet原版」）。「组合方案」子卡各有独立下拉；动作调度、皮肤切图都不读图集名，
   换图即换素材不改逻辑。空 id（老配置未迁移）回落到各自目录的 `default.png`。
+  **自定义 PNG 的分辨率可高于随包默认值**：处理口径对齐 DDNet 原版——`weapons/` 按 32×16 逻辑网格、`particles/` 按 8×8、`emotes/` 按 4×4 归一化取样；输出几何仍按逻辑格宽高（武器 canonical 32px/格），不会因为源 PNG 是高清或非方像素格而裁错位、拉伸变形。尺寸不整除网格时按原版 `CheckImageDivisibility/HighestBit` 先归一到合法画布。
 - 调参层：**人物比例**（0.5~5.0，「Tee 形象」）只缩放 tee。**Q弹速率**（「Tee 形象」，0~10）中 0 = 关闭形变。位置 / 偏移 / 键帽大小收在「位置尺寸」子卡；旧「键盘比例」（keyboard_scale）已废弃不参与渲染。
 - `layouts/`（2026-12-14 起已并入 `assets/Keyboard/layouts/`，桌宠不再持有本目录）：布局与虚拟键盘**文件级共用**，一份 `*.layout.json` 两个键盘的下拉都可见；行/键几何、`at` 绝对定位、`path` 异形
   鼠标件、`backdrop`、`indicator` 的解析复用虚拟键盘的权威实现。
@@ -348,7 +349,7 @@ body/hand/feet/eyes 全部走这条；早期"outline_as_color 染黑"方案已�
 
 `emoticons.png`（16 枚官方表情）与 `game.png`（武器/钩锁精灵，P2/P3 用）取自
 DDNet 客户端数据（本地镜像 `.ex/ddnet/QmClient-master/data/`），格位定义见
-`ddnet-master/datasrc/content.py:410-425`（emoticons 4×4）与 `:355-385`（game 25×16）。
+`ddnet-master/datasrc/content.py:410-425`（emoticons 4×4）与 `:355-385`（game 32×16 逻辑网格）。
 DDNet 数据文件许可为 CC-BY-SA 4.0（见 DDNet 仓库 LICENSE）——随包分发需保留本署名。
 
 ★ **武器/动作与皮肤无关**：`game.png` 是共享图集，不按皮肤分份；`default.json` 的 6 把武器 attack

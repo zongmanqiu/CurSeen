@@ -1972,11 +1972,13 @@ fn test_pet_only_cards_documented_as_always_mounted() {
         "桌宠卡不能按类型隐藏"
     );
 
+    // 版本历史按版本冻结：统一键盘的说明写在首次引入它的 2.5.0 小节，补丁版（如 2.5.1）
+    // 的当前小节只列修复，不能要求每个补丁重复抄一遍功能描述。这里查整份 HISTORY：
+    // 既有正确口径、且没有任何一节还留着“仅在桌宠类型显示”的旧说法。
     let history = read(&root.join("main/docs/HISTORY.md"));
-    let (_, current) = current_history_section(&history);
     let doc = read(&root.join("main/assets/docs/键盘桌宠.md"));
     for (rel, text) in [
-        ("HISTORY.md 当前小节", current.as_str()),
+        ("HISTORY.md", history.as_str()),
         ("assets/docs/键盘桌宠.md", doc.as_str()),
     ] {
         assert!(

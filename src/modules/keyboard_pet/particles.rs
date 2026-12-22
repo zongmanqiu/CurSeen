@@ -60,20 +60,24 @@ impl ParticleSheet {
         self.sprites.iter().map(|b| b.rgba.len()).sum()
     }
     pub(super) fn load(path: &Path) -> Option<Self> {
-        let raw = super::load_file(path).ok()?;
-        let cs = (raw.w / 8).min(raw.h / 8);
-        if cs == 0 {
-            return None;
-        }
+        Self::from_bitmap(super::load_file(path).ok()?)
+    }
+
+    /// 对齐原版 `CheckImageDivisibility(8×8)` + 归一化 UV：自定义高清/非方像素图集先按
+    /// 8×8 逻辑网格取样，再缩回 canonical 64px/格。随包 512×512 原样通过，不走重采样。
+    fn from_bitmap(raw: Rc<RgbaBitmap>) -> Option<Self> {
+        let raw = super::modular::normalize_atlas_grid(raw, 8, 8)?;
+        let cw = raw.w / 8;
+        let ch = raw.h / 8;
         let cut = |s: Sprite| -> Option<Rc<RgbaBitmap>> {
             let (gx, gy, gw, gh) = s.cell();
-            raw.crop(
-                gx as i32 * cs as i32,
-                gy as i32 * cs as i32,
-                gw as i32 * cs as i32,
-                gh as i32 * cs as i32,
-            )
-            .map(Rc::new)
+            let piece = raw.crop(
+                gx as i32 * cw as i32,
+                gy as i32 * ch as i32,
+                gw as i32 * cw as i32,
+                gh as i32 * ch as i32,
+            )?;
+            super::modular::resize_box(&piece, gw * 64, gh * 64).map(Rc::new)
         };
         Some(Self {
             sprites: [
@@ -435,6 +439,39 @@ mod tests {
             after < initial * 0.3,
             "60fps 下烟雾应明显衰减：初速 {initial:.0} → {after:.0}"
         );
+    }
+
+    /// 高清及非方像素的自定义 particles.png：必须按 8×8 逻辑网格切、归一到 canonical
+    /// 64px/格；旧实现取 min(w,h)/8 方形格，矩形源图会切错位并被拉歪。
+    #[test]
+    fn custom_particle_atlas_uses_eight_by_eight_logical_grid() {
+        let (w, h) = (2048u32, 1024u32);
+        let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                rgba[i..i + 4].copy_from_slice(&[(x / 256) as u8, (y / 128) as u8, 55, 255]);
+            }
+        }
+        let sheet = ParticleSheet::from_bitmap(Rc::new(
+            RgbaBitmap::new(w, h, rgba).expect("合成粒子图集尺寸合法"),
+        ))
+        .expect("高清、异形像素格的粒子图集应加载");
+        for s in [Sprite::Slice, Sprite::Ball, Sprite::Smoke, Sprite::Expl, Sprite::AirJump, Sprite::Hit] {
+            let (gx, gy, gw, gh) = s.cell();
+            let bmp = sheet.sprite(s);
+            assert_eq!((bmp.w, bmp.h), (gw * 64, gh * 64), "{s:?} 应归一到 64px/逻辑格");
+            for y in 0..bmp.h {
+                for x in 0..bmp.w {
+                    let i = ((y * bmp.w + x) * 4) as usize;
+                    assert_eq!(
+                        &bmp.rgba[i..i + 4],
+                        &[(gx + x / 64) as u8, (gy + y / 64) as u8, 55, 255],
+                        "{s:?} 像素({x},{y})取自错误格"
+                    );
+                }
+            }
+        }
     }
 }
 

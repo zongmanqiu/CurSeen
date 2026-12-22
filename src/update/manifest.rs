@@ -110,12 +110,15 @@ pub fn is_safe_download_url(url: &str) -> bool {
 ///
 /// GitHub Release 资产的下载地址**必然** 302 到这两个域名之一
 /// （`objects.githubusercontent.com` 是经典落点，`release-assets.githubusercontent.com`
-/// 是较新的资产域名）。不放行它们，GitHub 备用源就会在"首 URL 合法"之后断在第二跳。
-/// 前缀带上 `https://<域名>/`：`objects.githubusercontent.com.evil.example` 这类
-/// 后缀仿冒匹配不上。
-const OFFICIAL_ASSET_CDN_PREFIXES: [&str; 2] = [
+/// 是较新的资产域名）；Gitee 的 `releases/download` → `attach_files/.../download`
+/// 还会第二跳到 `foruda.gitee.com/attach_file/<id>/<name>?token=...`。
+/// 不放行它们，下载器就会在"首 URL 合法"之后断在官方 CDN 跳转；Gitee 是默认首选源，
+/// 漏掉它会让每次更新都先失败再靠 GitHub 兜底（GitHub 不可达时用户直接无法更新）。
+/// 前缀带上具体域名与路径：`foruda.gitee.com.evil.example` 或同域其他接口都匹配不上。
+const OFFICIAL_ASSET_CDN_PREFIXES: [&str; 3] = [
     "https://objects.githubusercontent.com/",
     "https://release-assets.githubusercontent.com/",
+    "https://foruda.gitee.com/attach_file/",
 ];
 
 /// 更新包下载**重定向目标**的白名单：官方仓库地址，或官方资产 CDN。

@@ -102,6 +102,30 @@ pub(super) fn resize_box(src: &RgbaBitmap, w: u32, h: u32) -> Option<RgbaBitmap>
     RgbaBitmap::new(w, h, rgba)
 }
 
+/// DDNet 图集网格归一：对齐原版 `graphics_threaded.cpp::CheckImageDivisibility(..., AllowResize=true)`
+/// 与 `image_manipulation.cpp::HighestBit`。
+///
+/// 原版先用逻辑网格定义 UV（像素分辨率不改变精灵在游戏里的宽高比）；尺寸不整除网格时，
+/// 先缩到“≤原尺寸的最大 2 的幂，且不小于网格数”的合法画布再取样。我们的武器/粒子/表情
+/// 是离线切图，必须在切之前复现这一步，否则高分辨率或非方像素的自定义图会截错格子/被拉伸。
+pub(super) fn normalize_atlas_grid(raw: Rc<RgbaBitmap>, cols: u32, rows: u32) -> Option<RgbaBitmap> {
+    if cols == 0 || rows == 0 || raw.w == 0 || raw.h == 0 {
+        return None;
+    }
+    let highest_bit = |v: u32| 1u32 << (31 - v.leading_zeros());
+    if raw.w % cols == 0 && raw.h % rows == 0 {
+        return Some(Rc::try_unwrap(raw).unwrap_or_else(|rc| (*rc).clone()));
+    }
+    let (new_w, new_h) = if raw.w % cols != 0 {
+        let nw = highest_bit(raw.w).max(cols);
+        (nw, (nw / cols) * rows)
+    } else {
+        let nh = highest_bit(raw.h).max(rows);
+        ((nh / rows) * cols, nh)
+    };
+    resize_box(&raw, new_w, new_h)
+}
+
 /// 双线性放大（SD 皮肤的高分辨率烘焙源用；缩小一律走 [`resize_box`]）。
 /// 与官方 GL_LINEAR 同口径：RGB 按 alpha 加权，不吃透明黑边。
 fn resize_bilinear(src: &RgbaBitmap, w: u32, h: u32) -> Option<RgbaBitmap> {
@@ -1100,5 +1124,29 @@ mod defringe_tests {
                 assert_eq!(b_c.rgba, b_i.rgba, "{skin} hue={hue} eye{gx} 不一致");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod atlas_grid_tests {
+    use super::*;
+
+    fn solid(w: u32, h: u32) -> Rc<RgbaBitmap> {
+        Rc::new(RgbaBitmap::new(w, h, vec![180; (w as usize) * (h as usize) * 4]).expect("尺寸合法"))
+    }
+
+    /// 镜像 DDNet `CheckImageDivisibility(..., AllowResize=true)` + `HighestBit`：
+    /// 宽坏按宽求最大 2 的幂导出高；宽整除但高坏则反向；已合法原样返回。
+    #[test]
+    fn atlas_grid_matches_ddnet_divisibility_resize() {
+        let valid = normalize_atlas_grid(solid(2048, 1024), 32, 16).expect("合法网格");
+        assert_eq!((valid.w, valid.h), (2048, 1024), "合法高清不重采样");
+        let width_broken = normalize_atlas_grid(solid(1500, 750), 32, 16).expect("宽坏可归一");
+        assert_eq!((width_broken.w, width_broken.h), (1024, 512), "按宽最高位 1024×512");
+        let height_broken = normalize_atlas_grid(solid(1024, 500), 32, 16).expect("高坏可归一");
+        assert_eq!((height_broken.w, height_broken.h), (512, 256), "按高最高位 256→512×256");
+        let tiny = normalize_atlas_grid(solid(17, 9), 32, 16).expect("小于网格也补足下限");
+        assert_eq!((tiny.w, tiny.h), (32, 16), "最小合法画布");
+        assert!(normalize_atlas_grid(Rc::new(RgbaBitmap { w: 0, h: 0, rgba: Vec::new() }), 32, 16).is_none());
     }
 }

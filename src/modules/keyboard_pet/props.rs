@@ -1,7 +1,10 @@
 //! 游戏道具精灵与状态机：武器（P2）+ 钩锁（P3）。
 //!
-//! 素材：`assets/Keyboard/weapons/default.png`（DDNet 客户端数据，32×16 格、32px/格）。
-//! 格位逐条对照 `ddnet-master/datasrc/content.py:355-385`。
+//! 素材：`assets/Keyboard/weapons/default.png`（DDNet 客户端数据，32×16 逻辑格；随包
+//! 1024×512 = 32px/格，自定义高清/异形像素图集按同一网格归一，不按固定 32px 硬切）。
+//! 格位逐条对照 `ddnet-master/datasrc/content.py:355-385`；网格整除/归一口径对齐原版
+//! `graphics_threaded.cpp::CheckImageDivisibility`（32×16）与 `skins.cpp` 的 canonical
+//! 32px/格：渲染比例由逻辑格跨度决定，不能随 PNG 分辨率或源像素宽高比漂移。
 //!
 //! 官方渲染口径锚点（写代码时的对照，不自创数值）：
 //! - 武器 quad = 官方 `m_VisualSize` **对角线**装箱（96/64/92 分武器，不是统一 64；
@@ -307,23 +310,26 @@ pub(super) struct GameSheet {
 }
 
 impl GameSheet {
-    /// 从 game.png 切图（32×16 格）。缺失/损坏返回 None（道具静默关闭）。
+    /// 从 game.png 切图。缺失/损坏返回 None（道具静默关闭）。
     pub(super) fn load(path: &Path) -> Option<GameSheet> {
-        let raw = super::load_file(path).ok()?;
-        // 32 列 × 16 行、每格 32px（game.png 1024×512）。这两个值只用于尺寸体检，
-        // 曾把行数写成 raw.h/16（=32），坏图能被误判为有效再走进 crop 兜底。
-        let cols = raw.w / 32;
-        let rows = raw.h / 32;
-        if cols == 0 || rows == 0 {
-            return None;
-        }
+        Self::from_bitmap(super::load_file(path).ok()?)
+    }
+
+    /// 纯位图入口（先按原版规则归一到 32×16 合法网格，再切图并缩到 canonical
+    /// 32px/逻辑格）。这样自定义 2048×1024 等高清图只是提高取样精度，不会改变
+    /// 各武器/枪口/钩锁的相对比例；非方像素图集也被拉回逻辑格的形状，与原版一致。
+    fn from_bitmap(raw: Rc<RgbaBitmap>) -> Option<GameSheet> {
+        let raw = super::modular::normalize_atlas_grid(raw, 32, 16)?;
+        let cell_w = raw.w / 32;
+        let cell_h = raw.h / 16;
         let cut = |gx: u32, gy: u32, gw: u32, gh: u32| -> Option<RgbaBitmap> {
-            raw.crop(
-                (gx * 32) as i32,
-                (gy * 32) as i32,
-                (gw * 32) as i32,
-                (gh * 32) as i32,
-            )
+            let piece = raw.crop(
+                (gx * cell_w) as i32,
+                (gy * cell_h) as i32,
+                (gw * cell_w) as i32,
+                (gh * cell_h) as i32,
+            )?;
+            super::modular::resize_box(&piece, gw * 32, gh * 32)
         };
         let fallback = RgbaBitmap::new(1, 1, vec![0; 4])?;
         let mut bodies = Vec::new();
@@ -400,4 +406,75 @@ impl GameSheet {
 /// ease-out（发射段减速）。
 pub(super) fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 构造按逻辑格着色的合成图集：R=列号、G=行号、A=255。切错格子会立刻被断言发现。
+    fn synthetic_atlas(w: u32, h: u32, cols: u32, rows: u32) -> RgbaBitmap {
+        let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+        for y in 0..h {
+            let row = (y as u64 * rows as u64 / h as u64) as u8;
+            for x in 0..w {
+                let col = (x as u64 * cols as u64 / w as u64) as u8;
+                let i = ((y * w + x) * 4) as usize;
+                rgba[i..i + 4].copy_from_slice(&[col, row, 77, 255]);
+            }
+        }
+        RgbaBitmap::new(w, h, rgba).expect("合成图集尺寸合法")
+    }
+
+    fn assert_grid_pixels(bmp: &RgbaBitmap, gx: u32, gy: u32, label: &str) {
+        for y in 0..bmp.h {
+            for x in 0..bmp.w {
+                let i = ((y * bmp.w + x) * 4) as usize;
+                let want = [(gx + x / 32) as u8, (gy + y / 32) as u8, 77, 255];
+                assert_eq!(&bmp.rgba[i..i + 4], &want, "{label} 像素({x},{y})取自错误格");
+            }
+        }
+    }
+
+    #[test]
+    fn hd_custom_weapon_atlas_uses_logical_grid_not_fixed_32px() {
+        // 2048×1024 是官方 game.png 的 2× 高清同构规格：每逻辑格 64px。旧实现固定按
+        // 32px 切，会从左上角错切出别的格子，画面自然像被拉伸/裁坏。
+        let sheet = GameSheet::from_bitmap(Rc::new(synthetic_atlas(2048, 1024, 32, 16)))
+            .expect("合法高清武器图集应能加载");
+        for &(weapon, gx, gy, gw, gh) in &Weapon::CELLS {
+            let body = sheet.body(weapon);
+            assert_eq!(
+                (body.w, body.h),
+                (gw * 32, gh * 32),
+                "{weapon:?} 必须归一到 canonical 32px/逻辑格"
+            );
+            assert_grid_pixels(body, gx, gy, &format!("{weapon:?} body"));
+        }
+        let gun_muzzle = sheet.muzzle(Weapon::Gun, 0).expect("gun 应有枪口");
+        assert_eq!((gun_muzzle.w, gun_muzzle.h), (128, 64));
+        assert_grid_pixels(gun_muzzle, 8, 4, "gun muzzle0");
+        assert_eq!((sheet.head().w, sheet.head().h), (64, 32));
+        assert_grid_pixels(sheet.head(), 3, 0, "hook head");
+        assert_eq!((sheet.chain().w, sheet.chain().h), (32, 32));
+        assert_grid_pixels(sheet.chain(), 2, 0, "hook chain");
+    }
+
+    #[test]
+    fn non_square_pixel_custom_atlas_keeps_official_sprite_aspect() {
+        // 1024×1024 虽不是 2:1，但能被 32×16 网格整除；原版按归一化 UV 拉伸到逻辑
+        // 格宽高。我们切完也必须回到 canonical 形状（如枪 128×64 = 2:1），不能按源
+        // 像素变成正方体。这正对应“自定义 PNG 比例失衡”的另一种形态。
+        let sheet = GameSheet::from_bitmap(Rc::new(synthetic_atlas(1024, 1024, 32, 16)))
+            .expect("矩形像素格图集应能加载");
+        for &(weapon, gx, gy, gw, gh) in &Weapon::CELLS {
+            let body = sheet.body(weapon);
+            assert_eq!(
+                (body.w, body.h),
+                (gw * 32, gh * 32),
+                "{weapon:?} 应保持原版逻辑宽高比，不随源像素格变形"
+            );
+            assert_grid_pixels(body, gx, gy, &format!("{weapon:?} body"));
+        }
+    }
 }
