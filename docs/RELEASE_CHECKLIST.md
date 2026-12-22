@@ -18,8 +18,10 @@
       **包内容清单的正本见《docs/开发指南.md》§十**（必须有的四项 / 禁止的运行期文件）。
       ★ 禁止手工压缩 `build/`：会带入 `assets/cache/update.json`（运行期缓存），且文件名编码
       不受控（Windows 压缩工具可能写成 GBK）；打包器用源码树 `main/assets` 并以 UTF-8 写包名。
-- [ ] 生成 `docs/update.json`：`python tools/build/gen_update_json.py --version <版本> --zip <刚打出的 zip>`；
-      再用 `--out assets/cache/update.json` 生成脱机兜底清单（不进发行包）。**两次的 --zip 必须是同一个文件**
+- [ ] 生成 `docs/update.json`：`python -B tools/build/gen_update_json.py --version <版本> --zip <刚打出的 zip>`；
+      默认输出会**同时写仓库根 `update.json`**（2.4.0 及更早客户端写死读根路径的兼容镜像，
+      两份字节必须相同；迁移清单目录后不可漏写，否则旧版在线升级在两个源都吃 404）。
+      再用 `--out assets/cache/update.json` 生成脱机兜底清单（不进发行包）。**三次的 --zip 必须是同一个文件**
 - [ ] 上传前先核对本地包：`python tools/build/check_update_asset.py --local <zip>` → `本地核对通过`
 - [ ] 上传 release 资产后，运行 `python tools/build/check_update_asset.py`：Gitee / GitHub 两个镜像
       都必须 `[ok]`（地址通 + 返回 zip + 文件名与版本一致）；不通过不得宣布发布
@@ -153,8 +155,8 @@
 - [ ] 发行附件 `CurSeen_<版本>.zip` 同时上传 **Gitee 与 GitHub** 的 Release
       （只传 zip；包外清单与源码压缩包不上传）
 - [ ] tag 用裸版本号（与附件文件名一致）
-- [ ] **`docs/update.json` 随源码一起进 commit**（2026-11-28 用户拍板：下载地址按 tag 推理预写），
-      **不单独作为 release 资产上传**；包外清单只留在仓库里给客户端拉取
+- [ ] **`docs/update.json`、仓库根兼容镜像 `update.json`、`assets/cache/update.json` 随源码一起进 commit**
+      （2026-11-28 用户拍板：下载地址按 tag 推理预写），**不单独作为 release 资产上传**；包外清单只留在仓库里给客户端拉取
 - [ ] **上传后必须跑 `python tools/build/check_update_asset.py`**：两个镜像都 `[ok]` 才算发布完成；
       手工包 / 传错文件 / 镜像未同步都会被它当场拦下
 - [ ] 自动更新地址与实际下载地址一致

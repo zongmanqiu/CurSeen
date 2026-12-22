@@ -1855,7 +1855,11 @@ fn test_update_manifests_match_history_current_section() {
         "HISTORY.md 的 `## {version}` 小节是空的"
     );
 
-    for rel in ["main/docs/update.json", "main/assets/cache/update.json"] {
+    for rel in [
+        "main/docs/update.json",
+        "main/update.json",
+        "main/assets/cache/update.json",
+    ] {
         let body = read(&root.join(rel));
         let v: serde_json::Value =
             serde_json::from_str(&body).unwrap_or_else(|e| panic!("{rel} 不是合法 JSON：{e}"));

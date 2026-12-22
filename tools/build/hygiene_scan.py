@@ -113,6 +113,9 @@ ALLOWED_TOPLEVEL = {
     "src", "tests", "examples", "docs", "assets", "tools",
     "Cargo.toml", "Cargo.lock", "build.rs",
     "README.md", "AGENTS.md",
+    # 2.4.0 及更早客户端的硬编码清单地址是仓库根；由 gen_update_json 与 docs/update.json
+    # 同步生成的只读兼容镜像，不是运行时缓存（缓存仍只在 assets/cache/update.json）。
+    "update.json",
 }
 
 def _gitignored_toplevel_dirs(root: pathlib.Path) -> set:

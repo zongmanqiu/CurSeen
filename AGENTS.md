@@ -42,7 +42,7 @@
 
 | 允许 | 禁止 |
 |---|---|
-| `src/` `tests/` `examples/` `docs/` `assets/` `tools/` `AGENTS.md` `README.md` `Cargo.toml` `Cargo.lock` `build.rs`（顶层共 15 项 = 下列 11 项 + `.cargo/` `.editorconfig` `.gitattributes` `.gitignore`） | 任何 `.log` / `.txt` 草稿 / `__pycache__` |
+| `src/` `tests/` `examples/` `docs/` `assets/` `tools/` `AGENTS.md` `README.md` `Cargo.toml` `Cargo.lock` `build.rs` `update.json`（2.4.0 及更早客户端读取的根清单兼容镜像，由生成器与 `docs/update.json` 同步写入；顶层共 16 项 = 下列 12 项 + `.cargo/` `.editorconfig` `.gitattributes` `.gitignore`） | 任何 `.log` / `.txt` 草稿 / `__pycache__` |
 | 随包许可原文的源（`assets/licenses/`，⑥ `gen_licenses.py` 同步进 `build/licenses/`） | 驱动 / 编辑器 / 第三方工具往 `main/` 落的目录（清掉并登记 `.gitignore`） |
 | 离线生产工具（`tools/` 下除 `build/` `patches/` 以外的部分，**不随包**：轮廓编辑器 / SVG 规范化与转换 / 母版 SVG） | 把 `tools/` 的离线工具写进随包文档的"用户可执行"步骤（→ 见 `docs/目录结构说明.md` §tools/） |
 | `Cargo.toml` `Cargo.lock` `build.rs` | 编译中间产物（`.rs.bk`、备份等） |

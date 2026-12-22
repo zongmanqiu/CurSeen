@@ -10,7 +10,9 @@
     python tools/build/gen_update_json.py --version 2.1.0 --zip ... --out ../docs/update.json
 
 `--zip` 只用来确认"这个版本的包确实打好了"（存在即可），不参与任何计算。
-默认输出到 main/docs/update.json；把生成物提交到宿主仓库 main 的 docs/ 目录即可。
+默认输出到 main/docs/update.json，并在仓库根同时写一份更新内容相同的 `update.json`：
+2.4.0 及更早版本的客户端写死读取根路径，迁到 docs/ 后必须保留这个兼容镜像，否则旧版
+永远拉不到新清单。根镜像只给旧版更新器读取，不进发行包，也不替代 docs/ 正本。
 `notes` 只取 docs/HISTORY.md 里 `## <version>`（允许 `（日期）` 后缀）到下一个 `## ` 或 `---` 之前，
 不把整份 HISTORY 塞进客户端弹窗。
 """
@@ -26,6 +28,8 @@ from typing import Optional
 ROOT = Path(__file__).resolve().parent.parent.parent
 HISTORY = ROOT / "docs" / "HISTORY.md"
 CARGO_TOML = ROOT / "Cargo.toml"
+DOCS_UPDATE = ROOT / "docs" / "update.json"
+LEGACY_UPDATE = ROOT / "update.json"
 VERSION_RE = re.compile(r"^\d+(\.\d+)*$")
 
 
@@ -166,7 +170,7 @@ def main() -> None:
         default=date.today().isoformat(),
         help="发布日期（默认今天，ISO 形式）",
     )
-    ap.add_argument("--out", default=str(ROOT / "docs" / "update.json"), help="输出路径")
+    ap.add_argument("--out", default=str(DOCS_UPDATE), help="输出路径（默认正本；自动同步根目录旧版兼容镜像）")
     args = ap.parse_args()
 
     version = args.version.strip()
@@ -190,8 +194,15 @@ def main() -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     # 按字节写：Windows 文本模式会把 \n 翻成 \r\n，而 .gitattributes 要求 *.json 为 LF。
-    out.write_bytes(text.encode("utf-8"))
-    print(f"已生成 {out}（{version}，{name}）")
+    payload = text.encode("utf-8")
+    out.write_bytes(payload)
+    written = [out]
+    # 2.4.0 的更新器读 `<分支>/update.json`；只有写 docs 正本时才补根镜像，
+    # `--out assets/cache/update.json` 或探针临时输出绝不反写仓库。
+    if out.resolve() == DOCS_UPDATE.resolve():
+        LEGACY_UPDATE.write_bytes(payload)
+        written.append(LEGACY_UPDATE)
+    print(f"已生成 {'、'.join(str(p) for p in written)}（{version}，{name}）")
 
 
 if __name__ == "__main__":
