@@ -95,3 +95,17 @@
 | 板上有 `CF_DIBV5` 时，`IsClipboardFormatAvailable(CF_DIB)` **返回真**（系统声称可合成），但 `GetClipboardData(CF_DIB)` **不保证给得出数据**（实测既有 NULL 也有成功，合成结果不稳定） | 探针 `tests/probes/clip_png_dibv5.rs` 诊断行两次运行分别为 `GetClipboardData(CF_DIB)=false` / `=true`。★ "按格式判存在"与"真去取"必须分开验证，且不能把合成结果当数据源 |
 | 只有 `PNG` 没有 `CF_DIB` 时，`IsClipboardFormatAvailable(8)` 为假 ⇒ 只认 CF_DIB 的实现连"要不要读"都判成否 | 同上（PNG-only 用例在旧实现下红，修复后绿） |
 | `CF_DIBV5` 的 α 可当真，但必须三项同时成立：`biSize>=108` + `bV5AlphaMask != 0` + 像素真有非零 α。`CF_DIB` 一律刷 255 | 截图工具写 32bpp 时 α 位全 0（"未定义"），当真就整张透明；判据是纯函数 `honor_alpha` |
+
+## 九、透明 GPU 直播窗与 OBS WGC 捕获（2026-12-23）
+
+> 结论均来自本机 OBS 33.0.3 + Windows 10 25H2 实测与 OBS 源码
+> `plugins/win-capture/window-capture.c`、`libobs/util/windows/window-helpers.c`；
+> 不外推到其它版本/显卡。
+
+| 结论 | 依据 |
+|---|---|
+| OBS 窗口列表过滤不可见、`WS_EX_TOOLWINDOW`、`WS_CHILD`、最小化/cloaked/0 客户区；`WS_EX_LAYERED/TOPMOST/NOACTIVATE/TRANSPARENT` **不在过滤名单** | `window-helpers.c:292-311`、`window-capture.c:535`。旧 DComp 原型找不到窗口是挂了 `WS_EX_TOOLWINDOW`，不是“DComp 窗不能抓” |
+| 独立窗口透明 GPU 用普通顶层样式（`WS_OVERLAPPED\|WS_CAPTION\|WS_SYSMENU\|WS_MINIMIZEBOX`）+ `WS_EX_NOREDIRECTIONBITMAP`，客户区交 DComp，不挂 toolwindow | `runtime/layer/transparent_live.rs`；实测 OBS 立即列出窗口 |
+| `CreateSwapChainForComposition` + `DXGI_ALPHA_MODE_PREMULTIPLIED` + `DCompositionCreateDevice/Target/Visual` 的预乘 alpha 后缓冲，Window Capture `method=2`（WGC）能保留逐像素 alpha；BitBlt 是不透明 `OBS_EFFECT_OPAQUE`，不能用于透明路线 | OBS `window-capture.c:113-169`、`libobs-winrt/winrt-capture.cpp:592-599`；本机 WGC RGBA 源截图与棋盘背景合成、实际 MKV 回放均验证 |
+| 缩小高分辨率像素画必须在 CPU 先 Lanczos3 预缩再上传 GPU，否则点采样/2×2 双线性会跳过纹素，曲线黑边出阶梯 | 桌面 CPU 路径 `runtime/render.rs::scaled_image` 对照 `platform/gpu_sprite.rs::texture_srv`；局部放大对照见 `.plan/2026-12-23-透明GPU小窗验证报告.md` §11 |
+| 切走浏览器源时释放共享 `Runtime.web_gpu` D3D11 设备与帧复用缓冲；透明小窗自带直呈设备，不占这个槽 | `runtime/layer/web_out.rs::release_unused_gpu_slot`；同进程 UI 切换 USS 65.19→17.84MiB、private 215.38→33.86MiB |

@@ -30,6 +30,7 @@ pub mod mp4_trim;
 pub mod pin;
 pub mod region;
 pub mod region_magnifier;
+pub mod transparent_live;
 pub mod web_out;
 
 use crate::core::geometry::Rect;

@@ -89,16 +89,16 @@ pub(crate) const LIVE_POLL_MS: u64 = 30;
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Shape {
     /// 摆放坐标（物理像素——`Window::position` 吃物理像素）。
-    x: i32,
-    y: i32,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
     /// 客户区尺寸（逻辑 dp——`Window::new` 吃逻辑像素。两者单位不同，见 AGENTS.md。
-    w: i32,
-    h: i32,
-    /// 色键底色 RGB（alpha 恒 255：窗口捕获不吃透明）。
+    pub(crate) w: i32,
+    pub(crate) h: i32,
+    /// 色键底色 RGB（alpha 恒 255：旧 CPU 窗口用；透明 GPU 路径忽略）。
     bg: [u8; 3],
     /// 画布原点（世界物理像素）：键帽左上角，含余量后的外沿。
-    vx: i32,
-    vy: i32,
+    pub(crate) vx: i32,
+    pub(crate) vy: i32,
 }
 
 impl Shape {
@@ -180,6 +180,7 @@ pub(crate) fn sync(
         }
     };
     let Some(sh) = want else {
+        super::transparent_live::close();
         if open.get() {
             crate::platform::win_util::post_close_by_title(title);
             open.set(false);
@@ -192,6 +193,22 @@ pub(crate) fn sync(
         }
         return;
     };
+    // 优先透明 GPU 直呈；失败/无 D3D11 返回 Unavailable 后，下面原路径立即接管为普通 CPU 窗。
+    match super::transparent_live::try_present(rt, target, &sh) {
+        super::transparent_live::Outcome::Presented => return,
+        super::transparent_live::Outcome::CloseRequested => {
+            super::transparent_live::close();
+            log::info!("透明直播窗：用户关闭 ⇒ 同步取消直播小窗并回桌面");
+            open.set(false);
+            styled.set(false);
+            shape.set(None);
+            seen_pos.set((-1, -1));
+            disable_and_sync_panel(rt, target);
+            ctx.mark_dirty_all();
+            return;
+        }
+        super::transparent_live::Outcome::Unavailable => {}
+    }
     if !open.get() {
         // 先写画布原点再开窗：新窗的第一帧 paint 就要用对齐后的坐标，晚一步会先黑一帧。
         rt.borrow().live_view_for(target).set((sh.vx as f32, sh.vy as f32));

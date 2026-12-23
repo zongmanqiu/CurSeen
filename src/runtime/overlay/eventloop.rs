@@ -791,6 +791,7 @@ pub fn run_overlay(runtime: Rc<RefCell<Runtime>>, input_rx: Receiver<InputEvent>
         );
         layer::live_window::sync(ctx, rt, target, open, styled, shape, beat, seen_pos);
         layer::web_out::sync(rt, target);
+        layer::web_out::release_unused_gpu_slot(rt);
         // 脏标记排空后再跨窗失效：标记不会因节流而丢，收尾那一帧一定落地。
         // 跨窗失效只在有新帧且这路确实在用直播窗时做；浏览器源没有窗口，不能
         // 再每拍按标题枚举一次窗口（原来的无条件调用把空闲窗口也按 30fps 标脏）。

@@ -51,13 +51,17 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_SAMPLE_DESC,
 };
 
-pub(crate) type GpuResult<T> = Result<T, Box<dyn Error>>;
+pub type GpuResult<T> = Result<T, Box<dyn Error>>;
 
 // 直播输出每帧只画桌宠+虚拟键盘；首帧约 631 个 quad（约 2,524 个顶点），
 // 65,536 个顶点的动态缓冲会白占约 1.5 MiB。超限时 draw 会返回 Err，调用方按
 // 既有 W6 路径回退 CPU，因此这里宁可用尽再调大，也不把内存常驻在空余容量上。
 const MAX_SPRITE_VERTICES: usize = 16_384;
 const TEXTURE_KEEP_FRAMES: u64 = 2;
+/// 预滤波纹理按“源位图 + 目标整数尺寸”复用：走路/Jelly 的尺寸在若干整数像素间来回变化，
+/// 只留两帧会每帧重新跑 Lanczos。保留约1秒@30fps，超过后自然淘汰，不保存任何源图副本。
+/// 实测保留4秒会让动画尺寸变体堆到百余MiB提交内存；1秒已能覆盖一轮步态/形变整数尺寸复现。
+const PRESCALED_TEXTURE_KEEP_FRAMES: u64 = 30;
 const TEXT_FIT_PAD: f32 = 3.0;
 const MIN_FIT_SCALE: f32 = 0.55;
 const DIGIT_CAP_HEIGHT_EM: f32 = 0.72;
@@ -97,7 +101,8 @@ fn draw_list_has_clear(list: &DrawList) -> bool {
     list.ordered().any(|cmd| matches!(cmd, DrawCmd::Clear(_)))
 }
 
-struct GpuFrameView {
+#[derive(Clone, Copy)]
+pub struct GpuFrameView {
     dpi: f32,
     scale: f32,
     dx: f32,
@@ -111,7 +116,7 @@ impl GpuFrameView {
     /// 浏览器源沿用旧 `render_into` 的 `(dpi = scale, scale = 1.0)`；窗口源的
     /// `(dpi = display_dpi, scale = 1.0 / world_dpi)` 让世界 → 逻辑 → 物理与 CPU
     /// `translate_offset` + windui Canvas 的换算同源。
-    fn new(dpi: f32, scale: f32, origin: (f32, f32)) -> Self {
+    pub fn new(dpi: f32, scale: f32, origin: (f32, f32)) -> Self {
         Self {
             dpi,
             scale,
@@ -147,6 +152,9 @@ struct TextureKey {
     len: usize,
     w: u32,
     h: u32,
+    /// 上传后纹理的实际尺寸：非 1:1 的像素画先 Lanczos 预缩到目标尺寸，再按纹理原尺寸区分缓存。
+    dw: u32,
+    dh: u32,
 }
 
 struct CachedTexture {
@@ -212,6 +220,26 @@ fn image_batch_point(nearest: bool, angle: f32) -> bool {
     nearest && angle.abs() < 1e-6
 }
 
+fn gpu_integer_upscale(ratio: f32) -> bool {
+    if !(ratio > 0.0 && ratio < 1.0) {
+        return false;
+    }
+    let n = 1.0 / ratio;
+    (n - n.round()).abs() < 0.01 && n.round() >= 2.0
+}
+
+/// 与 `runtime::render::needs_prescale` 同一口径：整数倍最近邻放大保持硬边；缩小（UHD 皮肤
+/// 到屏幕尺寸）与非整数倍放大的像素画先在 CPU Lanczos3 预滤波，再由 GPU 1:1 合成。
+/// platform 层不能反向依赖 runtime，因此保留这条纯函数并在本文件单测锁住边界。
+fn needs_gpu_prescale(bitmap: &RgbaBitmap, dw: u32, dh: u32) -> bool {
+    let rw = bitmap.w as f32 / dw.max(1) as f32;
+    let rh = bitmap.h as f32 / dh.max(1) as f32;
+    if gpu_integer_upscale(rw) && gpu_integer_upscale(rh) {
+        return false;
+    }
+    (rw - 1.0).abs() > 0.02 || (rh - 1.0).abs() > 0.02
+}
+
 /// 叠加全局 alpha 栈后的有效透明度。
 fn combined_alpha(base: f32, alpha_now: f32) -> f32 {
     (base * alpha_now).clamp(0.0, 1.0)
@@ -234,7 +262,7 @@ struct DrawBatch {
     circle: bool,
 }
 
-struct SpriteRenderer {
+pub struct SpriteRenderer {
     vertex_shader: ID3D11VertexShader,
     pixel_shader: ID3D11PixelShader,
     circle_pixel_shader: ID3D11PixelShader,
@@ -256,6 +284,34 @@ struct SpriteRenderer {
 }
 
 impl SpriteRenderer {
+    /// 供直接呈现到 DComp swapchain 的调用方复用；`vs_target`/`ps_target` 是着色器目标（如 `vs_5_0`/`ps_5_0`）。
+    pub fn create_for_device(
+        device: &ID3D11Device,
+        vs_target: PCSTR,
+        ps_target: PCSTR,
+        dpi: f32,
+    ) -> GpuResult<Self> {
+        let vs_bytes = compile_shader(
+            SPRITE_VS_SRC,
+            PCSTR(c"SPRITE_VS_SRC".as_ptr().cast()),
+            PCSTR(c"main".as_ptr().cast()),
+            vs_target,
+        )?;
+        let ps_bytes = compile_shader(
+            SPRITE_PS_SRC,
+            PCSTR(c"SPRITE_PS_SRC".as_ptr().cast()),
+            PCSTR(c"main".as_ptr().cast()),
+            ps_target,
+        )?;
+        let circle_ps_bytes = compile_shader(
+            SPRITE_CIRCLE_PS_SRC,
+            PCSTR(c"SPRITE_CIRCLE_PS_SRC".as_ptr().cast()),
+            PCSTR(c"main".as_ptr().cast()),
+            ps_target,
+        )?;
+        Self::new(device, &vs_bytes, &ps_bytes, &circle_ps_bytes, dpi)
+    }
+
     fn new(
         device: &ID3D11Device,
         vs_bytes: &[u8],
@@ -441,7 +497,7 @@ impl SpriteRenderer {
         })
     }
 
-    fn configure(&self, context: &ID3D11DeviceContext, width: u32, height: u32) {
+    pub fn configure(&self, context: &ID3D11DeviceContext, width: u32, height: u32) {
         // SAFETY: 所有状态接口都由本结构体持有且存活；viewport 数组在调用期间有效。
         unsafe {
             context.VSSetShader(&self.vertex_shader, None);
@@ -467,12 +523,16 @@ impl SpriteRenderer {
         device: &ID3D11Device,
         bitmap: &Rc<RgbaBitmap>,
         frame_no: u64,
+        prescaled: Option<(u32, u32)>,
     ) -> GpuResult<ID3D11ShaderResourceView> {
+        let (dw, dh) = prescaled.unwrap_or((bitmap.w, bitmap.h));
         let key = TextureKey {
             ptr: Rc::as_ptr(bitmap) as usize,
             len: bitmap.rgba.len(),
             w: bitmap.w,
             h: bitmap.h,
+            dw,
+            dh,
         };
         if let Some(entry) = self.textures.get_mut(&key) {
             entry.last_used = frame_no;
@@ -489,9 +549,22 @@ impl SpriteRenderer {
                 expected
             )));
         }
-        let pixels = premultiply_bgra(bitmap);
-        let (texture, srv) =
-            create_texture_srv(device, bitmap.w, bitmap.h, &pixels)?;
+        // 与原 CPU 光栅的像素画预滤波同口径：非 1:1 的目标先 Lanczos3 缩到设备像素再上传，
+        // 避免 D3D 点采样/2×2 双线性在缩小 UHD 脚图时跳过纹素、把曲线描边打成阶梯。
+        let resampled = if (dw, dh) != (bitmap.w, bitmap.h) {
+            Some(
+                crate::core::image::resample(bitmap, dw, dh)
+                    .ok_or_else(|| other_error(format!("高质量预缩放失败：{}×{} → {dw}×{dh}", bitmap.w, bitmap.h)))?,
+            )
+        } else {
+            None
+        };
+        let upload: &RgbaBitmap = match &resampled {
+            Some(bitmap) => bitmap,
+            None => bitmap,
+        };
+        let pixels = premultiply_bgra(upload);
+        let (texture, srv) = create_texture_srv(device, upload.w, upload.h, &pixels)?;
         let entry = CachedTexture {
             _texture: texture,
             srv: srv.clone(),
@@ -546,12 +619,19 @@ impl SpriteRenderer {
 
     fn evict_caches(&mut self, frame_no: u64) {
         self.textures
-            .retain(|_, entry| frame_no.saturating_sub(entry.last_used) <= TEXTURE_KEEP_FRAMES);
+            .retain(|key, entry| {
+                let keep = if (key.dw, key.dh) != (key.w, key.h) {
+                    PRESCALED_TEXTURE_KEEP_FRAMES
+                } else {
+                    TEXTURE_KEEP_FRAMES
+                };
+                frame_no.saturating_sub(entry.last_used) <= keep
+            });
         self.labels
             .retain(|_, entry| frame_no.saturating_sub(entry.last_used) <= LABEL_KEEP_FRAMES);
     }
 
-    fn draw(
+    pub fn draw(
         &mut self,
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
@@ -602,7 +682,14 @@ impl SpriteRenderer {
                     let y_px = y as f32 * view.dpi;
                     let w_px = w as f32 * view.dpi;
                     let h_px = h as f32 * view.dpi;
-                    let srv = self.texture_srv(device, bitmap, frame_no)?;
+                    let target = (w_px.max(1.0).round() as u32, h_px.max(1.0).round() as u32);
+                    // 最近邻图的旋转也先预缩放（与 CPU 路径一致）；普通平滑图只在轴对齐时预滤波，
+                    // 已旋转的平滑图保留原纹理交给双线性旋转采样，避免先缩小损失边缘。
+                    let aligned = angle.abs() < 1e-6;
+                    let prescaled = ((*nearest || aligned) && needs_gpu_prescale(bitmap, target.0, target.1))
+                        .then_some(target);
+                    let srv = self.texture_srv(device, bitmap, frame_no, prescaled)?;
+                    let point = image_batch_point(*nearest, *angle);
                     ensure_quad_room(&vertices)?;
                     let start = u32::try_from(vertices.len())
                         .map_err(|_| other_error("顶点数量溢出"))?;
@@ -618,7 +705,6 @@ impl SpriteRenderer {
                         window_w_f,
                         window_h_f,
                     );
-                    let point = image_batch_point(*nearest, *angle);
                     push_batch(&mut batches, start, 6, &srv, point, false, false);
                     image_count += 1;
                 }
@@ -1961,5 +2047,17 @@ mod tests {
         assert!(!draw_list_has_clear(&list), "空列表不应判为含 Clear");
         list.push(DrawCmd::Clear(CoreRect::new(0.0, 0.0, 8.0, 8.0)));
         assert!(draw_list_has_clear(&list), "只含 Clear 的列表必须判为真");
+    }
+
+    #[test]
+    fn gpu_pixel_art_prescale_matches_cpu_render_boundaries() {
+        let uhd_foot = RgbaBitmap::new(192, 96, vec![0; 192 * 96 * 4]).unwrap();
+        assert!(needs_gpu_prescale(&uhd_foot, 80, 40), "UHD 脚图缩到屏幕尺寸必须先 Lanczos 预滤波");
+        assert!(needs_gpu_prescale(&uhd_foot, 144, 72), "非整数倍放大不能直接最近邻");
+        assert!(!needs_gpu_prescale(&uhd_foot, 384, 192), "整数倍放大保持像素级最近邻");
+        assert!(!needs_gpu_prescale(&uhd_foot, 192, 96), "1:1 不重采样");
+        let small = RgbaBitmap::new(72, 36, vec![0; 72 * 36 * 4]).unwrap();
+        assert!(!needs_gpu_prescale(&small, 216, 108), "3× 最近邻放大仍保持硬边");
+        assert!(needs_gpu_prescale(&small, 180, 90), "2.5× 非整数放大需要抗锯齿预滤波");
     }
 }

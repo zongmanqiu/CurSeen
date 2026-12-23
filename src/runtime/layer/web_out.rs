@@ -993,6 +993,31 @@ pub(crate) fn publish_from(rt: &Runtime, target: LiveTarget) -> Option<(u32, u32
     changed.then_some((w, h))
 }
 
+/// 共享的 D3D11 离屏渲染器是否仍被某条启用中的路径需要。
+///
+/// 浏览器源默认 GPU 会创建一个 D3D11 设备、离屏 RT/staging 纹理和精灵/文字纹理缓存；
+/// 以前切到桌面或透明小窗后这个槽一直不释放，进程提交内存长期停在 150MiB 量级。
+/// 透明小窗有自己的直呈设备，不占这个槽；只有浏览器源实际 GPU 或旧窗口 CPU 回退窗的
+/// `CURSEEN_LIVE_WINDOW_GPU=1` 实验路径才需要保留。
+pub(crate) fn shared_gpu_slot_needed(rt: &Runtime) -> bool {
+    let browser_on = rt.config.live.browser_active() || rt.config.pet_live.browser_active();
+    let browser_gpu = browser_on
+        && Runtime::source_gpu_enabled(rt.browser_gpu_requested(), || rt.web_gpu_failed.get());
+    let legacy_window_gpu = rt.live_window_gpu_requested()
+        && (rt.config.live.window_active() || rt.config.pet_live.window_active())
+        && !rt.live_window_gpu_failed.get();
+    browser_gpu || legacy_window_gpu
+}
+
+/// 不再需要共享 GPU 槽时立即释放 D3D11 设备与离屏目标，避免切换显示方式后内存不回落。
+pub(crate) fn release_unused_gpu_slot(rt: &std::rc::Rc<std::cell::RefCell<Runtime>>) {
+    let keep = shared_gpu_slot_needed(&rt.borrow());
+    if !keep {
+        let dropped = { rt.borrow_mut().web_gpu.borrow_mut().take() };
+        drop(dropped);
+    }
+}
+
 /// 开/关/换端口对账（挂在覆盖层的 33ms 轮询上，与直播窗同一个节拍）。
 ///
 /// 绑定失败（端口被占）不是致命的：记一次日志，3 秒后再试；期间不影响其它功能。
@@ -1031,6 +1056,12 @@ pub(crate) fn sync(rt: &std::rc::Rc<std::cell::RefCell<Runtime>>, target: LiveTa
         }
         frames.clear();
         invalidate_frame_reuse(target);
+        {
+            let mut r = rt.borrow_mut();
+            r.web_frame_reuse_for(target).borrow_mut().take();
+            r.web_last_size_for(target).set((0, 0));
+        }
+        release_unused_gpu_slot(rt);
         rt.borrow_mut().panel_set_live_url(target, stop_url);
     }
     if !want {
@@ -1291,6 +1322,30 @@ mod tests {
             "帧尺寸变化应允许重试"
         );
         assert!(gpu_retry_due(Some((g, 7)), (g, 8)), "配置代数变化应允许重试");
+    }
+
+    #[test]
+    fn shared_gpu_slot_kept_only_for_active_gpu_paths() {
+        let mut rt = Runtime::new(Config::default());
+        rt.web_gpu_opt_in.set(Some(true));
+        assert!(!shared_gpu_slot_needed(&rt), "桌面模式不该保留共享 D3D11 设备");
+
+        rt.config.live.mode = LiveMode::Browser;
+        assert!(shared_gpu_slot_needed(&rt), "浏览器 GPU 模式需要共享设备");
+        rt.web_gpu_failed.set(true);
+        assert!(!shared_gpu_slot_needed(&rt), "浏览器实际回退 CPU 后可释放共享设备");
+
+        rt.web_gpu_failed.set(false);
+        rt.config.live.mode = LiveMode::Window;
+        assert!(
+            !shared_gpu_slot_needed(&rt),
+            "透明直播小窗自带直呈设备，不占浏览器共享 GPU 槽"
+        );
+        rt.live_window_gpu_opt_in.set(Some(true));
+        assert!(
+            shared_gpu_slot_needed(&rt),
+            "旧窗口 GPU opt-in 路径仍可能需要共享设备"
+        );
     }
 
     /// 失败标记本身要被解除，否则 `source_gpu_enabled` 永远为假。

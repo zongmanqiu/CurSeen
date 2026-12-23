@@ -1,9 +1,9 @@
 {
-  "version": "2.5.1",
-  "published": "2026-12-22",
-  "notes": "### 修复\n- **自定义 DDNet 图集的比例与高清兼容**：键盘桌宠的武器、钩锁、粒子与表情图集不再按固定 32px/方格的像素尺寸切图。现与原版 DDNet 一样按逻辑网格（武器 32×16、粒子 8×8、表情 4×4）归一化取样：高清 `game.png`、非方像素的自定义武器 PNG 都会取到正确格位并保持官方逻辑宽高比；尺寸不整除网格时也按原版 `CheckImageDivisibility/HighestBit` 归一到合法画布。人物皮肤继续走既有的 canonical 32px/格归一。\n- **在线更新兼容修复**：更新下载器补上 Gitee 附件最终落点 `foruda.gitee.com` 的官方 CDN 白名单并继续逐跳校验，Gitee 默认源与 GitHub 备用源都能完成下载；仓库根继续生成旧版更新器读取的 `update.json` 兼容镜像，与 `docs/update.json`、离线缓存三份字节一致。",
+  "version": "2.5.2",
+  "published": "2026-12-23",
+  "notes": "### 变更\n- **独立窗口直播改为透明 GPU 直呈，不再需要色键**：D3D11 将 Tee 与键盘直接画到预乘 alpha 的 DirectComposition 交换链并立即呈现，不逐帧回读；OBS 家族用「窗口捕获 → Windows 10 (WGC)」即可直接透出背景，透明区域、半透明边缘与阴影都正确。窗口仍可拖、可关、可最小化；无 D3D11、初始化或渲染失败时自动回退旧普通 CPU 小窗，`CURSEEN_LIVE_WINDOW_TRANSPARENT=0` 可强制兼容窗。\n- **Tee 与键盘的 GPU 渲染边缘更平滑**：UHD 皮肤与像素画在缩小或非整数倍缩放时先做 Lanczos3 预滤波再 1:1 合成，脚部、黑色描边和圆形轮廓不再出现阶梯；整数倍最近邻放大保持像素画硬边。透明小窗与浏览器 GPU 源同时受益，桌面 CPU 路径口径不变。\n- **切换离开浏览器源后及时释放 GPU 内存**：关闭浏览器源时释放共享 D3D11 设备与帧复用缓冲，切到桌面或独立窗口后占用回落；浏览器源本身仍保留原生透明与桌面无窗优势，内存敏感时可用 `CURSEEN_BROWSER_GPU=0` 走 CPU 路径。",
   "urls": {
-    "gitee": "https://gitee.com/qiuzongman/curseen/releases/download/2.5.1/CurSeen_2.5.1.zip",
-    "github": "https://github.com/zongmanqiu/CurSeen/releases/download/2.5.1/CurSeen_2.5.1.zip"
+    "gitee": "https://gitee.com/qiuzongman/curseen/releases/download/2.5.2/CurSeen_2.5.2.zip",
+    "github": "https://github.com/zongmanqiu/CurSeen/releases/download/2.5.2/CurSeen_2.5.2.zip"
   }
 }

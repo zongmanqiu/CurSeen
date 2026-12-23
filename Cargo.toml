@@ -1,6 +1,6 @@
 [package]
 name = "curseen-ui"
-version = "2.5.1"
+version = "2.5.2"
 edition = "2021"
 rust-version = "1.94"
 # ★ description 与 README 主标题 / 托盘 tooltip / 关于页副标题同一套口径（2026-10-08 定稿）。
@@ -208,6 +208,10 @@ path = "examples/windui_dcomp_pair_probe.rs"
 [[example]]
 name = "windui_layered_probe"
 path = "examples/windui_layered_probe.rs"
+# 隔离透明 GPU 直播小窗：复用 SpriteRenderer 直画 DComp 预乘 alpha 交换链，无整帧回读。
+[[example]]
+name = "transparent_gpu_live_probe"
+path = "examples/transparent_gpu_live_probe.rs"
 
 # ── 真机探针（tests/probes/，需硬件或真实窗口，**不是门禁**） ──
 #

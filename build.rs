@@ -18,6 +18,11 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=tools/build/app.rc");
     println!("cargo:rerun-if-changed=assets/icons/app.ico");
+    // ★ 版本资源派生自 Cargo.toml；`rerun-if-env-changed` 在 cargo 内部注入的
+    //   CARGO_PKG_VERSION 上不总是触发重跑，只改版本号时 exe 属性会停在旧值。
+    //   必须把清单文件本身也列入 watched 路径（两者均真实存在）。
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=Cargo.lock");
     // ★ 版本信息的值是**派生**自 Cargo.toml 的（`CARGO_PKG_*`，见
     //   `compile_version_resource`），所以这里必须盯住这几个环境变量：改了 Cargo.toml 的
     //   版本/作者而不重跑本脚本，exe 属性会停在旧值上。

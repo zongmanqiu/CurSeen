@@ -189,10 +189,12 @@ struct Args {
     click_through: bool,
     layered: bool,
     nchit_through: bool,
+    obs_capture: bool,
     demand_schedule: bool,
     anim_cap_ms: u32,
     feature_level_10_1: bool,
     frames: u32,
+    seconds: Option<f64>,
     interval_ms: u64,
     ready_file: Option<PathBuf>,
     snapshot_dir: Option<PathBuf>,
@@ -275,10 +277,14 @@ fn run_legacy() -> ProbeResult<()> {
         // 只用来保证窗口区域在屏幕内；区域来自 Runtime，理论上总是在虚拟桌面里。
         let _ = (screen_w, screen_h, x, y, window_w, window_h);
 
-        let mut ex_bits = WS_EX_TOPMOST.0
-            | WS_EX_TOOLWINDOW.0
-            | WS_EX_NOACTIVATE.0
-            | WS_EX_NOREDIRECTIONBITMAP.0;
+        let mut ex_bits = if args.obs_capture {
+            WS_EX_NOREDIRECTIONBITMAP.0
+        } else {
+            WS_EX_TOPMOST.0
+                | WS_EX_TOOLWINDOW.0
+                | WS_EX_NOACTIVATE.0
+                | WS_EX_NOREDIRECTIONBITMAP.0
+        };
         if args.click_through {
             ex_bits |= WS_EX_TRANSPARENT.0;
         }
@@ -718,10 +724,14 @@ fn run() -> ProbeResult<()> {
         };
         let _ = RegisterClassExW(&wc);
 
-        let mut ex_bits = WS_EX_TOPMOST.0
-            | WS_EX_TOOLWINDOW.0
-            | WS_EX_NOACTIVATE.0
-            | WS_EX_NOREDIRECTIONBITMAP.0;
+        let mut ex_bits = if args.obs_capture {
+            WS_EX_NOREDIRECTIONBITMAP.0
+        } else {
+            WS_EX_TOPMOST.0
+                | WS_EX_TOOLWINDOW.0
+                | WS_EX_NOACTIVATE.0
+                | WS_EX_NOREDIRECTIONBITMAP.0
+        };
         if args.click_through {
             ex_bits |= WS_EX_TRANSPARENT.0;
         }
@@ -1040,10 +1050,12 @@ fn parse_args() -> ProbeResult<Args> {
         click_through: false,
         layered: false,
         nchit_through: false,
+        obs_capture: false,
         demand_schedule: false,
         anim_cap_ms: 0,
         feature_level_10_1: false,
         frames: 300,
+        seconds: None,
         interval_ms: 33,
         ready_file: None,
         snapshot_dir: None,
@@ -1071,6 +1083,10 @@ fn parse_args() -> ProbeResult<Args> {
             args.nchit_through = true;
             continue;
         }
+        if flag == "--obs-capture" {
+            args.obs_capture = true;
+            continue;
+        }
         if flag == "--demand-schedule" {
             args.demand_schedule = true;
             continue;
@@ -1091,6 +1107,7 @@ fn parse_args() -> ProbeResult<Args> {
                 }
             }
             "--frames" => args.frames = parse_number(&flag, &value)?,
+            "--seconds" => args.seconds = Some(parse_number(&flag, &value)?),
             "--interval-ms" => args.interval_ms = parse_number(&flag, &value)?,
             "--anim-cap-ms" => args.anim_cap_ms = parse_number(&flag, &value)?,
             "--feature-level" => {
@@ -1110,6 +1127,18 @@ fn parse_args() -> ProbeResult<Args> {
             _ => return Err(invalid_error(format!("未知参数: {flag}"))),
         }
     }
+    if let Some(seconds) = args.seconds {
+        if !seconds.is_finite() || seconds < 0.0 {
+            return Err(invalid_error("--seconds 必须是非负有限数"));
+        }
+        args.frames = if seconds == 0.0 {
+            0
+        } else {
+            ((seconds * 1000.0) / args.interval_ms.max(1) as f64)
+                .ceil()
+                .max(1.0) as u32
+        };
+    }
     Ok(args)
 }
 
@@ -1124,8 +1153,8 @@ fn print_usage() {
         "windui_dcomp_live_probe - E4 windui App::run 驱动真实 DrawList 的 DComp 探针\n\n\
          用法: windui_dcomp_live_probe [--scenario idle|active] [--fx] [--click-through]\n\
          \x20                    [--layered] [--nchit-through] [--demand-schedule]\n\
-         \x20                    [--anim-cap-ms N] [--frames N]\n\
-         \x20                    [--feature-level 11|10.1]\n\
+         \x20                    [--anim-cap-ms N] [--frames N] [--seconds N]\n\
+         \x20                    [--feature-level 11|10.1] [--obs-capture]\n\
          \x20                    [--interval-ms N] [--ready-file <path>]\n\
          \x20                    [--snapshot-dir <dir>] [--snapshot-frame N]\n\n\
          默认: scenario=idle frames=300 interval-ms=33（frames=0 表示一直运行）\n\
@@ -1136,6 +1165,8 @@ fn print_usage() {
          \x20      --click-through 给窗口加 WS_EX_TRANSPARENT（验证鼠标穿透；不影响探针内部输入）\n\
          \x20      --layered 给窗口加 WS_EX_LAYERED（验证分层窗口与 DComp 的交互）\n\
           \x20      --nchit-through 让 WM_NCHITTEST 返回 HTTRANSPARENT（与 --click-through 独立验证）\n\
+          \x20      --obs-capture 去掉 DComp 视觉窗 WS_EX_TOOLWINDOW/TOPMOST/NOACTIVATE，便于 OBS 枚举\n\
+          \x20      --seconds N 按 interval-ms 换算 --frames（0=无限；同时给出时以此为准）\n\
           \x20      --demand-schedule 用 overlay_frame_demand 决定下一次渲染（on_interval 仍轮询）\n\
           \x20      --anim-cap-ms N 把小于 Nms 的 After 需求抬到 Nms（仅 E5 抽帧实验，\n\
           \x20                        需要 --demand-schedule；Now/Idle 不受影响）\n\
