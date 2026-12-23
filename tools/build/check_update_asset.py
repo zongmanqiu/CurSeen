@@ -98,7 +98,7 @@ def main() -> None:
     if not all_ok:
         fail("镜像核对未通过：不要宣布发布 / 不要推 update.json")
     print(f"两个镜像都已就位（{version}）")
-    print("提醒：这里只证明附件地址可达；宣布发布前还必须按 RELEASE_CHECKLIST §六，用 0.0.1 临时测试版从「关于」页分别走 Gitee / GitHub 完成一次真实软件内升级。")
+    print("提醒：这里只证明附件地址可达；0.0.1 更新功能实测（RELEASE_CHECKLIST §二）必须在推送代码和上传 zip 之前完成，本脚本不能替代。")
 
 
 if __name__ == "__main__":
