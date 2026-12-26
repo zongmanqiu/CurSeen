@@ -115,6 +115,38 @@
 > `§55` 之后那批决议不再发号——它们直接以功能名义登记在 `docs/HISTORY.md` 与《踩坑记录》里。
 > 引用写法：在本目录下引用**本表的号**可直接写 `§40`；引用别的文档仍写全 `《文档》§节`，免得两套 `§` 编号混在一起。
 
+## 四·补三、光标美化（官方 Lua 路线）裁决
+
+> 外部多组开源项目深度调研与量化验收建议（报告不入库）经逐条回查源码后裁决，
+> 本表只记采纳 / 不采纳结论与理由，避免半年后重新讨论。
+
+| 条目 | 结论 | 落地 / 理由 |
+|---|---|---|
+| 光标美化以 HoverDot 官方 Lua 脚本承载，不往本体堆功能与体积 | 采纳 | 随包新增 `assets/lua/HoverDot/vector_cursor_skin.lua`（`companion` / `replace` 双模式）与 `assets/docs/光标皮肤资产规范.md`；覆盖层自绘与既有 Lua 绘图指令已足够，无需新运行时 |
+| 悬浮标转发五键抬起、按住状态改为多键位掩码 | 采纳 | `src/modules/trail/fx_core.rs` 的 `held_mask` 与 `hover_dot.rs` / `controller.rs` 转发；修掉悬浮标脚本 `mouse_down` 按下后不复位的问题 |
+| 菜单 / 全屏让位与面板打开时恢复系统光标，运行期门控隐藏 | 采纳 | `topmost.rs` 让位前 `ensure_shown()`、`hide_cursor::is_active()`、`runtime/mod.rs::cursor_hide_wanted()`；`replace` 模式不会在菜单里盲操作 |
+| 官方资源包 `kind="cursor"` 皮肤归入悬浮标目录并与普通脚本卡去重 | 采纳 | `EffectCatalog::hoverdot()` 多源扫描、带 `scripts/` 完整路径 id 作参数键；`is_script_card` 排除 `cursor`，防跨包同名参数串台 |
+| 向 Lua 注入 `cursor_role` 与 `mouse_buttons` | 采纳 | `cursor_hint.rs::cursor_role()` + 宿主注入，皮肤按 I 梁 / 手型 / 缩放等角色分流；位掩码由宿主统一给出权威五键状态 |
+| 全量 `OCR_*` 系统光标替换与跨进程 `SetCursor` hook | 不采纳 | 依赖系统句柄替换，兼容性脆弱、维护与体积成本高；与「本体轻量、脚本扩展」定位冲突，且保留交互光标是用户实测裁决 |
+| UIAccess 自签证书 | 不采纳 | 需签名与系统级提权配置，违背便携化与轻量定位 |
+| 独立主题宿主与位图图集 API | 不采纳 | 膨胀本体；第一版纯矢量单文件皮肤 + 参数预设即可覆盖需求 |
+| 光标皮肤脚本内 `play_sound` | 不采纳 | 本体点击声音卡已有按键发声，Lua 再播会双音；五键音效由「点击声音」卡各自配置 |
+
+## 四·补四、剪贴板可靠性（借鉴 ClipboardX）裁决
+
+> 外部开源项目 ClipboardX（MIT，25 crate + GPUI）的源码经逐条回查后裁决，
+> 只采纳零新依赖的纯 Win32 / 纯函数机制，不搬重架构。
+
+| 条目 | 结论 | 落地 / 理由 |
+|---|---|---|
+| 序列号看门狗 + 有界重试状态机 | 采纳 | `clipboard_history/api.rs::SequenceTracker` + 1s `WM_TIMER`；补回丢失的 `WM_CLIPBOARDUPDATE` 与瞬时读失败，预算耗尽即结算不空转 |
+| 非空 `HWND_MESSAGE` 拥有者窗 + 6×12ms 开板重试 | 采纳 | `platform/clipboard.rs::with_clipboard`；与既有进程级 `clip_lock` 互补，减少与别的监听工具竞争导致丢条目 |
+| 隐私标记补 `CanIncludeInClipboardHistory = 0` | 采纳 | 密码管理器常用；`CanUploadToCloudClipboard = 0` 刻意不认（只禁云同步，不该阻断本地离线历史） |
+| 读前读后序列号复验 + `CF_LOCALE` / `CF_HTML` 错位乱码检测 | 采纳 | 纯函数检测，命中即放弃本次并触发重试，避免把错位字节当正文入库 |
+| 突发更新 40ms 合并与消息排空 | 采纳 | 一次性 `WM_TIMER` + `PeekMessageW`，消息泵线程不 sleep；解决 Excel / WPS 多步写 |
+| 25 crate 分层 / GPUI / SQLite + FTS5 / 加密保险箱 / E2EE 同步 / OCR 插件池 / 桌面贴纸 | 不采纳 | 与「极致轻量、单 crate + 目录分层、便携化、不驻托盘、克制引依赖」冲突 |
+| 内存只驻 5,000 条 / 8 MiB 热索引 + 冷库回退 | 不采纳（现状已够） | 5 万条合成历史实测：JSONL 15.9 MB、载入并排序 69ms、关键词搜索 30ms、全表流式重写 45ms、堆估算约 23.5 MB；再以含 6,500 条真实 PNG（缩略图 + 24px 图标 + 原件 + CF_HTML）的混合历史复测：JSONL 14.87 MB、载入 61ms、图片页签 <1ms、关键词搜索 22ms、全表重写 49ms、堆估算约 22.5 MB，可见 10 行首次缩略图解码约 16ms。对方 5 万条基准本身也不含图片条目、图片内存靠双上限 LRU 约束；现有「缩略图懒解 + 大文本落盘 + 流式写 + O(1) 追加 + 防抖合流」已满足秒开与轻量，无需拆分冷热存储 |
+
 ## 五、维护
 
 - 再读那份总纲（或任何通用规范）时，先搜本文件：已裁决的条目**直接照本文件执行**，不重新讨论。

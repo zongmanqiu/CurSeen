@@ -188,10 +188,8 @@ impl PanelModel {
         // 文件名，目录监听触发重扫后按 **id** 重新定位选中项——新增文件插到旧项前面
         // 时按下标会悄悄换掉用户的选择。配置里的 id 以 `cfg` 为准（面板未提交时也能
         // 跟着磁盘走），空 id（老配置未迁移）落到第一项。
-        let skin_ids = keyboard_pet_choices_with_missing(
-            KeyboardPetAssetKind::Skin,
-            &cfg.keyboard_pet.skin,
-        );
+        let skin_ids =
+            keyboard_pet_choices_with_missing(KeyboardPetAssetKind::Skin, &cfg.keyboard_pet.skin);
         let skin_labels = keyboard_pet_choice_labels(KeyboardPetAssetKind::Skin, &skin_ids);
         let skin_idx = keyboard_pet_index_in(&skin_ids, &cfg.keyboard_pet.skin);
         let behavior_ids = keyboard_pet_choices_with_missing(
@@ -271,8 +269,8 @@ impl PanelModel {
         let f = &cfg.magnifier_fullscreen;
 
         let catalog = EffectCatalog::new();
-        // 悬浮标脚本目录扫描（与拖尾特效同一套机制；png 也是真脚本，绘制走 ctx:image）。
-        let hover_catalog = EffectCatalog::with_dir(crate::core::paths::hoverdot_dir());
+        // 悬浮标脚本目录 + 官方包内 kind="cursor" 光标皮肤（完整路径 id 隔离参数）。
+        let hover_catalog = EffectCatalog::hoverdot();
         // 击键音效脚本目录扫描（`assets/lua` 里 `role="keysound"`；面板每次打开重建
         // PanelModel → 自动重扫，往 assets/lua 丢新 keysound 脚本下次开面板即可选到）。
         let ksound_catalog = KeysoundCatalog::from_lua();
@@ -391,10 +389,8 @@ impl PanelModel {
 
         // 桌宠五类资产：每类只扫一次盘，由同一份 ids 派生 labels 与下标；
         // 配置已选但磁盘暂时缺失的非空 id 保留在下拉里，避免开面板就把选择冲成 default。
-        let pet_skin_ids = keyboard_pet_choices_with_missing(
-            KeyboardPetAssetKind::Skin,
-            &cfg.keyboard_pet.skin,
-        );
+        let pet_skin_ids =
+            keyboard_pet_choices_with_missing(KeyboardPetAssetKind::Skin, &cfg.keyboard_pet.skin);
         let pet_skin_labels = keyboard_pet_choice_labels(KeyboardPetAssetKind::Skin, &pet_skin_ids);
         let pet_skin_idx = keyboard_pet_index_in(&pet_skin_ids, &cfg.keyboard_pet.skin);
         let pet_behavior_ids = keyboard_pet_choices_with_missing(
@@ -410,8 +406,7 @@ impl PanelModel {
         );
         let pet_weapon_labels =
             keyboard_pet_choice_labels(KeyboardPetAssetKind::Weapon, &pet_weapon_ids);
-        let pet_weapon_idx =
-            keyboard_pet_index_in(&pet_weapon_ids, &cfg.keyboard_pet.weapon_sheet);
+        let pet_weapon_idx = keyboard_pet_index_in(&pet_weapon_ids, &cfg.keyboard_pet.weapon_sheet);
         let pet_emote_ids = keyboard_pet_choices_with_missing(
             KeyboardPetAssetKind::Emote,
             &cfg.keyboard_pet.emote_sheet,
@@ -914,21 +909,19 @@ impl PanelModel {
             // Q 弹速率：量程取 KEYBOARD_PET_JELLY_SPEED_RANGE（0 = 关闭，5.0 出厂）。
             // ★ 不再把 0 回落成 5.0——0 是用户主动选的开关档，必须原样呈现。
             keyboard_pet_jelly_speed: signal(v2s(
-                cfg.keyboard_pet.jelly_speed
-                    .clamp(
-                        crate::core::config::KEYBOARD_PET_JELLY_SPEED_RANGE.0,
-                        crate::core::config::KEYBOARD_PET_JELLY_SPEED_RANGE.1,
-                    ),
+                cfg.keyboard_pet.jelly_speed.clamp(
+                    crate::core::config::KEYBOARD_PET_JELLY_SPEED_RANGE.0,
+                    crate::core::config::KEYBOARD_PET_JELLY_SPEED_RANGE.1,
+                ),
                 crate::core::config::KEYBOARD_PET_JELLY_SPEED_RANGE.0,
                 crate::core::config::KEYBOARD_PET_JELLY_SPEED_RANGE.1,
             )),
             keyboard_pet_jelly_speed_text: signal(format!(
                 "{:.2}",
-                cfg.keyboard_pet.jelly_speed
-                    .clamp(
-                        crate::core::config::KEYBOARD_PET_JELLY_SPEED_RANGE.0,
-                        crate::core::config::KEYBOARD_PET_JELLY_SPEED_RANGE.1,
-                    )
+                cfg.keyboard_pet.jelly_speed.clamp(
+                    crate::core::config::KEYBOARD_PET_JELLY_SPEED_RANGE.0,
+                    crate::core::config::KEYBOARD_PET_JELLY_SPEED_RANGE.1,
+                )
             )),
             // 两个独立比例（2026-12-09 取代原总缩放）：1.00x = 出厂。范围 0.5~5.0。
             keyboard_pet_pet_scale: signal(v2s(cfg.keyboard_pet.pet_scale, 0.1, 5.0)),

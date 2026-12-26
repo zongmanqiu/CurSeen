@@ -167,15 +167,18 @@ impl TrailSettings {
 
     /// 某悬浮标脚本的参数表（`hover_params[id][key]`）。
     ///
-    /// ★ 读取侧兼容：UI 下拉 id 是**裸 stem**（如 `solid`），实例 id 带目录前缀
-    /// （`HoverDot/solid`）——先按带前缀键精确查，查不到退回裸 stem（切分按 `/`
-    /// 字节，无 UTF-8 边界问题）。
+    /// ★ 读取侧兼容：老配置里 `HoverDot/` 内置脚本的参数键是**裸 stem**（如 `solid`），
+    /// 实例 id 带目录前缀（`HoverDot/solid`）——仅对 `HoverDot/` 前缀退回裸 stem。
+    /// 官方包内光标皮肤用完整路径 id（`scripts/<Pack>/<name>`），**不退裸 stem**：
+    /// 否则两个包里同名 `blob` 的参数会串台（A22）。
     pub fn hover_params_for(&self, id: &str) -> HashMap<String, Value> {
         if let Some(m) = self.hover_params.get(id) {
             return m.clone();
         }
-        let bare = id.rsplit('/').next().unwrap_or(id);
-        self.hover_params.get(bare).cloned().unwrap_or_default()
+        if let Some(bare) = id.strip_prefix("HoverDot/") {
+            return self.hover_params.get(bare).cloned().unwrap_or_default();
+        }
+        HashMap::new()
     }
 }
 
@@ -1911,7 +1914,10 @@ impl MouseReactionMode {
     /// 「按键时注视」「完整反应」两档为真；「仅手部跟随」档的鼠标按键只落手
     /// （外加叫回/唤醒/活动的强信号，不含眼神/倾身/连点表情）。
     pub fn full_button_react(self) -> bool {
-        matches!(self, MouseReactionMode::GazeOnPress | MouseReactionMode::Full)
+        matches!(
+            self,
+            MouseReactionMode::GazeOnPress | MouseReactionMode::Full
+        )
     }
 }
 

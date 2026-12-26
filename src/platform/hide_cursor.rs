@@ -64,6 +64,11 @@ const MASK_BYTES: usize = (CUR_W as usize) * (CUR_H as usize) / 8;
 /// 仍画在指针处，所以“箭头 + 缩放图标”并存是可接受的取舍。
 const CURSOR_IDS: [SYSTEM_CURSOR_ID; 1] = [OCR_NORMAL];
 
+/// 当前是否处于隐藏态（单一真源：供 `Runtime` 门控读取，避免边沿缓存与底层漂移）。
+pub fn is_active() -> bool {
+    ACTIVE.load(Ordering::SeqCst)
+}
+
 /// 进入隐藏态（幂等）。
 pub fn hide() {
     if ACTIVE.swap(true, Ordering::SeqCst) {

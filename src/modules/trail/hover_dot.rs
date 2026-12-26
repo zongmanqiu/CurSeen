@@ -194,6 +194,14 @@ impl HoverDotInstance {
         }
     }
 
+    /// 转发一次抬起给脚本（`on_mouse_up`；缺回调静默跳过）。
+    /// 与 `press` 对称：此前悬浮标漏接抬起，Lua 全局 `mouse_down` 首次点击后恒为 `true`。
+    fn release(&mut self, button: &'static str, x: f32, y: f32) {
+        if let Some(core) = self.core.as_mut() {
+            core.release(button, x, y);
+        }
+    }
+
     /// 生成该实例的绘制指令。返回本帧是否真的画了东西。
     ///
     /// ★ 驱动序列与拖尾 / 点击效果**逐字同源**（`FxCore`）：指针动了发 `on_move` →
@@ -385,6 +393,18 @@ impl HoverDot {
         self.pos = Point::new(x, y);
         for inst in &mut self.instances {
             inst.press(button, x, y);
+        }
+    }
+
+    /// 指针抬起：与 `press` 对称转发给每个启用实例。
+    /// 控制器 `on_mouse_up` 此前只转发了拖尾 / 点击效果 / 复合，漏了这一条。
+    pub fn release(&mut self, button: &'static str, x: f32, y: f32) {
+        if !self.enabled {
+            return;
+        }
+        self.pos = Point::new(x, y);
+        for inst in &mut self.instances {
+            inst.release(button, x, y);
         }
     }
 
@@ -1124,5 +1144,55 @@ end
         assert_eq!(frame_request_ms(mlua::Value::Integer(-5)), None);
         // 非数字类型（老脚本返回 true / 字符串之类）→ 同样"不续帧"。
         assert_eq!(frame_request_ms(mlua::Value::Boolean(true)), None);
+    }
+
+    /// 悬浮标抬起转发：与 `press` 对称，脚本能收到 on_mouse_up 且 mouse_down 复位。
+    #[test]
+    fn release_forwards_to_hover_instances_and_resets_mouse_down() {
+        let dir =
+            std::env::temp_dir().join(format!("curseen_hover_release_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("up.lua"),
+            concat!(
+                "last = \"\"\n",
+                "function on_mouse_down(button, x, y, p) last = \"down:\" .. button end\n",
+                "function on_mouse_up(button, x, y, p) last = \"up:\" .. button .. \":\" .. tostring(mouse_down) end\n",
+                "function draw(ctx, p) ctx:circle(cursor_x, cursor_y, 4, 255, 255, 255, 255) end\n",
+            ),
+        )
+        .unwrap();
+        let mut h = HoverDot::new();
+        h.enabled = true;
+        h.sync_instances_at(&dir, &["up".into()]);
+        h.press("left", 10.0, 20.0);
+        h.release("left", 10.0, 20.0);
+        let last: String = h.instances[0]
+            .core
+            .as_ref()
+            .expect("核心在")
+            .engine
+            .lua()
+            .globals()
+            .get("last")
+            .expect("读回 last");
+        assert_eq!(
+            last, "up:left:false",
+            "抬起必须转给悬浮标且 mouse_down 复位"
+        );
+        h.enabled = false;
+        h.release("right", 1.0, 2.0);
+        let last: String = h.instances[0]
+            .core
+            .as_ref()
+            .expect("核心在")
+            .engine
+            .lua()
+            .globals()
+            .get("last")
+            .expect("读回 last");
+        assert_eq!(last, "up:left:false", "卡片关闭时不许派发抬起");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

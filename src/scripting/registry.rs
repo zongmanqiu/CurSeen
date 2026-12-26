@@ -188,6 +188,8 @@ pub struct EffectSchema {
     pub id: String,
     /// 显示名（`effect_name`）。
     pub name: String,
+    /// 脚本顶层 `kind`（如 `cursor`）；悬浮标下拉据此识别包内光标皮肤。
+    pub kind: String,
     /// 参数声明列表（顺序即 UI 顺序）。
     pub params: Vec<ParamDef>,
 }
@@ -276,9 +278,11 @@ impl LuaEffectRegistry {
                         Ok(tbl) => parse_schema_table(&tbl),
                         Err(_) => Vec::new(),
                     };
+                    let kind: String = engine.lua().globals().get("kind").unwrap_or_default();
                     EffectSchema {
                         id: id.clone(),
                         name,
+                        kind,
                         params,
                     }
                 }
@@ -287,6 +291,7 @@ impl LuaEffectRegistry {
                     EffectSchema {
                         id: id.clone(),
                         name: stem.clone(),
+                        kind: String::new(),
                         params: vec![],
                     }
                 }

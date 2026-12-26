@@ -281,7 +281,16 @@ impl ScriptingEngine {
             "cursor_hover",
             crate::platform::cursor_hint::is_interactive(),
         )?;
+        // 归一化角色（text/hand/wait/appstarting/size/…）：供光标皮肤在交互区精确分流。
+        // 与 `cursor_hover` 同源、同处注入，但保留具体角色而非塌缩成布尔。
+        g.set("cursor_role", crate::platform::cursor_hint::cursor_role())?;
         Ok(())
+    }
+
+    /// 注入五个物理键的按住位掩码（左 1 / 右 2 / 中 4 / X1 8 / X2 16）。
+    /// 由持有 `FxCore::held_mask` 的宿主调用，Lua 5.4 用 `&` 判任意组合。
+    pub fn set_held_mask(&self, mask: u8) -> mlua::Result<()> {
+        self.lua.globals().set("mouse_buttons", mask)
     }
 
     /// 调用 Lua 端 `on_wheel(delta, horizontal, x, y, params)`；缺回调静默跳过。
@@ -2150,6 +2159,32 @@ end
             .get("cursor_hover")
             .expect("cursor_hover 必须是布尔");
         let _ = hover; // 真值取决于机器光标位置，这里只钉类型与存在性。
+        let role: String = eng
+            .lua()
+            .globals()
+            .get("cursor_role")
+            .expect("cursor_role 必须是字符串");
+        assert!(matches!(
+            role.as_str(),
+            "arrow"
+                | "text"
+                | "hand"
+                | "size"
+                | "cross"
+                | "no"
+                | "help"
+                | "wait"
+                | "appstarting"
+                | "custom"
+                | "hidden"
+        ));
+        eng.set_held_mask(1 | 4).unwrap();
+        let mask: i64 = eng
+            .lua()
+            .globals()
+            .get("mouse_buttons")
+            .expect("mouse_buttons 必须是整数");
+        assert_eq!(mask, 5, "左+中键位掩码应为 5");
 
         // 虚拟桌面原点也必须随环境注入（整屏暗罩/星空定位用），类型 number。
         eng.update_env((0.0, 0.0), (0.0, 0.0), 0.0, (1920.0, 1080.0), "panel")

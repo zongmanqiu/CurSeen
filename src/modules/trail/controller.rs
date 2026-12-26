@@ -340,6 +340,9 @@ impl TrailModule {
         };
         self.companions
             .on_mouse_up(btn, x, y, self.elapsed, self.screen_wh());
+        // 与 `on_mouse_down` 里的 `self.hover.press` 对称：此前漏了悬浮标，
+        // 导致悬浮标脚本的 `mouse_down` 首次按下后恒为 true。
+        self.hover.release(btn, x, y);
         if let Some(e) = self.effect.as_mut() {
             e.on_mouse_up(button, x, y, self.elapsed);
         }

@@ -23,16 +23,24 @@
 //! `Win32_System_Ole` feature 不值）：CF_DIB=8、CF_UNICODETEXT=13、CF_DIBV5=17。
 
 use core::ffi::c_void;
+use std::cell::RefCell;
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::thread;
+use std::time::Duration;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HANDLE, HGLOBAL};
+use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
     OpenClipboard, RegisterClipboardFormatW,
 };
 use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
     GlobalLock, GlobalSize, GlobalUnlock, VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, HWND_MESSAGE, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WNDCLASSW,
 };
 
 use super::screenshot::Shot;
@@ -86,23 +94,141 @@ pub(crate) fn lock_clip() -> MutexGuard<'static, ()> {
     }
 }
 
+/// 非空剪贴板拥有者窗（`HWND_MESSAGE`，每线程惰性建一次）。
+///
+/// ★ 传 `Some(hwnd)` 而非 `None` 给 `OpenClipboard`：有真实窗口句柄时系统能正确
+/// 归属剪贴板通知与延迟渲染（`WM_RENDERFORMAT`），且与别的剪贴板监听工具竞争时
+/// 更容易拿到锁。窗口随线程退出由 `Drop` 销毁。
+struct ClipOwnerWindow(HWND);
+
+unsafe extern "system" fn clip_owner_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: 只做消息窗默认派发，不触碰任何外部状态。
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+impl ClipOwnerWindow {
+    fn create() -> Option<Self> {
+        static CLASS: OnceLock<Vec<u16>> = OnceLock::new();
+        let name = CLASS.get_or_init(|| {
+            "CurSeenClipOwner"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect()
+        });
+        // SAFETY: `name` 是进程内常驻的 NUL 结尾 UTF-16 类名字缓冲。
+        unsafe {
+            let hinst = GetModuleHandleW(None).unwrap_or_default();
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(clip_owner_wndproc),
+                hInstance: hinst.into(),
+                lpszClassName: PCWSTR(name.as_ptr()),
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PCWSTR(name.as_ptr()),
+                PCWSTR::null(),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                Some(hinst.into()),
+                None,
+            )
+            .ok()?;
+            Some(Self(hwnd))
+        }
+    }
+}
+
+impl Drop for ClipOwnerWindow {
+    fn drop(&mut self) {
+        // SAFETY: 销毁本线程创建的消息窗，与 `create` 严格配对。
+        unsafe {
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
+
+thread_local! {
+    static CLIP_OWNER: RefCell<Option<ClipOwnerWindow>> = const { RefCell::new(None) };
+}
+
+fn clip_owner_hwnd() -> Option<HWND> {
+    CLIP_OWNER.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        if borrow.is_none() {
+            *borrow = ClipOwnerWindow::create();
+        }
+        borrow.as_ref().map(|w| w.0)
+    })
+}
+
+const OPEN_ATTEMPTS: usize = 6;
+const OPEN_RETRY_MS: u64 = 12;
+
 /// 拿锁 → 开剪贴板 → 执行 `f` → 关剪贴板 → 放锁。
 ///
 /// 返回 `None` = 剪贴板开不了（被别的进程占用，常态）。**关剪贴板发生在放锁之前**，
 /// 保证"持有剪贴板"这件事始终被锁覆盖。
+///
+/// ★ 开板带非空 `HWND_MESSAGE` 句柄并作 6×12ms 有界重试：别的监听程序抢先持锁的
+/// 几十毫秒里不再直接放弃（`WM_CLIPBOARDUPDATE` 已消费、不会再来）。重试在
+/// [`lock_clip`] 之内，同进程写者不会插队。
 ///
 /// ★ 全项目**只有** [`get_text`] / [`get_image`] / [`crate::platform::screenshot::to_clipboard`]
 /// 等少数几处该碰剪贴板，且一律经这里或 [`lock_clip`]；`build/hygiene_scan.py`
 /// 会拦住任何绕过门禁的裸 `OpenClipboard`。
 pub(crate) fn with_clipboard<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
     let _guard = lock_clip();
-    unsafe {
-        if OpenClipboard(None).is_err() {
+    let hwnd = clip_owner_hwnd()?;
+    for attempt in 0..OPEN_ATTEMPTS {
+        // SAFETY: `hwnd` 是本线程持有的非空消息窗；`Closer` 保证成功打开必有关闭。
+        if unsafe { OpenClipboard(Some(hwnd)).is_ok() } {
+            let _closer = Closer;
+            return f();
+        }
+        if attempt + 1 < OPEN_ATTEMPTS {
+            thread::sleep(Duration::from_millis(OPEN_RETRY_MS));
+        }
+    }
+    None
+}
+
+/// 在单次剪贴板锁内读一个 `DWORD` 自定义格式（如 `CanIncludeInClipboardHistory` / `CF_LOCALE`）。
+///
+/// 与文本/图像同一道闸：`readable_bytes` 夹住 `GlobalSize`，`read_into` 软着陆，
+/// 绝不把来源进程的畸形句柄变成 0xC0000005。不足 4 字节或无该格式返回 `None`。
+pub(crate) fn read_dword_format(fmt: u32) -> Option<u32> {
+    with_clipboard(|| unsafe {
+        if fmt == 0 || IsClipboardFormatAvailable(fmt).is_err() {
             return None;
         }
-        let _closer = Closer;
-        f()
-    }
+        let h = GetClipboardData(fmt).ok()?;
+        let ptr = GlobalLock(HGLOBAL(h.0));
+        if ptr.is_null() {
+            return None;
+        }
+        let _guard_mem = Unlocker(HGLOBAL(h.0));
+        let total = readable_bytes(ptr.cast(), GlobalSize(HGLOBAL(h.0)) as usize)?;
+        if total < 4 {
+            return None;
+        }
+        let mut buf = [0_u8; 4];
+        if !read_into(ptr.cast(), &mut buf) {
+            return None;
+        }
+        Some(u32::from_le_bytes(buf))
+    })
 }
 
 /// RAII：离开作用域时关剪贴板。

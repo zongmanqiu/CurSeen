@@ -67,6 +67,11 @@ impl ClipboardMgr {
             },
             unsafe { RegisterClipboardFormatW(PCWSTR(wide("Clipboard Viewer Ignore").as_ptr())) },
         ];
+        // Windows 10+ 的本地历史排除标记：DWORD=0 才拒绝收录；只禁云同步的
+        // `CanUploadToCloudClipboard` 刻意不认（本地离线历史照常收）。
+        let optout_history_flag = unsafe {
+            RegisterClipboardFormatW(PCWSTR(wide("CanIncludeInClipboardHistory").as_ptr()))
+        };
         let (font, font_sm, sym_font) =
             unsafe { (make_ui_font(16), make_ui_font(14), make_sym_font(17)) };
         // panel.json：**已废除**（用户口径，窗口记忆并入 config.json 的
@@ -226,6 +231,8 @@ impl ClipboardMgr {
             clip_retry: 0,
             self_fmt,
             optout_fmts,
+            optout_history_flag,
+            seq_tracker: SequenceTracker::new(sequence_number(), CAP_RETRY_MAX as u8 + 1),
             panel: HWND::default(),
             preview: HWND::default(),
             edit: HWND::default(),
@@ -644,22 +651,40 @@ impl ClipboardMgr {
         if !self.cfg.enabled {
             return;
         }
+        let seq_before = sequence_number();
         unsafe {
             // 自写屏蔽：见到命名格式即跳过（这是我们粘贴写回触发的 WM_CLIPBOARDUPDATE）。
             if self.self_fmt != 0 && IsClipboardFormatAvailable(self.self_fmt).is_ok() {
+                self.seq_tracker
+                    .record(seq_before, sequence_number(), ClipCaptureOutcome::Settled);
                 return;
             }
             // ★ 源程序 opt-out：密码管理器等复制时放"请勿记录我"标记，尊重之。
-            // 与自写屏蔽同一待遇——直接 return，不进重试判定（不是"读不到"，是"不要"）。
-            if optout_requested(&self.optout_fmts, &|f| {
-                IsClipboardFormatAvailable(f).is_ok()
-            }) {
+            // 含 Windows 10+ 的 CanIncludeInClipboardHistory(DWORD=0)；与自写屏蔽
+            // 同待遇——直接 return，不进重试判定（不是"读不到"，是"不要"）。
+            if optout_marker_blocked(
+                &self.optout_fmts,
+                &|f| IsClipboardFormatAvailable(f).is_ok(),
+                self.optout_history_flag,
+                &read_dword_format,
+            ) {
+                self.seq_tracker
+                    .record(seq_before, sequence_number(), ClipCaptureOutcome::Settled);
                 return;
             }
         }
         let (handled, wanted) = self.capture_inner();
         let (retry, again) = retry_decision(handled, wanted, self.clip_retry);
         self.clip_retry = retry;
+        self.seq_tracker.record(
+            seq_before,
+            sequence_number(),
+            if again {
+                ClipCaptureOutcome::Retryable
+            } else {
+                ClipCaptureOutcome::Settled
+            },
+        );
         if again {
             unsafe {
                 // ★ 重试也走 SetTimer：这条消息泵线程不能睡（卡住面板 = 悬停转圈老路）。
@@ -723,11 +748,17 @@ impl ClipboardMgr {
                 }
                 return (true, true);
             }
-            if IsClipboardFormatAvailable(13).is_ok() {
+            if IsClipboardFormatAvailable(CF_TEXT_U).is_ok() {
                 wanted = true;
+                let seq_text_before = sequence_number();
                 if let Some(text) = get_text() {
                     if text.is_empty() {
                         return (true, true);
+                    }
+                    // ★ 错位乱码自愈：CF_HTML / CF_LOCALE 字节被误当 UTF-16LE 解码时
+                    // 不把乱码入库，按"有格式却没读到"触发重试，等下一次一致快照。
+                    if detect_corrupted_windows_plain_text(&text, read_dword_format(CF_LOCALE_U)) {
+                        return (false, true);
                     }
                     let kind = if is_url(&text) {
                         Kind::Link
@@ -754,6 +785,11 @@ impl ClipboardMgr {
                         crate::platform::clipboard_html::plausible(b)
                             && b.len() <= crate::platform::clipboard_html::MAX_HTML_BYTES
                     });
+                    // ★ 读文本/HTML 期间板上又变了：不把半旧半新的内容入库，
+                    // 交给看门狗/重试抓下一次一致快照。
+                    if seq_text_before != 0 && sequence_number() != seq_text_before {
+                        return (false, true);
+                    }
                     let texts_dir = self.texts_dir.clone();
                     match self.job_tx.send(CapJob::TextCapture {
                         kind,

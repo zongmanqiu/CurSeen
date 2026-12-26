@@ -1,7 +1,7 @@
 //! 历史面板窗：布局与绘制、命中路由、粘贴注入（`SendInput`）与面板几何回报。
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use windows::core::PCWSTR;
 use windows::Win32::Graphics::Dwm::{
@@ -858,6 +858,9 @@ impl Drop for MemoryUnlocker {
 }
 
 // ── 窗口过程 ───────────────────────────────────────────────────────────
+/// 突发合并定时器是否已挂（沿用最早到期时间，不被连续消息不断推迟）。
+static COALESCE_ARMED: AtomicBool = AtomicBool::new(false);
+
 unsafe extern "system" fn listener_proc(
     hwnd: HWND,
     msg: u32,
@@ -865,13 +868,42 @@ unsafe extern "system" fn listener_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if msg == WM_CLIPBOARDUPDATE {
-        let mgr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ClipboardMgr;
-        if !mgr.is_null() {
-            (*mgr).capture();
+        // ★ 突发更新合并：Excel / WPS 一次复制连发多条通知，40ms 内只抓一次，
+        // 走一次性 timer，消息泵线程不 sleep（睡眠会让悬停/面板转圈）。
+        if !COALESCE_ARMED.swap(true, Ordering::AcqRel) {
+            unsafe {
+                SetTimer(Some(hwnd), COALESCE_TIMER, COALESCE_DELAY_MS, None);
+            }
+        }
+        return LRESULT(0);
+    }
+    if msg == WM_TIMER && wparam.0 == COALESCE_TIMER {
+        unsafe {
+            KillTimer(Some(hwnd), COALESCE_TIMER);
+            COALESCE_ARMED.store(false, Ordering::Release);
+            // 排空合并窗口里积压的重复通知。
+            let mut pending = MSG::default();
+            while PeekMessageW(
+                &mut pending,
+                Some(hwnd),
+                WM_CLIPBOARDUPDATE,
+                WM_CLIPBOARDUPDATE,
+                PM_REMOVE,
+            )
+            .as_bool()
+            {}
+            let mgr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ClipboardMgr;
+            if !mgr.is_null() {
+                (*mgr).capture();
+            }
         }
         return LRESULT(0);
     }
     if msg == WM_DESTROY {
+        unsafe {
+            KillTimer(Some(hwnd), COALESCE_TIMER);
+        }
+        COALESCE_ARMED.store(false, Ordering::Release);
         // 退出前把待重写的历史落盘：防抖窗口内的删除/收藏不能丢。
         let mgr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ClipboardMgr;
         if !mgr.is_null() {
@@ -1146,6 +1178,15 @@ unsafe extern "system" fn panel_proc(
                         // 捕获读失败重试：重新走一遍 capture（内部自带归零/再定时的判定）。
                         KillTimer(Some((*mgr).panel), RETRY_TIMER);
                         (*mgr).capture();
+                    }
+                    SEQ_WATCHDOG_TIMER => {
+                        // ★ 低频序列号看门狗：系统通知丢失或瞬时读失败时按序列号补抓，
+                        // 未结算且有界重试未耗尽才跑，稳态几乎零开销。
+                        if (*mgr).seq_tracker.should_process(sequence_number())
+                            && (*mgr).clip_retry == 0
+                        {
+                            (*mgr).capture();
+                        }
                     }
                     TARGET_POLL_TIMER if IsWindowVisible((*mgr).panel).as_bool() => {
                         // ★ 粘贴目标轮询（见 [`TARGET_POLL_TIMER`]）：只记**外部**窗口
@@ -1508,6 +1549,14 @@ pub(crate) fn run() {
         SetWindowLongPtrW(preview, GWLP_USERDATA, mgr_ptr as isize);
         mgr.preview = preview;
 
+        // ★ 序列号看门狗挂在同一消息泵的 cmd 窗上：1s 一次只读一个 u32，
+        // 补回丢失的剪贴板变更通知（不新增线程、不轮询内容）。
+        SetTimer(
+            Some(cmd),
+            SEQ_WATCHDOG_TIMER,
+            SEQ_WATCHDOG_INTERVAL_MS,
+            None,
+        );
         CMD_HWND.set(AtomicUsize::new(cmd.0 as usize)).ok();
         // ★ 成功也要"了结"：主线程等的是这个旗标（见 `ensure_started`）。
         mark_start_done();

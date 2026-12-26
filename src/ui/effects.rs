@@ -56,13 +56,17 @@ impl EffectCatalog {
         }
     }
 
-    /// 悬浮标脚本目录（`assets/lua/HoverDot/`，id = 裸 stem）。
+    /// 悬浮标脚本目录（`assets/lua/HoverDot/`，id = 裸 stem）+ 官方包内
+    /// `kind="cursor"` 的光标皮肤（`assets/lua/scripts/<Pack>/<name>`，id = 完整路径）。
     ///
-    /// ★ 用户口径定稿：`scripts/` 里的通用脚本**不做**悬浮标下拉的统一
-    /// 收录——用户要复合效果（拖尾 + 点击声音 + …）走复合脚本宿主（`role="composite"`，
-    /// 脚本页运行开关），而不是把特效脚本塞进下拉冒充悬浮标。
+    /// ★ 为什么纳入包内光标皮肤：官方 66 个光标皮肤全在 `pack.json` 的包卡里，
+    /// 经 `Companion` 常驻通道运行时永久 60fps 全屏重绘；归入 `HoverDot` 后能沿用
+    /// `draw` 返回 `nil` 的静止 0fps 帧门，且完整路径 id 避免跨包同名参数串台。
+    /// 通用 `scripts/` 脚本仍不收录，复合效果继续走脚本页。
     pub fn hoverdot() -> Self {
-        Self::with_dir(crate::core::paths::hoverdot_dir())
+        Self::from_rescan(Rc::new(
+            || scan_hoverdot(&crate::core::paths::lua_ext_dir()),
+        ))
     }
 
     /// 重扫脚本目录并把新的显示名 / schema 推给信号。
@@ -183,9 +187,74 @@ fn finish_scan(list: Vec<crate::scripting::EffectSchema>) -> Scanned {
     (ids, names, schemas)
 }
 
+/// 悬浮标下拉的完整来源：`HoverDot/` 全部脚本 + `scripts/**` 中 `kind="cursor"` 的光标皮肤。
+/// 后者保留 `scripts/<Pack>/<name>` 完整路径作为 id，参数键按完整路径隔离（A22）。
+fn scan_hoverdot(lua_root: &Path) -> Scanned {
+    let mut list = Vec::new();
+    let mut hover = LuaEffectRegistry::new(&lua_root.join("HoverDot"));
+    hover.scan();
+    list.extend(hover.list().into_iter().cloned());
+    let mut packs = LuaEffectRegistry::new(&lua_root.join("scripts"));
+    packs.scan();
+    list.extend(
+        packs
+            .list()
+            .into_iter()
+            .filter(|s| s.kind == "cursor")
+            .cloned()
+            // 实例引擎根是 `assets/lua`，故 id 必须带 `scripts/` 前缀才能拼出真实路径。
+            .map(|mut s| {
+                s.id = format!("scripts/{}", s.id);
+                s
+            }),
+    );
+    list.sort_by(|a, b| a.id.cmp(&b.id));
+    finish_scan(list)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A22：包内 `kind="cursor"` 光标皮肤进悬浮标下拉且用完整路径 id；
+    /// 其它 kind 与通用脚本不混入，同名跨包 id 仍各自独立。
+    #[test]
+    fn hoverdot_catalog_includes_cursor_skills_with_full_path_ids() {
+        let root =
+            std::env::temp_dir().join(format!("curseen_hoverdot_catalog_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let files = [
+            ("HoverDot/solid.lua", "effect_name = \"实心圆\"\n"),
+            (
+                "scripts/PackA/blob.lua",
+                "name = \"Blob A\"\nkind = \"cursor\"\n",
+            ),
+            (
+                "scripts/PackB/blob.lua",
+                "name = \"Blob B\"\nkind = \"cursor\"\n",
+            ),
+            (
+                "scripts/PackC/rain.lua",
+                "name = \"Rain\"\nkind = \"trail\"\n",
+            ),
+            ("scripts/plain.lua", "name = \"Plain\"\n"),
+        ];
+        for (rel, body) in files {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        let (ids, names, schemas) = scan_hoverdot(&root);
+        assert_eq!(
+            ids,
+            vec!["scripts/PackA/blob", "scripts/PackB/blob", "solid"],
+            "HoverDot 裸 stem 保持兼容；包内光标皮肤用完整路径 id 防跨包串台"
+        );
+        assert_eq!(names, vec!["Blob A", "Blob B", "实心圆"]);
+        assert!(schemas.contains_key("scripts/PackA/blob"));
+        assert!(schemas.contains_key("scripts/PackB/blob"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn temp_dir_with(scripts: &[(&str, &str)]) -> (std::path::PathBuf, EffectCatalog) {
         use std::sync::atomic::{AtomicU64, Ordering};

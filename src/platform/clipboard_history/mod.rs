@@ -79,7 +79,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::core::paths::{from_app_relative, module_temp_dir, to_app_relative};
-use crate::platform::clipboard::{get_image, get_text, get_text_raw};
+use crate::platform::clipboard::{
+    get_image, get_text, get_text_raw, read_dword_format, sequence_number,
+};
 use crate::platform::screenshot::{
     alloc_dib, alloc_hdrop, encode_png, save_png, to_clipboard_with_files, Shot,
 };
@@ -87,6 +89,7 @@ use crate::platform::screenshot::{
 // ── 常量 ───────────────────────────────────────────────────────────────
 const CF_HDROP_U: u32 = 15;
 const CF_TEXT_U: u32 = 13;
+const CF_LOCALE_U: u32 = 16;
 /// `CF_DIB`（8）——捕获重写上板时放像素用（同款本地钉住，见 `screenshot.rs`）。
 const CF_DIB_U: u32 = 8;
 const WM_APP_CLIP_CMD: u32 = WM_APP + 1;
@@ -119,6 +122,14 @@ const WARN_SHOW_MS: u32 = 8000;
 const RETRY_TIMER: usize = 5;
 const CAP_RETRY_MAX: u32 = 2;
 const CAP_RETRY_MS: u32 = 60;
+/// ★ 序列号看门狗：低频 1s 轮询系统剪贴板序列号，补回丢失的 `WM_CLIPBOARDUPDATE`
+/// 或瞬时读失败；状态机 [`SequenceTracker`] 保证不会无界空转。
+const SEQ_WATCHDOG_TIMER: usize = 10;
+const SEQ_WATCHDOG_INTERVAL_MS: u32 = 1000;
+/// ★ 突发复制合并：Excel / WPS 一次复制会连发多条更新，40ms 窗口内只抓一次
+/// 且排空重复消息；走消息窗 `SetTimer`，消息泵线程不 sleep。
+const COALESCE_TIMER: usize = 11;
+const COALESCE_DELAY_MS: u32 = 40;
 /// ★ 粘贴目标轮询（textus `remember_foreground_target` 同款）：面板可见期间每 500ms
 /// 记一次「当前外部前台窗」到 `last_foreground`/`saved_focus`。WM_ACTIVATE(WA_INACTIVE)
 /// 的失焦刷新只覆盖"面板被抢焦点"这一条路径；轮询兜底其余一切（Alt+Tab、点别的窗、
@@ -305,6 +316,10 @@ struct ClipboardMgr {
     /// ★ 源程序 opt-out 标记格式（"ExcludeClipboardContentFromMonitorProcessing" /
     /// "Clipboard Viewer Ignore"）：任一在剪贴板上即跳过收录（见构造处的注册注释）。
     optout_fmts: [u32; 2],
+    /// Windows 10+ `CanIncludeInClipboardHistory`：在场且 DWORD=0 时同样跳过收录。
+    optout_history_flag: u32,
+    /// 序列号看门狗状态机（见 [`SEQ_WATCHDOG_TIMER`]）。
+    seq_tracker: SequenceTracker,
 
     panel: HWND,
     preview: HWND,

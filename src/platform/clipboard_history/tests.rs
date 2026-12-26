@@ -1952,3 +1952,78 @@ fn text_capture_round_trips_through_the_worker() {
     assert_eq!(mgr.entries.len(), 1, "同内容二次入账必须被哈希去重");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+// ── 序列号看门狗 / 隐私标记 / 错位乱码自愈（纯函数）────────────────────
+
+#[test]
+fn sequence_tracker_settles_and_bounds_retries() {
+    let mut t = SequenceTracker::new(10, 3);
+    assert!(!t.should_process(10), "启动基线已结算");
+    assert!(t.should_process(11), "丢通知的新序列号必须补抓");
+
+    // 一次瞬时读失败：保持未结算，让 RETRY_TIMER / 看门狗再试。
+    t.record(11, 11, ClipCaptureOutcome::Retryable);
+    assert!(!t.should_process(11), "本轮重试中，看门狗不重复抓");
+    t.record(11, 11, ClipCaptureOutcome::Settled);
+    assert!(!t.should_process(11), "读成功后结算");
+
+    // 连续失败到上限：结算掉，避免每秒空转。
+    t.record(12, 12, ClipCaptureOutcome::Retryable);
+    t.record(12, 12, ClipCaptureOutcome::Retryable);
+    t.record(12, 12, ClipCaptureOutcome::Retryable);
+    assert!(!t.should_process(12), "重试预算耗尽后必须结算");
+
+    // 读取期间序列号前进：不把旧号钉死，下一拍抓新号。
+    t.record(13, 14, ClipCaptureOutcome::Retryable);
+    assert!(t.should_process(14), "读到一半变了不能结算旧号");
+}
+
+#[test]
+fn optout_history_flag_zero_blocks_but_cloud_flag_does_not() {
+    let hist = 40_001;
+    let cloud = 40_002;
+    let has = |f: u32| f == hist || f == cloud;
+    let dword = |f: u32| match f {
+        40_001 => Some(0),
+        40_002 => Some(0),
+        _ => None,
+    };
+    assert!(optout_marker_blocked(&[7, 0], &has, hist, &dword));
+    assert!(
+        !optout_marker_blocked(&[7, 0], &|f| f == cloud, 0, &dword),
+        "只禁云同步的标记不应阻断本地历史"
+    );
+    assert!(
+        !optout_marker_blocked(&[7, 0], &has, hist, &|f| {
+            if f == hist {
+                Some(1)
+            } else {
+                dword(f)
+            }
+        }),
+        "DWORD=1 明确允许收录"
+    );
+    assert!(
+        optout_marker_blocked(&[7, 0], &has, hist, &|_| None),
+        "标记在场但读不到 DWORD 时保守拒绝"
+    );
+}
+
+#[test]
+fn detect_corrupted_windows_plain_text_catches_html_and_locale() {
+    assert!(detect_corrupted_windows_plain_text(
+        "Version:0.9\r\nStartHTML:0000000105",
+        None
+    ));
+    // zh-CN LCID 0x0804 被误当 UTF-16LE 单字（撒马利亚字母 ࠄ）。
+    assert!(detect_corrupted_windows_plain_text(
+        "\u{0804}",
+        Some(0x0804)
+    ));
+    // 西里尔 'Й' = 0x0419 与 ru-RU LCID 相同，但属于常用文字，不误判。
+    assert!(!detect_corrupted_windows_plain_text("Й", Some(0x0419)));
+    assert!(!detect_corrupted_windows_plain_text(
+        "正常中文内容",
+        Some(0x0804)
+    ));
+}

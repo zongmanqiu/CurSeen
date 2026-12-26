@@ -78,6 +78,8 @@
 | `mouse_down` | bool | 当前是否按住鼠标 | 按住态视觉（加速/后坐/连发） |
 | `mouse_button` | string | 最近按下的键：`left/right/middle/x1/x2` | 抬起后保留最后键名 |
 | `cursor_hover` | bool | 系统是否正在给出**交互光标提示** | I 形 / 手形 / 缩放 / 禁止 / 帮助 / 十字。桌面按钮用箭头光标，所以它**不代表**"指针下有按钮"；自定义光标也不算。 |
+| `cursor_role` | string | 系统光标的具体角色 | `arrow` / `text` / `hand` / `size` / `cross` / `no` / `help` / `wait` / `appstarting` / `custom`（软件自带光标）/ `hidden`（光标被抑制）。比 `cursor_hover` 细，供光标皮肤精确分流；仍不代表"指针下有按钮"。 |
+| `mouse_buttons` | integer | 五个物理键的按住位掩码 | 左 1 / 右 2 / 中 4 / X1 8 / X2 16，按住几位相加；Lua 5.4 原生支持 `&`，如 `(mouse_buttons & 4) ~= 0` 判断中键按住。 |
 | `origin_x` / `origin_y` | number | 实例出生点 | 拖尾首个采样点 / 点击按下点 / 悬浮标当前位置 |
 | `host` | string | 宿主标识 | `"trail"` / `"hover"` / `"clickfx"` / `"panel"`；`image`/`keysound` 不刷此全局，改用 `ctx.role` |
 | `wall_ms` | number | **系统运行毫秒**（浮点，非 Unix 时间） | 覆盖层休眠时也随真实时间前进；**静止检测 / 超时淡出用它** |

@@ -317,16 +317,18 @@ impl TrailSettings {
     /// 某悬浮标脚本的参数表（`hover_params[id]`，缺键 = 空 = schema 默认接管）。
     ///
     /// ★ 读取侧兼容（修「悬浮标实心圆调透明度没反应」）：实例 id 带目录
-    /// 前缀（`HoverDot/solid`），而 UI/配置层存的是**裸 stem**（`solid`）——先按
-    /// 原样精确查，查不到退回按 `/` 切出的裸 stem。与配置层
-    /// `TrailDetail::hover_params_for` 同一口径；缺这层回退时面板改任何参数
-    /// （颜色 / 直径 / 透明度）都到不了脚本，实例永远吃 schema 默认值。
+    /// 前缀（`HoverDot/solid`），而 UI/配置层存的是**裸 stem**（`solid`）——仅
+    /// 对 `HoverDot/` 前缀退回裸 stem。与配置层 `TrailDetail::hover_params_for`
+    /// 同一口径；包内光标皮肤（`scripts/<Pack>/<name>`）用完整路径精确查，
+    /// 不退裸 stem，避免跨包同名参数串台（A22）。
     pub fn hover_params_for(&self, id: &str) -> HashMap<String, serde_json::Value> {
         if let Some(m) = self.hover_params.get(id) {
             return m.clone();
         }
-        let bare = id.rsplit('/').next().unwrap_or(id);
-        self.hover_params.get(bare).cloned().unwrap_or_default()
+        if let Some(bare) = id.strip_prefix("HoverDot/") {
+            return self.hover_params.get(bare).cloned().unwrap_or_default();
+        }
+        HashMap::new()
     }
 
     /// 取原始值（不存在 → None）。
@@ -675,6 +677,38 @@ mod tests {
         assert_eq!(got.get("show_fine"), Some(&serde_json::json!(true)));
         // 完全没配 → 空（schema 默认接管）。
         assert!(ts.hover_params_for("HoverDot/absent").is_empty());
+    }
+
+    /// A22：两个官方包里的同名光标皮肤（`scripts/PackA/blob` / `scripts/PackB/blob`）
+    /// 参数各自独立，绝不能退回裸 stem `blob` 串台。
+    #[test]
+    fn hover_params_for_pack_cursor_ids_are_isolated() {
+        let mut ts = TrailSettings::default();
+        ts.hover_params.insert(
+            "scripts/PackA/blob".to_string(),
+            HashMap::from([("size".to_string(), serde_json::json!(20))]),
+        );
+        ts.hover_params.insert(
+            "scripts/PackB/blob".to_string(),
+            HashMap::from([("size".to_string(), serde_json::json!(36))]),
+        );
+        ts.hover_params.insert(
+            "blob".to_string(),
+            HashMap::from([("size".to_string(), serde_json::json!(9))]),
+        );
+        assert_eq!(
+            ts.hover_params_for("scripts/PackA/blob").get("size"),
+            Some(&serde_json::json!(20))
+        );
+        assert_eq!(
+            ts.hover_params_for("scripts/PackB/blob").get("size"),
+            Some(&serde_json::json!(36))
+        );
+        // 只有内置 HoverDot 前缀才退回裸 stem。
+        assert_eq!(
+            ts.hover_params_for("HoverDot/blob").get("size"),
+            Some(&serde_json::json!(9))
+        );
     }
 
     /// 内置同名脚本（如用户自己写 `glow.lua`）不能再被内置 id 顶掉。

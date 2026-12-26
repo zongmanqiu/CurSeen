@@ -95,8 +95,10 @@ schema 默认值；拖尾 / 悬浮标 / 点击 / 复合、击键音效、以及�
 - **运行模型** `run(ctx, params)` 的 `ctx` 是 table（`ctx.role` / `ctx.fs` / `ctx.image`…）。
 
 时间用哪个全局：逐帧动画相位用 `elapsed`（覆盖层休眠时不前进）；"距某事件过了多久"、
-静止检测 / 超时淡出用 `wall_ms`（随真实时间前进）。指针 / 屏幕环境变量清单见 API.md §2；
-悬浮标的坐标系与续帧细节见 `../lua/HoverDot/README.md`。
+静止检测 / 超时淡出用 `wall_ms`（随真实时间前进）。指针 / 屏幕环境变量清单见 API.md §2
+（含指针角色 `cursor_role` 与五键按下位掩码 `mouse_buttons`，光标皮肤按它们分流形态）；
+悬浮标的坐标系与续帧细节见 `../lua/HoverDot/README.md`，皮肤作者规范见
+[`光标皮肤资产规范.md`](光标皮肤资产规范.md)。
 
 ## 5. 能力边界：`ext`、`ctx.fs` 与数据落点
 

@@ -1229,6 +1229,119 @@ pub(crate) fn retry_decision(handled: bool, wanted: bool, done: u32) -> (u32, bo
     }
 }
 
+/// 单次捕获的结果分类（驱动序列号看门狗，纯逻辑不碰 Win32）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClipCaptureOutcome {
+    /// 内容已入账或按策略正常忽略，这个序列号算已结算。
+    Settled,
+    /// 格式在却没读到（锁竞争 / 延迟渲染），序列号保持未结算以便补抓。
+    Retryable,
+}
+
+/// 序列号看门狗状态机（纯函数，可单测）：只认「已结算序列号」，补回丢失的
+/// `WM_CLIPBOARDUPDATE` 通知与瞬时读失败，同时给同一失败序列号设有界重试上限，
+/// 不会每秒空转。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SequenceTracker {
+    settled: Option<u32>,
+    retrying: Option<u32>,
+    retries: u8,
+    max_retries: u8,
+}
+
+impl SequenceTracker {
+    pub(crate) fn new(initial: u32, max_retries: u8) -> Self {
+        Self {
+            settled: (initial != 0).then_some(initial),
+            retrying: None,
+            retries: 0,
+            max_retries: max_retries.max(1),
+        }
+    }
+
+    /// 看门狗该不该补抓：有非零序列号、未结算、且不在本轮重试中。
+    pub(crate) fn should_process(&self, observed: u32) -> bool {
+        observed != 0 && self.settled != Some(observed) && self.retrying != Some(observed)
+    }
+
+    /// 记录一次捕获结果；`before` 是读前序列号，`after` 是读后序列号。
+    pub(crate) fn record(&mut self, before: u32, after: u32, outcome: ClipCaptureOutcome) {
+        let observed = if before != 0 { before } else { after };
+        match outcome {
+            ClipCaptureOutcome::Settled => {
+                if observed != 0 {
+                    self.settled = Some(observed);
+                }
+                self.retrying = None;
+                self.retries = 0;
+            }
+            ClipCaptureOutcome::Retryable => {
+                // 读的过程中又有新复制：别把旧号钉死，留给下一拍抓新号。
+                if before != 0 && after != 0 && before != after {
+                    self.retrying = None;
+                    self.retries = 0;
+                    return;
+                }
+                if observed == 0 {
+                    return;
+                }
+                let seq = observed;
+                if self.retrying == Some(seq) {
+                    self.retries = self.retries.saturating_add(1);
+                } else {
+                    self.retrying = Some(seq);
+                    self.retries = 1;
+                }
+                if self.retries >= self.max_retries {
+                    self.settled = Some(seq);
+                    self.retrying = None;
+                    self.retries = 0;
+                }
+            }
+        }
+    }
+}
+
+/// 隐私标记判定（纯函数）：两种 presence-only 标记任一在场，或
+/// `CanIncludeInClipboardHistory` 在场且其 `DWORD` 为 0（含读不到负载时保守拒绝）
+/// 即不收录。
+///
+/// ★ `CanUploadToCloudClipboard = 0` **不在此列**：那只禁微软云剪贴板，手机互联等
+/// 本地桥接工具会写它防云回环，不该因此丢掉本地离线历史。
+pub(crate) fn optout_marker_blocked(
+    presence: &[u32],
+    has: &dyn Fn(u32) -> bool,
+    history_flag: u32,
+    dword_of: &dyn Fn(u32) -> Option<u32>,
+) -> bool {
+    optout_requested(presence, has)
+        || (history_flag != 0
+            && has(history_flag)
+            && dword_of(history_flag).map_or(true, |v| v == 0))
+}
+
+/// 检测 Windows 剪贴板文本错位乱码（纯函数）：`CF_HTML` 的 ASCII 头被误当 UTF-16LE
+/// 解码，或单字符恰好是 `CF_LOCALE` LCID 低 16 位且落在撒马利亚区（`0x0800..=0x083F`）
+/// ——这两类都是"字节读串了格式"而非用户真复制了一个字。命中即放弃本次并重试，
+/// 保护西里尔等常用文字区块不受误伤。
+pub(crate) fn detect_corrupted_windows_plain_text(plain: &str, locale_lcid: Option<u32>) -> bool {
+    if plain.is_empty() {
+        return false;
+    }
+    let head: String = plain.chars().take(32).collect();
+    if head.starts_with("Version:") || head.starts_with("StartHTML:") {
+        return true;
+    }
+    let mut chars = plain.chars();
+    if let (Some(ch), None) = (chars.next(), chars.next()) {
+        let cp = ch as u32;
+        if matches!(cp, 0x0800..=0x083F) && locale_lcid.is_some_and(|l| (l & 0xFFFF) == cp) {
+            return true;
+        }
+    }
+    false
+}
+
 /// 这一条是不是"文件夹"：文件类条目里**每个**路径都是目录才画文件夹图标。
 ///
 /// 为什么只改图标不新开分类（拍板）：一次 `CF_HDROP` 拷贝可以同时含文件和

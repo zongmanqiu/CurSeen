@@ -326,7 +326,7 @@ impl Runtime {
             // 会话），但"按键是否踢帧"的判定在通道回调里走的就是本函数——不登记的键
             // 在 park 判定与踢帧之间有一个 250ms 的空档会丢。登记后任何时刻的 Esc 都
             // 能到达 `handle_action_key` 的取消分支。
-            || (self.scroll.is_some()
+            || ((self.scroll.is_some() || self.scroll_ready.is_some())
                 && key == KeyCode::Esc
                 && !(mods.ctrl || mods.alt || mods.shift || mods.win))
             // ★ 录制两把键都是一键开关（开始与停止是同一个键，见 `toggle_recording`）。

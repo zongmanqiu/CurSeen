@@ -113,37 +113,56 @@ pub fn post_close_by_title(title: &str) -> bool {
     }
 }
 
-/// 按标题把窗口带到前台并给键盘焦点（截图区域窗 / 贴图窗开窗后调用）。
+/// 按标题把窗口带到前台并给键盘焦点（截图区域窗开窗后调用）。
 ///
-/// 后台进程直接 SetForegroundWindow 会被前台锁拒绝：先用一次 ALT 按下/抬起
+/// 后台进程直接 SetForegroundWindow 会被前台锁拒绝：先用一次 ALT 抬起
 /// 解除限制（系统规则：ALT 按下期间允许改前台），再 SetWindowPos(TOPMOST)
-/// + SetForegroundWindow。失败不致命（区域窗首次点击也会激活），返回是否成功。
+/// + SetForegroundWindow。有界重试 3 次，并以 `GetForegroundWindow() == hwnd`
+/// **复核真实前台**（与 [`focus_window_hwnd`] 同口径：`SetForegroundWindow` 的
+/// 返回值在部分前台锁场景下不可信）。失败记 warn，不致命（鼠标点一下仍会激活），
+/// 但调用方可凭返回值决定是否补做兜底。
+///
+/// ★ 必须在窗口**已经建出来之后**调用：`ctx.open_window` 只把请求入队，平台在事件
+/// 分发完全返回后才真正建窗；紧跟 `open_window` 调本函数会 `FindWindowW` 扑空。
 pub fn activate_window_by_title(title: &str) -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP, VK_MENU};
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SetForegroundWindow, SetWindowPos, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_SHOWWINDOW,
+        FindWindowW, GetForegroundWindow, SetForegroundWindow, SetWindowPos, HWND_TOPMOST,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     };
     let mut wide: Vec<u16> = title.encode_utf16().collect();
     wide.push(0);
     unsafe {
         let hwnd = match FindWindowW(None, PCWSTR(wide.as_ptr())) {
             Ok(h) if !h.is_invalid() => h,
-            _ => return false,
+            _ => {
+                log::warn!("激活失败：找不到窗口「{title}」（开窗请求尚未落地？）");
+                return false;
+            }
         };
-        keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
-        keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-        );
-        SetForegroundWindow(hwnd).as_bool()
+        for attempt in 0..3 {
+            keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+            keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            let _ = SetForegroundWindow(hwnd);
+            if GetForegroundWindow() == hwnd {
+                return true;
+            }
+            if attempt < 2 {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+        }
+        log::warn!("激活失败：前台锁拒绝了窗口「{title}」，键盘焦点可能仍在原窗口");
+        false
     }
 }
 

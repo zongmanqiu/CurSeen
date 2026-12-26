@@ -53,19 +53,21 @@
 //! | Esc | 取消 |
 //! | 方向键 | 微调选区（1 物理像素；Shift = 10） |
 //!
-//! （键盘那几条**照常生效**—— 起才真的生效：区域窗的内容元素声明了
-//! `autofocus_take`，键盘事件（windui 只投给持有控件焦点的节点）才到达本画布；此前
-//! `on_event` 的键盘分支在真机上是死代码，用户报"方向键、Enter 根本没用"。左下角的
-//! 快捷键清单面板只在普通截图档出现，见上。
+//! （键盘那几条**照常生效**需要两半都就位：① 内容元素 `focusable(true)` +
+//! `autofocus_take`，windui 只把按键投给持有控件焦点的节点；② OS 层前台焦点真落到
+//! 区域窗上——`ctx.open_window` 只入队、平台在事件分发返回后才建窗，所以激活要由
+//! 区域窗自己的 30ms `on_interval` 排一次 `defer_blocking`。此前两半缺一，用户先报"方向键、Enter
+//! 根本没用"，后又报"Esc 退不出、右键却能退"：右键点一下顺带激活了窗口，Esc 则
+//! 一直发给原来的前台程序。左下角的快捷键清单面板只在普通截图档出现，见上。
 //! `Enter` 的"无选区 = 整屏"刻意保持不变：它是写在本文档里的既有契约，随手改成
 //! "光标下的窗口"会让老用户莫名其妙。）
 //!
 //! 窗口是**无边框 + 不缩放**的：配合补丁 022-a，外圈那 8 逻辑像素不再被当成缩放热区，
 //! 最边上也能起手框选。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windui::core::{EventCtx, Widget};
 use windui::event::{Event, Key, MouseButton, PointerKind};
@@ -726,6 +728,9 @@ impl Widget for SnapRegionCanvas {
             },
             Event::Key(ke) if ke.pressed => match ke.key {
                 Key::Escape => {
+                    // 留一条日志：Esc "没反应"时据此区分「键没送到本窗（前台焦点）」
+                    // 与「送到了但策略/逻辑没接」，不必再靠猜。
+                    log::info!("区域选择窗收到 Esc，escape={}", ExitPolicy::REGION.escape);
                     if ExitPolicy::REGION.escape {
                         self.cancel(ctx);
                     }
@@ -785,10 +790,37 @@ pub fn open(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>) {
     let (lx, ly) = map.to_window(cx as f32, cy as f32);
     widget.track(Point::new(lx as i32, ly as i32));
     let rt_close = rt.clone();
+    // 区域窗自己的一次性前台激活门（见下方 `on_interval`）：只排一次，
+    // 且必须等窗口真的建好、显示出来之后才触发。
+    let activate_once = Rc::new(Cell::new(false));
+    let activate_once_cb = activate_once.clone();
     ctx.open_window(
         Window::new(REGION_TITLE, lw, lh)
             .single("snap_region")
             .owned(true)
+            // ★ OS 层前台焦点靠本窗自己的 30ms 周期回调排一次延后激活：
+            // ① `ctx.open_window` 只入队，平台在事件分发返回后才建窗；通道回调里的
+            //    `ctx.defer_blocking` 反而比 `push_callback_window` 先跑，照样扑空。
+            // ② `WM_TIMER` 分发期间 `state_from(hwnd)` 正借着 `&mut WindowState`，
+            //    不能在其中直接 `SetForegroundWindow`（会同步派发 `WM_ACTIVATE`
+            //    重入窗口过程，见 windui 铁律 6）；排进 `defer_blocking` 后由
+            //    `WM_PAINT` 末端的 `apply_frame_effects` 在借用外执行。
+            .on_interval(Duration::from_millis(30), move |ctx| {
+                if activate_once_cb.replace(true) {
+                    return;
+                }
+                ctx.defer_blocking(|| {
+                    let focused = crate::platform::win_util::activate_window_by_title(REGION_TITLE);
+                    log::info!(
+                        "区域选择窗前台激活：{}",
+                        if focused {
+                            "成功"
+                        } else {
+                            "失败（Esc / Enter / 方向键可能送不到）"
+                        }
+                    );
+                });
+            })
             // ★ 无边框 + 不可缩放：配合 windui 补丁 022-a，外圈 8 逻辑像素不再是缩放热区
             // （否则最边上那圈点不出选区起手）。
             .frameless(true)
@@ -809,7 +841,7 @@ pub fn open(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>) {
             // `focusable() == false`，不进环，`autofocus_take` 压根不被看见。两行都要：
             // `focusable(true)` 进环，`autofocus_take` 开窗即夺焦点。这样 `on_event`
             // 里那一整段键盘处理（Esc / Enter / 方向键微调）才在真机上是活的。
-            // OS 层焦点由下面的 `activate_window_by_title` 负责（ALT 解前台锁 + 前置）。
+            // OS 层焦点由上面的 `on_interval` 一次性延后激活负责（ALT 解前台锁 + 前置 + 复核）。
             .content(move || {
                 Element::leaf()
                     .widget(widget)
@@ -818,7 +850,6 @@ pub fn open(ctx: &mut EventCtx, rt: &Rc<RefCell<Runtime>>) {
                     .autofocus_take()
             }),
     );
-    let _ = crate::platform::win_util::activate_window_by_title(REGION_TITLE);
 }
 
 #[cfg(test)]

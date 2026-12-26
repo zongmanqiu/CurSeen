@@ -327,6 +327,8 @@ pub struct LuaExtCard {
     pub name: String,
     pub description: String,
     pub role: String,
+    /// 脚本顶层 `kind`（`cursor` 等）；包卡为 `pack`。
+    pub kind: String,
     /// 脚本页分组（`mouse`/`picture`/`text`/`ai`/…）；空 = 老脚本不分类。
     pub category: String,
     pub expanded: Signal<bool>,
@@ -345,13 +347,16 @@ impl LuaExtCard {
     }
 
     /// 这张卡是否属于「脚本开关」集合卡与脚本页的**共同收录范围**：
-    /// 只收 `scripts/` 目录，且排除 `keysound`（键盘页「击键音效」卡专属）。
+    /// 只收 `scripts/` 目录，排除 `keysound`（键盘页「击键音效」卡专属）与
+    /// `kind="cursor"`（光标皮肤由鼠标页悬浮标下拉承接，走静止 0fps 的 HoverDot 通道）。
     /// MouseTrail/HoverDot/ClickFx 下的特效脚本由鼠标页三个专属下拉承接，同样不在内。
     ///
     /// ★ 唯一判定入口：脚本页（`ui::pages::lua`）出卡与设置页「功能开关」卡里的
     /// 「脚本开关」段 **必须**走它——两处各自手写谓词就会慢慢走偏（一边收录一边漏）。
     pub fn is_script_card(&self) -> bool {
-        self.id.starts_with("scripts/") && self.role.as_str() != "keysound"
+        self.id.starts_with("scripts/")
+            && self.role.as_str() != "keysound"
+            && self.kind.as_str() != "cursor"
     }
 }
 
@@ -415,6 +420,7 @@ fn single_lua_card(
         name: s.name.clone(),
         description: s.description.clone(),
         role: s.role.clone(),
+        kind: s.kind.clone(),
         category: s.category.clone(),
         expanded: signal(expanded),
         toggle: signal(cfg.lua_ext.role_is_active(&s.role, &s.id)),
@@ -499,7 +505,7 @@ pub struct PanelModel {
     /// 上一帧生效的悬浮标脚本 id（检测"选中变了"以触发参数单元重建）。
     pub last_hover_type: Rc<RefCell<String>>,
     pub hover_image: Signal<String>,
-    /// 悬浮标脚本目录（`assets/lua/HoverDot/`，id = 裸 stem）。
+    /// 悬浮标脚本目录（`assets/lua/HoverDot/` 裸 stem + 官方包 `kind="cursor"` 完整路径 id）。
     pub hover_catalog: EffectCatalog,
 
     // ── 鼠标特效 · 点击效果（单卡：总开关 + 五键平铺「关闭/效果」+ 每键参数段）──
@@ -1192,6 +1198,7 @@ pub(crate) fn build_lua_cards(cfg: &Config, dir: &std::path::Path) -> Vec<LuaExt
             name: pack_name,
             description,
             role: "pack".to_string(),
+            kind: "pack".to_string(),
             category,
             expanded: signal(expanded),
             toggle: signal(active),

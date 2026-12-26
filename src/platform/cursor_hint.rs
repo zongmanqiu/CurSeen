@@ -20,8 +20,9 @@ use std::sync::OnceLock;
 
 use windows::core::PCWSTR;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorInfo, LoadCursorW, CURSORINFO, CURSOR_SHOWING, IDC_CROSS, IDC_HAND, IDC_HELP,
-    IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
+    GetCursorInfo, LoadCursorW, CURSORINFO, CURSOR_SHOWING, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS,
+    IDC_HAND, IDC_HELP, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
+    IDC_SIZEWE, IDC_WAIT,
 };
 
 #[cfg(test)]
@@ -62,6 +63,71 @@ fn interactive_handles() -> &'static [isize] {
 /// [`is_interactive`] 的纯逻辑部分：句柄非空且在白名单里。
 fn classify(hcursor: isize, handles: &[isize]) -> bool {
     hcursor != 0 && handles.contains(&hcursor)
+}
+
+/// 光标角色 → 角色名映射表（含 `WAIT` / `APPSTARTING`，供 Lua `cursor_role` 使用）。
+const ROLE_IDS: [(PCWSTR, &str); 13] = [
+    (IDC_ARROW, "arrow"),
+    (IDC_IBEAM, "text"),
+    (IDC_HAND, "hand"),
+    (IDC_SIZEWE, "size"),
+    (IDC_SIZENS, "size"),
+    (IDC_SIZENWSE, "size"),
+    (IDC_SIZENESW, "size"),
+    (IDC_SIZEALL, "size"),
+    (IDC_CROSS, "cross"),
+    (IDC_NO, "no"),
+    (IDC_HELP, "help"),
+    (IDC_WAIT, "wait"),
+    (IDC_APPSTARTING, "appstarting"),
+];
+
+/// 角色名与句柄对（进程内缓存一次，与 `interactive_handles` 同理）。
+fn role_handles() -> &'static [(isize, &'static str)] {
+    static HANDLES: OnceLock<Vec<(isize, &'static str)>> = OnceLock::new();
+    HANDLES.get_or_init(|| {
+        ROLE_IDS
+            .iter()
+            .filter_map(|(id, role)| {
+                // SAFETY: 只查询系统共享光标句柄，无前置条件，返回值不归调用方释放。
+                let h = unsafe { LoadCursorW(None, *id) }.ok()?;
+                Some((h.0 as isize, *role))
+            })
+            .collect()
+    })
+}
+
+/// [`cursor_role`] 的纯逻辑部分：`0` = hidden，白名单命中返回角色名，其余 = custom。
+fn role_classify(hcursor: isize, table: &[(isize, &'static str)]) -> &'static str {
+    if hcursor == 0 {
+        return "hidden";
+    }
+    table
+        .iter()
+        .find(|(h, _)| *h == hcursor)
+        .map_or("custom", |(_, role)| *role)
+}
+
+/// 当前系统光标角色（`arrow` / `text` / `hand` / `size` / `cross` / `no` / `help` /
+/// `wait` / `appstarting` / `custom` / `hidden`）。
+/// 供 Lua 皮肤脚本精确分流 I 形 / 手形 / 忙碌态，不替换也不隐藏任何系统角色。
+pub fn cursor_role() -> &'static str {
+    #[cfg(test)]
+    if let Some(v) = FORCED.with(|c| c.get()) {
+        return if v { "hand" } else { "arrow" };
+    }
+    let mut info = CURSORINFO {
+        cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info.cbSize` 已按约定填好，指针指向本栈帧内有效的结构体。
+    if unsafe { GetCursorInfo(&mut info) }.is_err() {
+        return "hidden";
+    }
+    if info.flags.0 & CURSOR_SHOWING.0 == 0 {
+        return "hidden";
+    }
+    role_classify(info.hCursor.0 as isize, role_handles())
 }
 
 /// 当前是否处于交互提示态。取不到光标信息、或光标被系统抑制时一律 false。
@@ -113,5 +179,16 @@ mod tests {
     fn real_system_cursor_query_does_not_panic() {
         // 只验不崩：机器上光标可能在任意位置，值本身无判据意义。
         let _ = super::is_interactive();
+        let _ = super::cursor_role();
+    }
+
+    #[test]
+    fn role_classify_distinguishes_standard_roles_and_custom() {
+        let table = [(7, "arrow"), (9, "text"), (11, "wait")];
+        assert_eq!(super::role_classify(0, &table), "hidden");
+        assert_eq!(super::role_classify(9, &table), "text");
+        assert_eq!(super::role_classify(11, &table), "wait");
+        assert_eq!(super::role_classify(99, &table), "custom");
+        assert_eq!(super::role_classify(9, &[]), "custom");
     }
 }

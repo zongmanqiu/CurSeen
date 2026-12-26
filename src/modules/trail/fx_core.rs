@@ -46,6 +46,18 @@ pub const MAX_SUBSTEPS: u32 = 16;
 /// 单帧 dt 上限（秒）：第一帧 / 长时间无帧后恢复时，`elapsed` 差可能很大，直接钳掉。
 pub const MAX_FRAME_DT: f32 = 0.25;
 
+/// 五键物理位掩码映射（与 `MouseButton` 的五种取值一一对应）。
+fn button_bit(button: &str) -> u8 {
+    match button {
+        "left" => 1,
+        "right" => 2,
+        "middle" => 4,
+        "x1" => 8,
+        "x2" => 16,
+        _ => 0,
+    }
+}
+
 /// [`FxCore::render`] 的产出：`produced` = 本帧是否画了东西（判活）；`frame_request`
 /// = 脚本 `draw` 的原始返回值（悬浮标把它解释成"多少毫秒后再来一帧"）。
 pub struct FrameOut {
@@ -89,6 +101,9 @@ pub struct FxCore {
     speed: f32,
     heading: f32,
     mouse_down: bool,
+    /// 五个物理键的按住位掩码（左 1 / 右 2 / 中 4 / X1 8 / X2 16）。
+    /// `mouse_down` 由它派生：单布尔在多键同按时松开会误判为全部抬起。
+    held_mask: u8,
     mouse_button: &'static str,
 }
 
@@ -120,6 +135,7 @@ impl FxCore {
             speed: 0.0,
             heading: 0.0,
             mouse_down: false,
+            held_mask: 0,
             mouse_button: "left",
         })
     }
@@ -221,7 +237,8 @@ impl FxCore {
     /// 带按键名的按下（复合/包卡脚本可据此区分左右中键）。
     pub fn press_button(&mut self, button: &'static str, x: f32, y: f32) {
         self.cursor = (x, y);
-        self.mouse_down = true;
+        self.held_mask |= button_bit(button);
+        self.mouse_down = self.held_mask != 0;
         self.mouse_button = button;
         if self.origin.is_none() {
             self.origin = Some((x, y));
@@ -232,10 +249,12 @@ impl FxCore {
             .call_on_button(button, x, y, self.elapsed, &self.params);
     }
 
-    /// 抬起：清 `mouse_down` 并转发 `on_mouse_up`（缺回调静默跳过）。
+    /// 抬起：清对应键位并转发 `on_mouse_up`（缺回调静默跳过）。
+    /// 未按下却收到抬起时位运算天然幂等，不会把其它仍按住的键误清。
     pub fn release(&mut self, button: &'static str, x: f32, y: f32) {
         self.cursor = (x, y);
-        self.mouse_down = false;
+        self.held_mask &= !button_bit(button);
+        self.mouse_down = self.held_mask != 0;
         self.mouse_button = button;
         let _ = self.push_env();
         let _ = self.engine.call_on_mouse_up(button, x, y, &self.params);
@@ -329,6 +348,7 @@ impl FxCore {
         self.engine
             .update_env(self.cursor, origin, self.elapsed, self.screen, self.host)?;
         self.engine.set_wall_ms(self.wall_ms)?;
+        self.engine.set_held_mask(self.held_mask)?;
         self.engine.set_pointer_state(
             self.vx,
             self.vy,
@@ -935,5 +955,124 @@ function run(ctx, params) return true end
             "8 位色的 alpha 0x40 必须进绘制指令，实际 {:?}",
             alphas
         );
+    }
+
+    /// 五键按住位掩码：左右同按时松开左键，`mouse_down` 必须仍为 true。
+    #[test]
+    fn held_mask_keeps_mouse_down_until_last_button_released() {
+        let (_dir, mut c) = core_with(
+            r#"
+effect_name = "按住态"
+function draw(ctx, p) ctx:circle(cursor_x, cursor_y, 4, 255, 255, 255, 255) end
+"#,
+        );
+        let down = |c: &FxCore| -> bool {
+            c.engine
+                .lua()
+                .globals()
+                .get("mouse_down")
+                .expect("读 mouse_down")
+        };
+        c.press_button("left", 10.0, 20.0);
+        c.press_button("right", 12.0, 20.0);
+        assert_eq!(c.held_mask, 1 | 2);
+        assert!(down(&c), "两键按住时必须为 true");
+        c.release("left", 10.0, 20.0);
+        assert_eq!(c.held_mask, 2);
+        assert!(down(&c), "松开左键后右键仍按住，不能清成 false");
+        c.release("right", 12.0, 20.0);
+        assert_eq!(c.held_mask, 0);
+        assert!(!down(&c), "全部松开后必须复位");
+        // 未按下却收到抬起：位运算幂等，不影响其它键。
+        c.press_button("middle", 30.0, 40.0);
+        c.release("x1", 30.0, 40.0);
+        assert_eq!(c.held_mask, 4);
+        assert!(down(&c), "无关的抬起不该清掉中键");
+    }
+
+    /// A07（P0-1）：五键各按下-抬起 50 次（共 250 次），真 Lua `on_mouse_up`
+    /// 回调 250/250、button 与全局 `mouse_button` 全一致、抬起后 `mouse_down`
+    /// 从 None 卡 true 次数 = 0。
+    #[test]
+    fn a07_five_buttons_250_release_cycles() {
+        let (_dir, mut c) = core_with(
+            r#"
+effect_name = "A07 五键记录仪"
+ups = {}
+function on_mouse_up(button, x, y, params)
+  ups[#ups + 1] = button .. "|" .. tostring(mouse_down) .. "|" .. tostring(mouse_button)
+end
+function draw(ctx, p) ctx:circle(cursor_x, cursor_y, 4, 255, 255, 255, 255) end
+"#,
+        );
+        let buttons = ["left", "right", "middle", "x1", "x2"];
+        let mut idx = 0usize;
+        for round in 0..50 {
+            for b in buttons {
+                c.press_button(b, 10.0 + round as f32, 20.0);
+                c.release(b, 10.0 + round as f32, 20.0);
+                assert_eq!(c.held_mask, 0, "第 {} 次 {b} 抬起后位掩码必须归零", idx + 1);
+                let down: bool = c
+                    .engine
+                    .lua()
+                    .globals()
+                    .get("mouse_down")
+                    .expect("读 mouse_down");
+                let last: String = c
+                    .engine
+                    .lua()
+                    .globals()
+                    .get("mouse_button")
+                    .expect("读 mouse_button");
+                assert!(!down, "第 {} 次 {b} 抬起后 mouse_down 不能卡 true", idx + 1);
+                assert_eq!(last, b, "第 {} 次抬起后 mouse_button", idx + 1);
+                idx += 1;
+            }
+        }
+        assert_eq!(idx, 250);
+        let ups: mlua::Table = c.engine.lua().globals().get("ups").expect("读 ups");
+        assert_eq!(
+            ups.len().expect("ups 长度"),
+            250,
+            "on_mouse_up 必须 250/250"
+        );
+        let mut n = 1usize;
+        for _ in 0..50 {
+            for b in buttons {
+                let got: String = ups.get(n).expect("读 on_mouse_up 记录");
+                assert_eq!(got, format!("{b}|false|{b}"), "第 {n} 条 on_mouse_up");
+                n += 1;
+            }
+        }
+    }
+
+    /// A08（P0-1b）：同时按住左键+右键 → 保持右键按住松开左键 → 再松开右键，
+    /// 重复 20 轮，松左后 `mouse_down` 必须仍为 true（20/20），全松后复位（20/20）。
+    #[test]
+    fn a08_concurrent_left_right_20_rounds() {
+        let (_dir, mut c) = core_with(
+            r#"
+effect_name = "A08 并发按住"
+function draw(ctx, p) ctx:circle(cursor_x, cursor_y, 4, 255, 255, 255, 255) end
+"#,
+        );
+        let down = |c: &FxCore| -> bool {
+            c.engine
+                .lua()
+                .globals()
+                .get("mouse_down")
+                .expect("读 mouse_down")
+        };
+        for round in 0..20 {
+            c.press_button("left", 10.0, 20.0);
+            c.press_button("right", 12.0, 20.0);
+            assert_eq!(c.held_mask, 1 | 2, "第 {} 轮两键按住", round + 1);
+            c.release("left", 10.0, 20.0);
+            assert_eq!(c.held_mask, 2, "第 {} 轮松左后只剩右键", round + 1);
+            assert!(down(&c), "第 {} 轮松左后 mouse_down 必须仍 true", round + 1);
+            c.release("right", 12.0, 20.0);
+            assert_eq!(c.held_mask, 0, "第 {} 轮全松后位掩码归零", round + 1);
+            assert!(!down(&c), "第 {} 轮全松后 mouse_down 必须复位", round + 1);
+        }
     }
 }

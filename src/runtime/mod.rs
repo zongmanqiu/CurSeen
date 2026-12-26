@@ -6,8 +6,8 @@ mod gif;
 pub(crate) mod host_state;
 mod input;
 pub mod layer;
-pub mod mem_stats;
 pub mod lua_tool;
+pub mod mem_stats;
 pub mod overlay;
 mod panel;
 /// 帧计数只在测量时编入，见 `Cargo.toml` 的 `probe-metrics` feature。
@@ -33,6 +33,12 @@ pub(crate) use self::record::{
 };
 pub(crate) use self::sel_geom::{apply_zone, clamp_sel, sel_rect};
 pub(crate) use self::snap_flow::timestamp;
+
+/// 系统箭头是否允许被皮肤隐藏：皮肤想藏、且覆盖层仍能画到指针处时才允许。
+/// 菜单/全屏让位、覆盖层 park、面板打开任一成立就必须还回系统指针，否则会盲操作。
+fn cursor_hide_wanted(skin_wants: bool, yielded: bool, parked: bool, panel_open: bool) -> bool {
+    skin_wants && !yielded && !parked && !panel_open
+}
 
 use crate::app::UiMsg;
 use crate::core::backdrop::Backdrop;
@@ -581,11 +587,6 @@ pub struct Runtime {
     /// 刚加载的用户图片会被立刻丢掉（下一次又要从磁盘读），那是把优化做成劣化。
     /// 只有"确实是这一帧关掉的"才回收。
     mru_enabled: ModuleEnabled,
-    /// 隐藏系统指针的当前生效状态（边沿检测用，见 [`Self::sync_cursor_hide`]）。
-    ///
-    /// 任一特效（激光笔类）声明 `hide_cursor` 且处于启用态时藏起系统光标；全部退出后恢复。
-    /// 只在"该不该藏"翻转的那条边沿上动一次 `ShowCursor`，保证计数平衡、不连累别的程序。
-    cursor_hidden_active: bool,
     /// 计时器是否在跑。快捷键按下即开始、再按停止清零；卡标题栏「启用」开关关闭或
     /// 快捷键为空串时快捷键不响应（两道闸，见 `TimerSettings`）。
     timer_running: bool,
@@ -682,7 +683,10 @@ impl Runtime {
     /// 把面板上「画面来源」那行回灌成「桌面」。
     ///
     /// 直播捕获小窗的世界原点（按目标模块分派）。`live_window::sync` 与画布平移共用。
-    pub(crate) fn live_view_for(&self, target: crate::runtime::layer::LiveTarget) -> &Cell<(f32, f32)> {
+    pub(crate) fn live_view_for(
+        &self,
+        target: crate::runtime::layer::LiveTarget,
+    ) -> &Cell<(f32, f32)> {
         match target {
             crate::runtime::layer::LiveTarget::VirtualKeyboard => &self.live_view,
             crate::runtime::layer::LiveTarget::KeyboardPet => &self.pet_live_view,
@@ -690,7 +694,10 @@ impl Runtime {
     }
 
     /// 该模块的直播表面脏标记。
-    pub(crate) fn live_frame_pending_for(&self, target: crate::runtime::layer::LiveTarget) -> &Cell<bool> {
+    pub(crate) fn live_frame_pending_for(
+        &self,
+        target: crate::runtime::layer::LiveTarget,
+    ) -> &Cell<bool> {
         match target {
             crate::runtime::layer::LiveTarget::VirtualKeyboard => &self.live_frame_pending,
             crate::runtime::layer::LiveTarget::KeyboardPet => &self.pet_live_frame_pending,
@@ -698,7 +705,10 @@ impl Runtime {
     }
 
     /// 该模块的直播绘制列表（浏览器源 publish 用）。
-    pub(crate) fn live_draw_list_for(&self, target: crate::runtime::layer::LiveTarget) -> &crate::core::draw::DrawList {
+    pub(crate) fn live_draw_list_for(
+        &self,
+        target: crate::runtime::layer::LiveTarget,
+    ) -> &crate::core::draw::DrawList {
         match target {
             crate::runtime::layer::LiveTarget::VirtualKeyboard => &self.live_draw_list,
             crate::runtime::layer::LiveTarget::KeyboardPet => &self.pet_live_draw_list,
@@ -717,7 +727,10 @@ impl Runtime {
     }
 
     /// 该模块浏览器源上一次发布的帧尺寸。
-    pub(crate) fn web_last_size_for(&self, target: crate::runtime::layer::LiveTarget) -> &Cell<(u32, u32)> {
+    pub(crate) fn web_last_size_for(
+        &self,
+        target: crate::runtime::layer::LiveTarget,
+    ) -> &Cell<(u32, u32)> {
         match target {
             crate::runtime::layer::LiveTarget::VirtualKeyboard => &self.web_last_size,
             crate::runtime::layer::LiveTarget::KeyboardPet => &self.pet_web_last_size,
@@ -759,7 +772,8 @@ impl Runtime {
         if let Some(on) = self.web_gpu_opt_in.get() {
             return on;
         }
-        let on = Self::browser_gpu_default_value(std::env::var("CURSEEN_BROWSER_GPU").ok().as_deref());
+        let on =
+            Self::browser_gpu_default_value(std::env::var("CURSEEN_BROWSER_GPU").ok().as_deref());
         self.web_gpu_opt_in.set(Some(on));
         on
     }
@@ -975,7 +989,6 @@ impl Runtime {
             mic_monitor: None,
             mic_monitor_key: None,
             mru_enabled: initial_enabled,
-            cursor_hidden_active: false,
             timer_running: false,
             timer_ms: 0.0,
             timer_start: None,
@@ -1130,11 +1143,17 @@ impl Runtime {
     }
 
     /// 隐藏系统指针的边沿同步：任一特效（激光笔类）声明 `hide_cursor` 且处于启用态时藏起
-    /// 系统光标，全部退出后恢复。`ShowCursor` 是全局计数器，故只在"该不该藏"翻转的那条边
-    /// 沿上动一次 `FALSE` / `TRUE`，保证计数平衡、不会连累别的程序。
+    /// 系统光标，全部退出后恢复。只在"该不该藏"翻转的那条边沿上动一次 `SetSystemCursor` /
+    /// `SPI_SETCURSORS`，且真源直接读 `hide_cursor::is_active()`——面板打开时的
+    /// `ensure_shown()` 不会再与控制器缓存漂移。
     pub(crate) fn sync_cursor_hide(&mut self) {
-        let want = self.trail.wants_cursor_hidden();
-        if want == self.cursor_hidden_active {
+        let want = cursor_hide_wanted(
+            self.trail.wants_cursor_hidden(),
+            crate::platform::topmost::overlay_yielded_or_menu_above(),
+            windui::platform::overlay_is_parked(),
+            self.panel_open(),
+        );
+        if want == crate::platform::hide_cursor::is_active() {
             return;
         }
         if want {
@@ -1142,7 +1161,6 @@ impl Runtime {
         } else {
             crate::platform::hide_cursor::show();
         }
-        self.cursor_hidden_active = want;
     }
 
     /// 把当前被鼠标按住的虚拟键抬起来（幂等）。
@@ -2210,7 +2228,10 @@ requires = { \"./tools/x.exe\" }
     #[test]
     fn browser_gpu_is_on_by_default_and_only_zero_opts_out() {
         for value in [None, Some(""), Some("1"), Some("true"), Some(" 0")] {
-            assert!(Runtime::browser_gpu_default_value(value), "{value:?} 应默认启用");
+            assert!(
+                Runtime::browser_gpu_default_value(value),
+                "{value:?} 应默认启用"
+            );
         }
         assert!(!Runtime::browser_gpu_default_value(Some("0")));
         // 窗口源保持 opt-in，不受浏览器默认值影响。
@@ -2218,5 +2239,22 @@ requires = { \"./tools/x.exe\" }
         assert!(Runtime::gpu_opt_in_value(Some("1")));
     }
 
-
+    /// 让位 / park / 面板打开任一成立，都不许把系统箭头留在透明态。
+    #[test]
+    fn cursor_hide_is_gated_by_overlay_visibility() {
+        assert!(cursor_hide_wanted(true, false, false, false));
+        assert!(!cursor_hide_wanted(false, false, false, false));
+        assert!(
+            !cursor_hide_wanted(true, true, false, false),
+            "菜单/全屏让位必须还指针"
+        );
+        assert!(
+            !cursor_hide_wanted(true, false, true, false),
+            "park 必须还指针"
+        );
+        assert!(
+            !cursor_hide_wanted(true, false, false, true),
+            "面板打开必须还指针"
+        );
+    }
 }

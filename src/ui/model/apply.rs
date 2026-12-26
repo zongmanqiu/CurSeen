@@ -1066,7 +1066,8 @@ impl PanelModel {
             changed = true;
         }
         // 气泡位置（右侧竖排[默认] / 左侧竖排 / 下方横排）：下拉下标 → config 枚举。
-        let bubble_placement = BubblePlacement::from_index(self.keyboard_pet_bubble_placement.get());
+        let bubble_placement =
+            BubblePlacement::from_index(self.keyboard_pet_bubble_placement.get());
         if cfg.keyboard_pet.bubble_placement != bubble_placement {
             cfg.keyboard_pet.bubble_placement = bubble_placement;
             changed = true;
@@ -1639,8 +1640,13 @@ impl PanelModel {
         // 于是"切回来"也拿不到旧调参：每次选中都从脚本 schema 默认起步。
         if !hover_id.is_empty() {
             let before = cfg.trail.hover_params.len();
+            // 只有内置 HoverDot 脚本允许裸 stem 键；包内完整路径 id 精确匹配，
+            // 防止两个包里的同名光标皮肤互相清掉 / 串用参数（A22）。
+            let bare_target = hover_id.strip_prefix("HoverDot/").unwrap_or(&hover_id);
+            let allow_bare = !hover_id.starts_with("scripts/");
             cfg.trail.hover_params.retain(|k, _| {
-                k == &hover_id || k.rsplit('/').next().is_some_and(|b| b == hover_id)
+                k == &hover_id
+                    || (allow_bare && k.rsplit('/').next().is_some_and(|b| b == bare_target))
             });
             if cfg.trail.hover_params.len() != before {
                 changed = true;

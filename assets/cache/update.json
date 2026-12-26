@@ -1,9 +1,9 @@
 {
-  "version": "2.5.2",
-  "published": "2026-12-23",
-  "notes": "### 变更\n- **独立窗口直播改为透明 GPU 直呈，不再需要色键**：D3D11 将 Tee 与键盘直接画到预乘 alpha 的 DirectComposition 交换链并立即呈现，不逐帧回读；OBS 家族用「窗口捕获 → Windows 10 (WGC)」即可直接透出背景，透明区域、半透明边缘与阴影都正确。窗口仍可拖、可关、可最小化；无 D3D11、初始化或渲染失败时自动回退旧普通 CPU 小窗，`CURSEEN_LIVE_WINDOW_TRANSPARENT=0` 可强制兼容窗。\n- **Tee 与键盘的 GPU 渲染边缘更平滑**：UHD 皮肤与像素画在缩小或非整数倍缩放时先做 Lanczos3 预滤波再 1:1 合成，脚部、黑色描边和圆形轮廓不再出现阶梯；整数倍最近邻放大保持像素画硬边。透明小窗与浏览器 GPU 源同时受益，桌面 CPU 路径口径不变。\n- **切换离开浏览器源后及时释放 GPU 内存**：关闭浏览器源时释放共享 D3D11 设备与帧复用缓冲，切到桌面或独立窗口后占用回落；浏览器源本身仍保留原生透明与桌面无窗优势，内存敏感时可用 `CURSEEN_BROWSER_GPU=0` 走 CPU 路径。",
+  "version": "2.5.3",
+  "published": "2026-12-27",
+  "notes": "### 新增\n- **光标皮肤可走官方 Lua 脚本包**：悬浮标目录支持 `kind=\"cursor\"` 光标皮肤包，随包新增纯矢量光标皮肤 `vector_cursor_skin.lua`。默认 `companion` 模式保留系统箭头、在其旁叠加轻点缀；也可切 `replace` 由脚本自绘箭头主体，进入输入框、链接、窗口缩放边等交互区域时自动缩小为轻点缀，避免与系统 I 形/手形叠成双光标。弹右键菜单与全屏时自动让位系统指针；隐藏系统光标带运行期安全门控，程序被强杀或异常退出后下次启动自动恢复系统指针。\n- **鼠标脚本补齐多键状态**：脚本环境新增 `mouse_buttons`（当前按住的键位掩码），并支持 `on_mouse_up(button, x, y, params)` 抬起回调；左右中键与两个侧键（`left`/`right`/`middle`/`x1`/`x2`）都能区分。\n\n### 修复\n- **多键同时按住时松开一键不再误判全松开**：改用键位掩码维护按住态，左键与右键同按后先松左键时 `mouse_down` 保持为真，全部松开才复位；悬停标与点击特效也同步收到抬起事件，不再卡在按住态。\n- **截图选区按 Esc 退不出、Enter 与方向键偶发失效**：区域选择窗此前在窗口真正创建前就尝试抢前台焦点且未做复核，导致键盘输入仍发给原程序（鼠标右键点击顺带激活窗口所以右键能用）。现改为窗口显示后激活并复核真实前台，Esc / Enter / 方向键稳定生效；长截图就绪态的 Esc 也能即时唤醒取消。\n- **剪贴板历史更稳、更尊重源程序隐私标记**：新增识别密码管理器常用的 `CanIncludeInClipboardHistory=0` 并停止收录；`CanUploadToCloudClipboard=0` 只禁云剪贴板，不再误伤本地离线历史。补抓丢失的系统剪贴板通知、合并表格软件连续快速写入的重复触发，文本与 `CF_HTML` 读取期间核对序列号防止拼入半旧内容。",
   "urls": {
-    "gitee": "https://gitee.com/qiuzongman/curseen/releases/download/2.5.2/CurSeen_2.5.2.zip",
-    "github": "https://github.com/zongmanqiu/CurSeen/releases/download/2.5.2/CurSeen_2.5.2.zip"
+    "gitee": "https://gitee.com/qiuzongman/curseen/releases/download/2.5.3/CurSeen_2.5.3.zip",
+    "github": "https://github.com/zongmanqiu/CurSeen/releases/download/2.5.3/CurSeen_2.5.3.zip"
   }
 }

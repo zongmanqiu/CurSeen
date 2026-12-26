@@ -54,6 +54,8 @@ pub fn register_effect_api(lua: &Lua) -> mlua::Result<()> {
     // 悬停态：系统正在给出交互光标提示（I 形/手形/缩放…）。由 `set_pointer_state`
     // 每帧刷新；这里先给安全默认值，脚本在 init 里读到的是 false。
     globals.set("cursor_hover", false)?;
+    globals.set("cursor_role", "arrow")?;
+    globals.set("mouse_buttons", 0i64)?;
 
     // 指针位置（由 Rust 端每帧更新）。
     //

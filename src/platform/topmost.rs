@@ -49,6 +49,8 @@
 //! 压到任务管理器下面，拖尾"消失"（用户报告：开任务管理器后特效不见了）。2 秒一次的
 //! 重试在两次刷新之间足够插回顶部，抖动幅度也小到不可感知。
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use windows::core::{BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -77,6 +79,18 @@ const RETRY_EVERY: u32 = 8;
 
 /// 覆盖层 z 序守护。
 ///
+/// 覆盖层当前是否处于主动让位状态（全屏让位 / 系统弹窗让位）。
+///
+/// 隐藏系统箭头（`hide_cursor`）必须读它：让位期间覆盖层画在菜单/全屏窗口之下，
+/// 若 `OCR_NORMAL` 仍是透明的，用户会彻底看不见指针。由 [`TopmostKeeper::reconcile`]
+/// 在让位与恢复的同一个分支里写，保证「菜单出现的第一帧」顺序正确。
+static OVERLAY_YIELDED: AtomicBool = AtomicBool::new(false);
+
+/// 覆盖层是否正让位（供 `Runtime::sync_cursor_hide` 做运行期可见性门控）。
+pub fn overlay_yielded_or_menu_above() -> bool {
+    OVERLAY_YIELDED.load(Ordering::SeqCst)
+}
+
 /// 由 UI 线程持有并周期调用 [`TopmostKeeper::reconcile`]（与面板对账同一个定时器）。
 pub struct TopmostKeeper {
     /// 覆盖层句柄。首次对账时按标题查一次，之后缓存（窗口销毁时才需要重查）。
@@ -247,6 +261,9 @@ impl TopmostKeeper {
             if let Some(why) = yield_reason(hwnd) {
                 if !self.yielded {
                     self.yielded = true;
+                    OVERLAY_YIELDED.store(true, Ordering::SeqCst);
+                    // 先还系统指针再让位：覆盖层压底后自绘光标画不出来，不能留透明箭头。
+                    crate::platform::hide_cursor::ensure_shown();
                     log::info!("前台是全屏应用/游戏，覆盖层让位（置底）：{why}");
                     unsafe { raise_to(hwnd, HWND_BOTTOM, "让位") };
                 }
@@ -255,6 +272,7 @@ impl TopmostKeeper {
         }
         if self.yielded {
             self.yielded = false;
+            OVERLAY_YIELDED.store(false, Ordering::SeqCst);
             log::info!("全屏应用已退出（或「全屏避让」已关闭/已临时抑制），覆盖层恢复置顶");
             unsafe { raise_to(hwnd, HWND_TOPMOST, "恢复置顶") };
             return;
@@ -281,6 +299,10 @@ impl TopmostKeeper {
             }
             if self.menu_yield != Some(menu) {
                 self.menu_yield = Some(menu);
+                OVERLAY_YIELDED.store(true, Ordering::SeqCst);
+                // ★ 顺序硬约束：菜单出现到覆盖层被压到菜单下方只有几十毫秒，
+                // 必须在 raise_to 之前恢复系统箭头，否则菜单第一帧就是盲操作。
+                crate::platform::hide_cursor::ensure_shown();
                 log::info!("系统弹窗在前，覆盖层让到它下方：{}", describe(menu));
                 unsafe { raise_to(hwnd, menu, "让位（系统弹窗）") };
             }
@@ -288,6 +310,7 @@ impl TopmostKeeper {
         }
         if self.menu_yield.take().is_some() {
             // 弹窗刚关闭：把它腾出的位置收拾干净（否则覆盖层可能停在某个窗口下面）。
+            OVERLAY_YIELDED.store(false, Ordering::SeqCst);
             log::info!("系统弹窗已关闭，覆盖层恢复置顶");
             unsafe { raise_to(hwnd, HWND_TOPMOST, "恢复置顶（弹窗关闭）") };
             return;
@@ -816,20 +839,40 @@ mod tests {
     #[test]
     fn screen_capture_overlay_exemption_is_narrow() {
         use windows::Win32::UI::WindowsAndMessaging::WS_EX_LAYERED;
-        let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let screen = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
         let layered = WS_EX_LAYERED.0;
 
         // 近全屏 + 分层 → 判为截图遮罩（豁免）
-        let near_full = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let near_full = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
         assert!(is_screen_capture_overlay(layered, near_full, screen));
         // 90% 边界仍算
-        let ninety = RECT { left: 96, top: 54, right: 1824, bottom: 1026 };
+        let ninety = RECT {
+            left: 96,
+            top: 54,
+            right: 1824,
+            bottom: 1026,
+        };
         assert!(is_screen_capture_overlay(layered, ninety, screen));
 
         // 非分层（任务管理器/视频/游戏这类普通窗）→ 不豁免
         assert!(!is_screen_capture_overlay(0, near_full, screen));
         // 分层但小窗（置顶工具窗）→ 不豁免
-        let small = RECT { left: 100, top: 100, right: 500, bottom: 400 };
+        let small = RECT {
+            left: 100,
+            top: 100,
+            right: 500,
+            bottom: 400,
+        };
         assert!(!is_screen_capture_overlay(layered, small, screen));
     }
 
