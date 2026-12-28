@@ -412,12 +412,15 @@ impl Runtime {
         }
         self.drawing_was_active = drawing_active;
 
-        // 截图 / 录屏反馈浮字推进：`tick()` 要的是**本帧增量**（秒），不是累计值。
+        // 截图 / 录屏反馈浮字推进：用**真实帧间隔** `raw_ms`，不是累计值、也不是 `dt_ms`。
         // ★ 曾误传 `tick.elapsed_ms`（进程启动至今的累计秒数）——程序跑过约 2 秒后
         // 一帧就能把 2 秒浮字/0.35 秒白闪一次扣到 0，用户看不到任何操作反馈。
-        // 用 `dt_ms`（本帧增量，已 clamp 到 [0.5,50]ms）：停帧长眠后首帧也只走 ≤50ms，
-        // 浮字不会因长眠一次跳掉，"停帧期间不走"的设计意图仍成立。
-        self.action_notify.tick(tick.dt_ms / 1000.0);
+        // ★ 又曾改传 `dt_ms`（clamp 到 [0.5,50]ms）：而浮字的淡出走
+        // `FrameDemand::After(remain_ms)`，平台按截止时刻睡到 ~2s 后才唤醒下一帧，
+        // 于是每醒一次只推进 50ms、又要再睡 ~1.95s，提示与白闪要几十秒才消失
+        // （白闪滞留在屏上就是用户看到的"完成后多了一层灰色"）。
+        // 与 `DrawingController::tick` 同源：定时唤醒的帧间隔必须是真实流逝时间。
+        self.action_notify.tick(tick.raw_ms / 1000.0);
     }
 
     /// 渲染：清空 DrawList，让模块填充绘制指令。
@@ -1319,6 +1322,38 @@ mod tests {
         assert!(
             after > 1800,
             "一帧只应扣掉约一个 dt（≤50ms），实际剩余仅 {after}ms —— 又被累计值扣了"
+        );
+    }
+
+    /// ★ 回归：浮字与白闪靠 `FrameDemand::After(remain_ms)` 定时唤醒，帧间隔可达
+    /// 2 秒；推进必须用 `raw_ms`。旧实现用被 clamp 到 50ms 的 `dt_ms`，每醒一次只
+    /// 扣 50ms 又睡回 ~2s，长截图取消的提示几十秒不散、完成后的白闪滞成灰层。
+    #[test]
+    fn action_notify_expires_on_scheduled_frame_after_long_sleep() {
+        use crate::modules::drawing::notify::Notify;
+        let mut cfg = Config::default();
+        cfg.keyboard_pet.enabled = false;
+        let mut rt = Runtime::new(cfg);
+
+        rt.action_notice("长截图已取消");
+        assert!(rt.action_notify.is_showing());
+        // 平台按截止时刻睡满 DURATION 后才唤醒这一帧。
+        rt.clock
+            .rewind_for_test((Notify::DURATION * 1000.0) as u64 + 50);
+        rt.frame();
+        assert!(
+            !rt.action_notify.is_showing(),
+            "睡到截止时刻的那一帧必须让浮字消失（旧实现每帧只扣 50ms）"
+        );
+
+        // 全屏白闪同理：0.35s 截止到点那一帧必须收干净，不许留一层灰白幕。
+        rt.action_notify.flash();
+        rt.clock
+            .rewind_for_test((Notify::FLASH * 1000.0) as u64 + 50);
+        rt.frame();
+        assert!(
+            !rt.action_notify.flashing(),
+            "白闪到点必须消失，不许滞留在屏上"
         );
     }
 
@@ -2499,9 +2534,9 @@ mod tests {
         cfg.key_display.enabled = false;
         let mut rt = Runtime::new(cfg);
         rt.action_notice("idle-cap probe");
-        // 46 帧 × 帧时钟 dt（十几帧后收敛到 ~50ms）恰好把 2s 浮字耗到剩 ~3.6ms。
+        // 46 帧 × 真实帧间隔 43ms = 1978ms，把 2s 浮字耗到剩 ~22ms（<32ms）。
         for _ in 0..46 {
-            rt.clock.rewind_for_test(50);
+            rt.clock.rewind_for_test(43);
             rt.frame();
         }
         let remain = rt.action_notify.remain_ms().expect("浮字应仍有剩余");
