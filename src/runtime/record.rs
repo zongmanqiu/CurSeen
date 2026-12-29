@@ -159,7 +159,7 @@ impl Runtime {
             if self.recorder.is_none() {
                 crate::app::tray::set_tray_recording(false);
             }
-            self.action_notify.show("已停止录音，正在保存…");
+            // 停止反馈只走托盘红点与右下角提示窗，不再弹中央浮字。
             rec.finish_detached(std::time::Duration::from_secs(20), move |res| {
                 push_audio_finish_notice(path, res);
             });
@@ -658,8 +658,7 @@ impl Runtime {
             });
         });
         // 录制缓冲要等收尾线程真正跑完才释放，裁剪时机在收到结论那一刻（见下）；
-        // 这里的反馈只说"已受理"。
-        self.action_notify.show("已停止录制，正在保存…");
+        // 停止不再弹中央浮字，托盘红点与右下角提示窗已表达状态与产物。
     }
 
     /// 消费后台收尾结论：补日志、提示浮字 / 提示窗与工作集裁剪。

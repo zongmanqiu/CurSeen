@@ -813,6 +813,7 @@ mod tests {
         rt.scroll_ready = Some(crate::runtime::scroll::ScrollReady {
             rect: crate::core::geometry::ScreenRect::new(0, 0, 320, 240),
             horizontal: false,
+            countdown_anchor: None,
         });
         BarCanvas::new(
             Rc::new(RefCell::new(rt)),
@@ -999,6 +1000,7 @@ mod tests {
         rt.scroll_ready = Some(crate::runtime::scroll::ScrollReady {
             rect: crate::core::geometry::ScreenRect::new(0, 0, 320, 240),
             horizontal: false,
+            countdown_anchor: None,
         });
         let c = BarCanvas::new(
             Rc::new(RefCell::new(rt)),
@@ -1010,6 +1012,7 @@ mod tests {
         c.rt.borrow_mut().scroll_ready = Some(crate::runtime::scroll::ScrollReady {
             rect: crate::core::geometry::ScreenRect::new(0, 0, 200, 100),
             horizontal: false,
+            countdown_anchor: None,
         });
         assert_eq!(c.size_text_now(), "200 × 100", "拖动后标签必须跟随新尺寸");
         // GIF 模式同一条纪律。

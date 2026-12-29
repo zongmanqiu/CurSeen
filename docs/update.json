@@ -1,9 +1,9 @@
 {
-  "version": "2.5.4",
+  "version": "2.5.5",
   "published": "2026-12-29",
-  "notes": "### 修复\n- **截图、长截图、录屏与 GIF 的操作提示不再长期滞留**：提示浮字与完成白闪此前按被上限截断的帧增量淡出，而框架会按剩余时间睡到下一拍才唤醒，导致空闲时提示要几十秒才消失、长截图完成后屏幕还蒙着一层灰白幕。现改按真实帧间隔推进，取消提示与完成反馈均在预期时间内干净退场。",
+  "notes": "### 修复\n- **长截图 / 宽截图开始采集不再把提示拍进画面**：开始采集改走与录屏共用的 3 秒「即将开始 N」倒计时（受「设置 → 高级 → 录制提示 → 桌面倒计时横幅」开关控制，可关闭；倒计时期间可随时取消），横幅在抓屏前退场；就绪与采集期间不再弹中央浮字，产物画面干净。\n- **截图、长截图与录屏完成后不再蒙灰幕**：移除完成时的全屏白闪和中央「已保存到…」横幅，停止录制也不再弹中央「正在保存…」；取消与失败等短反馈仍按时淡出。",
   "urls": {
-    "gitee": "https://gitee.com/qiuzongman/curseen/releases/download/2.5.4/CurSeen_2.5.4.zip",
-    "github": "https://github.com/zongmanqiu/CurSeen/releases/download/2.5.4/CurSeen_2.5.4.zip"
+    "gitee": "https://gitee.com/qiuzongman/curseen/releases/download/2.5.5/CurSeen_2.5.5.zip",
+    "github": "https://github.com/zongmanqiu/CurSeen/releases/download/2.5.5/CurSeen_2.5.5.zip"
   }
 }

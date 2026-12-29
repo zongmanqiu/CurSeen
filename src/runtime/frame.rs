@@ -403,6 +403,15 @@ impl Runtime {
                 }
             }
         }
+        // 长截图 / 宽截图倒计时归零才起采集线程：「即将开始 N」横幅在抓屏前就退场，
+        // 不会连同操作提示一起被 BitBlt 拍进长图画布（与录屏倒计时同一只钟）。
+        let scroll_due = self
+            .scroll_ready
+            .and_then(|r| r.countdown_anchor)
+            .is_some_and(|a| a.elapsed().as_secs_f32() * 1000.0 >= REC_COUNTDOWN_MS);
+        if scroll_due {
+            self.start_scroll_now();
+        }
 
         // ★ 进入标注模式的边沿 → 请求收起控制面板（修复见 `take_panel_close_hint`）。
         // 放在输入队列消费之后：toggle 恰是在这一帧的队列里发生的。
@@ -526,17 +535,20 @@ impl Runtime {
         }
         // 计时器读秒（盖在特效之上、反馈浮字之下）。
         self.draw_timer();
-        // 截图 / 录屏的反馈浮字（中央，覆盖在特效之上）+ 全屏白闪（最上层）。
+        // 取消 / 失败等短反馈浮字（中央）。成功交付不画任何全屏白幕与中央横幅。
         if self.action_notify.is_showing() {
             self.action_notify.draw(&mut self.draw_list, self.screen);
         }
-        self.action_notify
-            .draw_flash(&mut self.draw_list, self.screen);
-        // 录制倒计时（屏幕中央「即将开始 N」——全功能唯一横幅，用户拍板）。
-        // 用户口径：录制前给 3-2-1 提示，录制中**不再**显示时长指示器（顶部 REC 计时
-        // 已按需求移除）。开关 = `general.show_countdown`：不勾时照常 3 秒等待与可取消，
-        // 只是不在桌面画横幅。
+        // 录制与长截图共用的 3-2-1 倒计时（屏幕中央「即将开始 N」——全功能唯一横幅）。
+        // 开关 = `general.show_countdown`：不勾时照常 3 秒等待与可取消，只是不画横幅；
+        // 倒计时归零横幅即消失，之后才起录制/采集，因此不会进入产物。
         if let Some(remain) = self.rec_countdown_ms {
+            if self.config.general.show_countdown {
+                draw_countdown_banner(&mut self.draw_list, self.screen, remain);
+            }
+        }
+        if let Some(anchor) = self.scroll_ready.and_then(|r| r.countdown_anchor) {
+            let remain = (REC_COUNTDOWN_MS - anchor.elapsed().as_secs_f32() * 1000.0).max(0.0);
             if self.config.general.show_countdown {
                 draw_countdown_banner(&mut self.draw_list, self.screen, remain);
             }
@@ -1109,6 +1121,12 @@ impl Runtime {
             let ms = rec_countdown_next_change_ms(remain);
             soonest = Some(soonest.map_or(ms, |cur| cur.min(ms)));
         }
+        // 长截图倒计时同款：睡到数字跳变 / 归零时刻再出帧。
+        if let Some(anchor) = self.scroll_ready.and_then(|r| r.countdown_anchor) {
+            let remain = (REC_COUNTDOWN_MS - anchor.elapsed().as_secs_f32() * 1000.0).max(0.0);
+            let ms = rec_countdown_next_change_ms(remain);
+            soonest = Some(soonest.map_or(ms, |cur| cur.min(ms)));
+        }
 
         // 计时器：跑着就持续出帧。1fps 足够显示整秒跳变，但倒计时归零需在 ≤200ms 内
         // 被 `advance_timer` 捕获，故续帧上限压到 200ms（5fps）。
@@ -1325,9 +1343,9 @@ mod tests {
         );
     }
 
-    /// ★ 回归：浮字与白闪靠 `FrameDemand::After(remain_ms)` 定时唤醒，帧间隔可达
+    /// ★ 回归：浮字靠 `FrameDemand::After(remain_ms)` 定时唤醒，帧间隔可达
     /// 2 秒；推进必须用 `raw_ms`。旧实现用被 clamp 到 50ms 的 `dt_ms`，每醒一次只
-    /// 扣 50ms 又睡回 ~2s，长截图取消的提示几十秒不散、完成后的白闪滞成灰层。
+    /// 扣 50ms 又睡回 ~2s，长截图取消的提示几十秒不散。
     #[test]
     fn action_notify_expires_on_scheduled_frame_after_long_sleep() {
         use crate::modules::drawing::notify::Notify;
@@ -1344,16 +1362,6 @@ mod tests {
         assert!(
             !rt.action_notify.is_showing(),
             "睡到截止时刻的那一帧必须让浮字消失（旧实现每帧只扣 50ms）"
-        );
-
-        // 全屏白闪同理：0.35s 截止到点那一帧必须收干净，不许留一层灰白幕。
-        rt.action_notify.flash();
-        rt.clock
-            .rewind_for_test((Notify::FLASH * 1000.0) as u64 + 50);
-        rt.frame();
-        assert!(
-            !rt.action_notify.flashing(),
-            "白闪到点必须消失，不许滞留在屏上"
         );
     }
 

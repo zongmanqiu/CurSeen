@@ -301,9 +301,7 @@ impl Runtime {
                 return;
             }
         }
-        // 白闪表示“已抓取”，不代表留档成功；磁盘失败要如实告诉用户，
-        // 否则日志里 saved=false，界面却像一切都已保存。
-        self.action_notify.flash();
+        // 成功交付不画全屏白闪与中央横幅（与旧版实际体验一致）；磁盘失败要如实告诉用户。
         if !saved {
             self.action_notify
                 .show("截图已复制/入环，但 temp 留档保存失败");
@@ -598,16 +596,8 @@ impl Runtime {
         } else {
             self.snap.note_shot(content, origin);
         }
-        // 白闪：截图成功唯一且不可错过的反馈。紧接着再补一句"存哪儿了"——用户口径
-        // *"截图，Ctrl 进行调整和编辑，同样可以进行保存。但是保存时没有提示。"*
-        // 两条是同一对象上的两个通道（白闪是全屏白幕、浮字是中央横幅），可同时存在。
-        self.action_notify.flash();
-        if saved {
-            self.action_notify.show(&format!(
-                "已保存到　temp\\{}",
-                crate::core::paths::MODULE_SCREENSHOT
-            ));
-        } else {
+        // 成功交付不弹全屏白幕与中央横幅；留档失败才如实说明。
+        if !saved {
             self.action_notify.show("截图已交付，但 temp 留档保存失败");
         }
         log::info!(

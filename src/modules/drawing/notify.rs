@@ -7,15 +7,13 @@ use std::cell::Cell;
 
 /// 提示浮字。生命周期 = 2.0 秒，线性淡出。
 ///
-/// ★ 另带一个**全屏白闪**通道（`flash`）：截图成功时的不可错过的反馈——
-/// 整屏白幕 0.35s 内从 40% 透明度淡到 0。旧反馈只有屏幕中央一行 28pt 白字、
-/// 且 park 态解锁有 ~250ms 延迟，用户实测“没感觉”。
+/// ★ 只用于取消 / 失败等短反馈；截图、长截图、录屏的**开始**提示走可关闭的
+/// 倒计时横幅（`general.show_countdown`），**完成**时不画全屏白闪与中央横幅
+/// —— 那层 40% 白幕会被看成整屏灰幕、横幅会被采集管线拍进产物。
 pub struct Notify {
     text: String,
     remain: f32,
     last_bbox: Cell<Option<Rect>>,
-    /// 全屏白闪剩余时间（秒）。截图成功时置位，见 [`Self::flash`]。
-    flash: f32,
 }
 
 impl Default for Notify {
@@ -27,15 +25,12 @@ impl Default for Notify {
 impl Notify {
     pub const DURATION: f32 = 2.0;
     pub const FONT_PT: f32 = 28.0;
-    /// 全屏白闪时长（秒）。
-    pub const FLASH: f32 = 0.35;
 
     pub fn new() -> Self {
         Self {
             text: String::new(),
             remain: 0.0,
             last_bbox: Cell::new(None),
-            flash: 0.0,
         }
     }
 
@@ -45,44 +40,13 @@ impl Notify {
         self.remain = Self::DURATION;
     }
 
-    /// 触发一次全屏白闪（截图成功的强反馈，0.35s 淡出）。
-    pub fn flash(&mut self) {
-        self.flash = Self::FLASH;
-    }
-
-    /// 白闪是否还在播放（帧门据此继续排帧）。
-    pub fn flashing(&self) -> bool {
-        self.flash > 0.0
-    }
-
-    /// 绘制全屏白闪（在所有内容之上）。返回是否绘制了。
-    pub fn draw_flash(&self, list: &mut DrawList, screen: ScreenRect) -> bool {
-        if self.flash <= 0.0 {
-            return false;
-        }
-        let alpha = (self.flash / Self::FLASH * 0.40 * 255.0) as u8;
-        list.fill_rect(
-            Rect {
-                x: screen.x as f32,
-                y: screen.y as f32,
-                w: screen.w as f32,
-                h: screen.h as f32,
-            },
-            crate::core::color::Argb::new(alpha, 0xFF, 0xFF, 0xFF),
-        );
-        true
-    }
-
     /// 每帧更新。返回 false 表示已消失。
     pub fn tick(&mut self, dt: f32) -> bool {
-        if self.flash > 0.0 {
-            self.flash = (self.flash - dt).max(0.0);
-        }
         if self.remain <= 0.0 {
-            return self.flash > 0.0;
+            return false;
         }
         self.remain -= dt;
-        self.remain > 0.0 || self.flash > 0.0
+        self.remain > 0.0
     }
 
     /// 绘制。返回需要标脏的区域（当前帧和上一帧的并集）。
@@ -119,18 +83,17 @@ impl Notify {
         Some(dirty)
     }
 
-    /// 是否正在显示（文字或白闪任一活跃）。
+    /// 是否正在显示。
     pub fn is_showing(&self) -> bool {
-        self.remain > 0.0 || self.flash > 0.0
+        self.remain > 0.0
     }
 
     /// 剩余毫秒。`None` = 已经消失（帧门据此停止排帧）。
     pub fn remain_ms(&self) -> Option<u32> {
-        let r = self.remain.max(self.flash);
-        if r <= 0.0 {
+        if self.remain <= 0.0 {
             None
         } else {
-            Some((r * 1000.0) as u32)
+            Some((self.remain * 1000.0) as u32)
         }
     }
 }

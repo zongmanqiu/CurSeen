@@ -54,6 +54,10 @@ pub(crate) struct ScrollReady {
     pub rect: ScreenRect,
     /// `true` = 宽截图（向右滚）。拼接走转置（见 `core::scroll_stitch::transpose_bgra`）。
     pub horizontal: bool,
+    /// 点了「开始」后的倒计时锚点；`None` = 还没点开始。
+    /// 倒计时与录制共用 `REC_COUNTDOWN_MS` 和 `general.show_countdown`，
+    /// 归零才起采集线程 —— 横幅在抓屏开始前就消失，不会被 BitBlt 拍进画布。
+    pub countdown_anchor: Option<std::time::Instant>,
 }
 
 impl Runtime {
@@ -134,7 +138,7 @@ impl Runtime {
             return;
         }
         if self.scroll_ready.is_some() {
-            self.start_scroll();
+            self.arm_scroll_countdown();
             return;
         }
         if self.snap.pending.is_some() {
@@ -153,7 +157,7 @@ impl Runtime {
             return;
         }
         if self.scroll_ready.is_some() {
-            self.start_scroll();
+            self.arm_scroll_countdown();
         }
     }
 
@@ -170,17 +174,13 @@ impl Runtime {
             w: rect.w.round().max(1.0) as i32,
             h: rect.h.round().max(1.0) as i32,
         };
+        // 就绪引导只靠蓝框 + 控件条，不弹中央浮字：覆盖层上的浮字会被采集管线的
+        // BitBlt 拍进产物，长截图全程屏面都要干净。
         self.scroll_ready = Some(ScrollReady {
             rect: r,
             horizontal,
+            countdown_anchor: None,
         });
-        if horizontal {
-            self.action_notify
-                .show("宽截图就绪：点「开始」或再按快捷键，然后向右滚动页面（Esc 取消）");
-        } else {
-            self.action_notify
-                .show("长截图就绪：点「开始」或再按快捷键开始采集（Esc 取消）");
-        }
         if let Some(tx) = &self.ui_tx {
             let _ = tx.send(UiMsg::ScrollChanged);
         }
@@ -194,21 +194,27 @@ impl Runtime {
         );
     }
 
-    /// 就绪 → 采集：起工作线程，边框变紫、控件条键变红圆。
-    fn start_scroll(&mut self) {
+    /// 就绪 → 倒计时（与录制共用 3 秒倒计时与 `show_countdown` 开关）；再按 = 取消倒计时。
+    fn arm_scroll_countdown(&mut self) {
+        let Some(ready) = self.scroll_ready.as_mut() else {
+            return;
+        };
+        if ready.countdown_anchor.take().is_some() {
+            log::info!("长截图倒计时已取消");
+            return;
+        }
+        ready.countdown_anchor = Some(std::time::Instant::now());
+        log::info!("长截图倒计时开始（{} ms）", REC_COUNTDOWN_MS as u32);
+    }
+
+    /// 倒计时归零 → 真正起采集线程，边框变紫、控件条键变红圆。
+    pub(crate) fn start_scroll_now(&mut self) {
         let Some(r) = self.scroll_ready.take() else {
             return;
         };
         match ScrollCapture::start_dir(r.rect, r.horizontal) {
             Ok(cap) => {
                 self.scroll = Some(ScrollSession { cap, rect: r.rect });
-                if r.horizontal {
-                    self.action_notify
-                        .show("宽截图中：向右滚动页面采集，停滚 5 秒自动结束（快捷键 / 红圆随时停，Esc 取消）");
-                } else {
-                    self.action_notify
-                        .show("长截图中：滚动页面采集，停滚 5 秒自动结束（快捷键 / 红圆随时停，Esc 取消）");
-                }
                 if let Some(tx) = &self.ui_tx {
                     let _ = tx.send(UiMsg::ScrollChanged);
                 }
@@ -404,16 +410,9 @@ impl Runtime {
         let dir = crate::core::paths::module_temp_dir(crate::core::paths::MODULE_SCREENSHOT);
         let path = dir.join(format!("CurSeen_scroll_{}.png", timestamp()));
         let saved = screenshot::save_png_rgba_fast(&bmp, &path).is_ok();
-        // ⑦ 反馈：白闪 + 中央浮字（两条通道并存，与截图编辑态完成时同款）。
-        self.action_notify.flash();
-        if saved {
-            self.action_notify.show(&format!(
-                "长截图 {}×{} 已保存到　temp\\{}",
-                w,
-                h,
-                crate::core::paths::MODULE_SCREENSHOT
-            ));
-        } else {
+        // ⑦ 成功交付不弹全屏白闪与中央浮字：旧版实际从不显示这两层，
+        // 40% 白幕会被看成整屏灰幕、中央横幅还会盖住用户的桌面；只在留档失败时说明。
+        if !saved {
             self.action_notify
                 .show(&format!("长截图 {w}×{h} 已复制/入环，但 temp 留档保存失败"));
         }
@@ -476,7 +475,7 @@ mod tests {
         assert!(rt.scroll_frame().is_none());
     }
 
-    /// `toggle_scroll` 三态：空闲进框选、就绪态开始采集、采集中结束。
+    /// `toggle_scroll` 三态：空闲进框选、就绪态开始倒计时（归零才采集）、采集中结束。
     #[test]
     fn toggle_scroll_walks_ready_then_active() {
         let mut rt = drawing_only();
@@ -489,7 +488,7 @@ mod tests {
             "框选会话的模式必须是 Scroll（确认后走长截图分支）"
         );
         rt.snap.cancel();
-        // 就绪：toggle = 开始。
+        // 就绪：toggle = 上膛倒计时，不是立刻起采集。
         rt.arm_scroll(
             Rect {
                 x: 0.0,
@@ -500,6 +499,11 @@ mod tests {
             false,
         );
         rt.toggle_scroll(snap::SnapMode::Scroll);
+        assert!(rt.scroll_ready().is_some());
+        assert!(rt.scroll_ready.unwrap().countdown_anchor.is_some());
+        assert!(!rt.scroll_active(), "倒计时期间不得起采集线程");
+        // 倒计时归零（由 frame 触发）后的采集态与结束路径。
+        rt.start_scroll_now();
         if rt.scroll_active() {
             assert!(rt.scroll_ready().is_none(), "开始后就绪态应被搬空");
             assert_eq!(rt.scroll_rect().map(|r| (r.w, r.h)), Some((100, 60)));
@@ -507,13 +511,51 @@ mod tests {
             rt.toggle_scroll(snap::SnapMode::Scroll);
             assert!(!rt.scroll_active());
         } else {
-            // 线程没起来（极端环境）：start_scroll 已提示失败，ready 应已被清掉。
             assert!(rt.scroll_ready().is_none());
         }
         // 控件条那颗键：空态必须是安全空操作（不开框选）。
         rt.toggle_scroll_from_bar();
         assert!(!rt.scroll_active() && rt.scroll_ready().is_none());
         assert!(!rt.snap.is_pending());
+    }
+
+    /// 倒计时期间屏面必须干净：不弹中央浮字、不起采集线程；归零才起线程。
+    #[test]
+    fn scroll_start_waits_for_countdown_without_centered_notice() {
+        let mut rt = drawing_only();
+        rt.arm_scroll(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 100.0,
+                h: 60.0,
+            },
+            false,
+        );
+        assert!(!rt.action_notify.is_showing(), "就绪态不弹中央浮字");
+        rt.toggle_scroll(snap::SnapMode::Scroll);
+        assert!(rt.scroll_ready().is_some(), "倒计时期间仍在就绪态");
+        assert!(rt.scroll_ready.unwrap().countdown_anchor.is_some());
+        assert!(!rt.scroll_active(), "横幅未退场前不得开始抓屏");
+        assert!(!rt.action_notify.is_showing(), "倒计时走横幅而非中央浮字");
+        // 倒计时中再按 = 取消倒计时，回到就绪态。
+        rt.toggle_scroll(snap::SnapMode::Scroll);
+        assert!(rt.scroll_ready().is_some());
+        assert!(rt.scroll_ready.unwrap().countdown_anchor.is_none());
+        assert!(!rt.scroll_active());
+        // 再上膛并把锚点拨到 3 秒前，帧循环归零起采集。
+        rt.toggle_scroll(snap::SnapMode::Scroll);
+        if let Some(r) = rt.scroll_ready.as_mut() {
+            r.countdown_anchor =
+                Some(std::time::Instant::now() - std::time::Duration::from_millis(3100));
+        }
+        rt.frame();
+        assert!(!rt.action_notify.is_showing(), "采集开始也不弹中央浮字");
+        if rt.scroll_active() {
+            rt.cancel_scroll();
+        } else {
+            assert!(rt.scroll_ready().is_none(), "倒计时归零必须消费就绪态");
+        }
     }
 
     /// 宽截图（用户需求）：方向由触发框选的键决定，绑进就绪态一路带到
@@ -542,6 +584,9 @@ mod tests {
         );
         assert_eq!(rt.scroll_ready().map(|r| (r.w, r.h)), Some((80, 50)));
         rt.toggle_scroll(snap::SnapMode::ScrollWide);
+        assert_eq!(rt.scroll_ready.map(|r| r.horizontal), Some(true));
+        assert!(rt.scroll_ready.unwrap().countdown_anchor.is_some());
+        rt.start_scroll_now();
         assert!(rt.scroll_ready().is_none());
         if rt.scroll_active() {
             rt.toggle_scroll(snap::SnapMode::ScrollWide); // 结束交付
@@ -719,7 +764,10 @@ mod tests {
             }
             _ => panic!("长截图产物应进入贴图环"),
         }
-        assert!(rt.action_notify.flashing(), "交付必须触发白闪");
+        assert!(
+            !rt.action_notify.is_showing(),
+            "交付不得以灰白幕或中央横幅遮挡桌面"
+        );
     }
 
     /// 生产路径量具：长截图交付的旧/新序列，两个画布高度把固定项与面积项分开。
