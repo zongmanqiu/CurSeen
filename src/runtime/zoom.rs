@@ -71,7 +71,7 @@ impl Runtime {
             }
         }
         self.panel_dirty = true; // 触发落盘 + needs_fresh 重抓
-        self.action_notify.show(&format!("放大倍率 {next}×"));
+        self.notify(&format!("放大倍率 {next}×"));
         // 日志留痕：真机探针据此验证快捷键链路（temp/zoomwheel_probe.py）。
         log::info!("缩放：倍率 → {next}×（Ctrl+Win+滚轮）");
         true

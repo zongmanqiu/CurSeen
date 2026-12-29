@@ -40,6 +40,12 @@ fn cursor_hide_wanted(skin_wants: bool, yielded: bool, parked: bool, panel_open:
     skin_wants && !yielded && !parked && !panel_open
 }
 
+/// 倒计时、就绪、采集与录制期间必须压住一切其它中央短反馈：
+/// 一是浮字画在覆盖层上会被 DXGI / BitBlt 拍进产物，二是会与唯一的倒计时横幅叠成糊字。
+fn notice_blocked_by_capture(recording_or_countdown: bool, scroll_session: bool) -> bool {
+    recording_or_countdown || scroll_session
+}
+
 use crate::app::UiMsg;
 use crate::core::backdrop::Backdrop;
 use crate::core::color::Argb;
@@ -1105,7 +1111,7 @@ impl Runtime {
             };
             if off {
                 log::info!("录制开关已关闭：结束正在进行的 {running:?} 录制");
-                self.action_notify.show("正在结束录制…");
+                self.notify("正在结束录制…");
                 self.stop_recording_now();
                 closed = true;
             }
@@ -1220,14 +1226,25 @@ impl Runtime {
             .collect()
     }
 
-    /// 屏幕中央的一句短反馈，时长与淡出跟录制/GIF 提示同一套（`Notify::DURATION` = 2 s）。
+    /// 屏幕中央短反馈的**唯一入口**（所有取消 / 失败 / 脚本 / 标注提示都经这里）。
     ///
-    /// 用途：`ext_runner` 说「正在运行：X」/「X 还在跑，这次忽略」。它**不新起计时器**：
-    /// 显示期间由 [`Self::input_needs_frame`]（`action_notify.is_showing()`）要求出帧、
-    /// 由 `frame_delay` 的 `remain_ms` 定下一次唤醒——与既有浮字是同一条路，所以
-    /// "多一句提示"不会变成常驻出帧。
-    pub fn action_notice(&mut self, text: &str) {
+    /// 倒计时、就绪、采集或录制进行中一律静默：覆盖层上的中央浮字会被 GDI / DXGI
+    /// 拍进产物，或与倒计时横幅叠字；任何来源（脚本、缩放、计时结束、标注模式……）都不例外。
+    pub(crate) fn notify(&mut self, text: &str) {
+        if notice_blocked_by_capture(
+            self.recorder.is_some() || self.rec_countdown_ms.is_some(),
+            self.scroll.is_some() || self.scroll_ready.is_some(),
+        ) {
+            log::info!("倒计时/采集/录制进行中，跳过中央提示以免进入产物或叠字：{text}");
+            return;
+        }
         self.action_notify.show(text);
+    }
+
+    /// 脚本等外部来源的短反馈（「正在运行：X」/「X 还在跑，这次忽略」），
+    /// 与所有其它中央反馈共用 [`Self::notify`] 的闸门与淡出节奏。
+    pub fn action_notice(&mut self, text: &str) {
+        self.notify(text);
     }
 
     /// `config.lua_ext.params[id]` 的每脚本参数；没跑过 → 空表。
@@ -2256,5 +2273,14 @@ requires = { \"./tools/x.exe\" }
             !cursor_hide_wanted(true, false, false, true),
             "面板打开必须还指针"
         );
+    }
+
+    /// 任何中央提示在录制 / 长截图采集期间都必须静默，否则会进产物。
+    #[test]
+    fn centered_notice_is_silenced_during_capture() {
+        assert!(!notice_blocked_by_capture(false, false));
+        assert!(notice_blocked_by_capture(true, false));
+        assert!(notice_blocked_by_capture(false, true));
+        assert!(notice_blocked_by_capture(true, true));
     }
 }

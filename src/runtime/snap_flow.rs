@@ -157,13 +157,13 @@ impl Runtime {
                     }
                     None => {
                         log::warn!("冻结帧尺寸非法：{w}×{h}");
-                        self.action_notify.show("截图失败");
+                        self.notify("截图失败");
                     }
                 }
             }
             Err(e) => {
                 log::warn!("冻结屏幕失败: {e}");
-                self.action_notify.show("截图失败");
+                self.notify("截图失败");
             }
         }
     }
@@ -361,7 +361,7 @@ impl Runtime {
                         // 要占掉它。目录名由常量拼出（改目录时提示跟着变，不会再出现
                         // "提示说 A、文件掉在 B"）。
                         self.drawing.stop_quiet();
-                        self.action_notify.show(&format!(
+                        self.notify(&format!(
                             "已保存到　temp\\{}",
                             crate::core::paths::MODULE_ANNOTATION
                         ));
@@ -554,7 +554,7 @@ impl Runtime {
             .or_else(|| shot_edit::compose(&e, &ink, self.screen))
         else {
             log::warn!("截图编辑产物合成失败（选区与冻结帧不相交）");
-            self.action_notify.show("截图失败");
+            self.notify("截图失败");
             return;
         };
         // 编辑态也是截图（用户口径"每次截图完成后"）：与 `confirm_snap` 同一档位、
@@ -598,7 +598,7 @@ impl Runtime {
         }
         // 成功交付不弹全屏白幕与中央横幅；留档失败才如实说明。
         if !saved {
-            self.action_notify.show("截图已交付，但 temp 留档保存失败");
+            self.notify("截图已交付，但 temp 留档保存失败");
         }
         log::info!(
             "截图编辑完成：{}×{}（pin={}，留档={saved}，{}）",
@@ -853,7 +853,7 @@ impl Runtime {
             }
             return true;
         }
-        self.action_notify.show("剪贴板历史里没有可贴的图片或文字");
+        self.notify("剪贴板历史里没有可贴的图片或文字");
         true
     }
 
@@ -878,7 +878,7 @@ impl Runtime {
                 log::info!("贴图请求：{}", req.content.describe());
             }
             None => {
-                self.action_notify.show("剪贴板没有可贴的内容");
+                self.notify("剪贴板没有可贴的内容");
             }
         }
     }
@@ -993,7 +993,7 @@ impl Runtime {
     /// 单独成函数只为把文案收在一处：它是用户唯一一次"Esc 不管用"的解释，
     /// 散在调用点里改文案容易漏。
     pub fn notify_pin_locked_cannot_close(&mut self) {
-        self.action_notify.show("该图片已锁定，右键可解除锁定");
+        self.notify("该图片已锁定，右键可解除锁定");
     }
 
     /// 某张贴图是否锁定（贴图画布双击守卫 / 菜单勾选都要问）。

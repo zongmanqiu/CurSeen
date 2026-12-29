@@ -1,9 +1,9 @@
 {
-  "version": "2.5.5",
+  "version": "2.5.6",
   "published": "2026-12-29",
-  "notes": "### 修复\n- **长截图 / 宽截图开始采集不再把提示拍进画面**：开始采集改走与录屏共用的 3 秒「即将开始 N」倒计时（受「设置 → 高级 → 录制提示 → 桌面倒计时横幅」开关控制，可关闭；倒计时期间可随时取消），横幅在抓屏前退场；就绪与采集期间不再弹中央浮字，产物画面干净。\n- **截图、长截图与录屏完成后不再蒙灰幕**：移除完成时的全屏白闪和中央「已保存到…」横幅，停止录制也不再弹中央「正在保存…」；取消与失败等短反馈仍按时淡出。",
+  "notes": "### 修复\n- **所有屏幕中央提示统一为一套机制**：脚本运行提示、标注模式提示与各类失败 / 取消反馈统一经同一入口发送，外观与淡出节奏一致；倒计时、就绪、采集与录制期间一律静默其它中央提示，不会再与倒计时横幅叠字或进入截图 / 录屏产物。",
   "urls": {
-    "gitee": "https://gitee.com/qiuzongman/curseen/releases/download/2.5.5/CurSeen_2.5.5.zip",
-    "github": "https://github.com/zongmanqiu/CurSeen/releases/download/2.5.5/CurSeen_2.5.5.zip"
+    "gitee": "https://gitee.com/qiuzongman/curseen/releases/download/2.5.6/CurSeen_2.5.6.zip",
+    "github": "https://github.com/zongmanqiu/CurSeen/releases/download/2.5.6/CurSeen_2.5.6.zip"
   }
 }

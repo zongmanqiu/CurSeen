@@ -105,7 +105,7 @@ impl Runtime {
     /// 存在的理由：`action_notify` 是私有的，而独立窗口这类调用方（裁剪窗、控件条）
     /// 拿不到它。与其让每个窗口自己去 `Runtime` 里挖字段，不如在这里开一个窄口子。
     pub fn show_notify(&mut self, msg: &str) {
-        self.action_notify.show(msg);
+        self.notify(msg);
     }
 
     /// 面板窗口关闭时调用：把残留改动一次性写回 `Config` 并立即落盘。
@@ -286,7 +286,7 @@ impl Runtime {
                 if let Some(m) = self.panel.as_mut() {
                     m.rec_monitor.set(false);
                 }
-                self.action_notify.show("麦克风试听失败");
+                self.notify("麦克风试听失败");
             }
         }
     }

@@ -5,13 +5,12 @@ use crate::core::color::Argb;
 use crate::core::draw::DrawList;
 use crate::core::geometry::{Point, Rect};
 use crate::core::text_metrics;
-use crate::core::tick::Tick;
 use crate::platform::display::ScreenRect;
 
 use super::dash;
 use super::eraser::Eraser;
 use super::history::History;
-use super::notify::Notify;
+
 use super::pens::{Pen, PenStyle};
 use super::settings::{DrawingHotkeys, DrawingSettings};
 use super::shapes::{self, ShapeTool};
@@ -115,7 +114,9 @@ pub struct DrawingController {
     /// 工具栏悬停气泡的文案表（工具名 + 快捷键）。快捷键是**可改的配置项**，所以随
     /// [`Self::set_settings`] 重建一次，绘制路径只读（不在每帧拼字符串）。
     hints: toolbar::ToolbarHints,
-    notify: Notify,
+    /// 进入 / 退出标注模式时待发的中央提示，由 `Runtime` 取走并走统一提示闸门
+    /// （采集 / 录制进行中一律静默，避免浮字被拍进产物）。
+    pending_notice: Option<&'static str>,
     /// 虚拟桌面矩形（世界坐标原点可能是负的）。工具栏定位与白板铺底都要它。
     screen: ScreenRect,
     /// 系统 DPI。工具栏是按逻辑像素设计的，绘制前要乘它换算成世界单位。
@@ -221,7 +222,7 @@ impl DrawingController {
             preview: None,
             eraser: Eraser::new(),
             hints,
-            notify: Notify::new(),
+            pending_notice: None,
             screen: ScreenRect::FALLBACK,
             ui_scale: 1.0,
             last_toggle: None,
@@ -354,7 +355,7 @@ impl DrawingController {
         self.region = region;
         self.backdrop = backdrop;
         self.request = None;
-        self.notify.show(match mode {
+        self.pending_notice = Some(match mode {
             DrawMode::Screen => "屏幕标注模式",
             DrawMode::Whiteboard => "白板模式",
             // ★ 把两个出口写在浮字里：这是全新的交互（框完不停、还能画），用户第一次
@@ -373,19 +374,19 @@ impl DrawingController {
         self.stop_inner(true);
     }
 
-    /// 退出绘图且**不报**浮字 —— 退出那一刻中央要写的是别的话（"已保存到 …"）。
-    ///
-    /// 两条浮字（本控制器的 `notify` 与 `Runtime` 的 `action_notify`）都是屏幕中央的同一条
-    /// 横幅：同时显示只会叠成一团糊字，所以必须由调用方挑一句。
+    /// 退出绘图且**不报**浮字 —— 退出那一刻由 `Runtime` 统一发提示（或安静退出）。
     pub fn stop_quiet(&mut self) {
         self.stop_inner(false);
     }
 
     fn stop_inner(&mut self, notice: bool) {
-        // ★ 截图编辑态**不报**「已退出绘图」：那条浮字与截图的反馈（白闪）都在屏幕中央，
-        // 两条一起出现会叠成一团糊字；而且编辑态的两个出口自带语义（确认 = 白闪 + 进剪贴板，
-        // 取消 = 画面回到原样），不需要再补一句"退出绘图"。
-        let was_shot_edit = self.mode.is_shot_edit();
+        // ★ 截图编辑态**不报**「已退出绘图」：编辑态的两个出口自带语义（确认 = 进剪贴板，
+        // 取消 = 画面回到原样），不需要再补一句。
+        self.pending_notice = if notice && !self.mode.is_shot_edit() {
+            Some("已退出绘图")
+        } else {
+            None
+        };
         self.mode = DrawMode::Off;
         self.region = None;
         self.request = None;
@@ -396,9 +397,6 @@ impl DrawingController {
         // 拼不出来了（`Runtime` 那边因此是"先合成、再 stop"的顺序，见
         // `Runtime::handle_draw_request`）。
         self.backdrop = Backdrop::None;
-        if notice && !was_shot_edit {
-            self.notify.show("已退出绘图");
-        }
         self.reset_gesture();
         self.history.clear();
         self.stamp_next = 1;
@@ -1131,28 +1129,9 @@ impl DrawingController {
         self.reset_gesture();
     }
 
-    pub fn tick(&mut self, tick: &Tick) {
-        // ★ 用 `raw_ms`（真实帧间隔）而不是 `dt_ms`：`dt_ms` 经指数滑动平均后
-        // **clamp(0.5, 50)**（见 `core::tick`），帧间隔一大（park 态唤醒的延迟）
-        // 真实流逝的时间就被截断成 50ms。而浮字的等待时长恰恰是 `next_change_ms`
-        // 报出去的那个"截止时刻"——平台会一直睡到那一刻。两者不匹配的后果是：
-        // 每醒一次只推进 50ms，却又要再睡 ~1.9s，2 秒的浮字要 **几十秒**才淡完
-        // （`rec_countdown` 用 `raw_ms` 是同一条理由，见 `runtime::frame`）。
-        let dt = tick.raw_ms / 1000.0;
-        self.notify.tick(dt);
-    }
-
-    /// 距离画面下一次变化还有多少毫秒（提示浮字淡出）。
-    ///
-    /// `None` = 静止。帧门据此决定"要不要排下一帧"——标注模式空闲时必须报 `None`，
-    /// 否则画完最后一笔就一直在空转烧 CPU。
-    ///
-    /// ★ 曾经这里还有三条"保存导出状态机"的分支（排一帧无工具栏的画面 → 等 150ms 让 GPU
-    /// 合成 → 抓屏）。 起导出改成**离屏合成**（`Runtime::compose_annotation`），
-    /// 屏面一个像素都不用动，那套状态机连同 `hide_chrome` / `save_stage` 一起删掉了。
-    pub fn next_change_ms(&self) -> Option<u32> {
-        let remain = self.notify.remain_ms()?;
-        Some(remain.max(1))
+    /// 取走待发的中央提示，交给 `Runtime::notify` 统一发送（含采集期静默闸门）。
+    pub fn take_notice(&mut self) -> Option<&'static str> {
+        self.pending_notice.take()
     }
 
     // ─── 绘制 ───
@@ -1163,11 +1142,6 @@ impl DrawingController {
         if self.is_drawing() {
             self.draw_content(list, screen);
         }
-
-        // 提示浮字。**退出之后也要画**：Python 1.0.0 的 `paintEvent` 在 `_mode == "off"`
-        // 分支里照样画 notify，所以「已退出绘图」那 2 秒是看得见的；只在标注态画会让
-        // 这句提示永远不出现（用户以为退出没生效）。
-        self.notify.draw(list, screen);
 
         // 工具面板压在所有内容之上，只属于标注态——退出后它必须消失，
         // 否则一个可点的工具栏会留在屏幕上（而那时鼠标已经穿透，点它也无效）。
@@ -2231,25 +2205,14 @@ mod tests {
     }
 
     #[test]
-    fn idle_reports_no_frames_but_the_toast_asks_for_one() {
+    fn enter_and_exit_report_notice_once() {
         let mut c = ctrl();
         c.toggle(DrawMode::Screen, 0.0);
-        // 刚进模式：提示浮字还在淡出 → 要排帧
-        assert!(c.next_change_ms().is_some());
-        // 跑完 2 秒 → 必须报静止（否则标注时一直空转）
-        // ★ `raw_ms` 必须一起给：`DrawingController::tick` 用**真实帧间隔**递减浮字
-        // 剩余时间（`dt_ms` 被 clamp 到 50ms，拿它推进会把这 2 秒拖成几十秒）。
-        // 只设 `dt_ms` 的话这里推进量恒为 0，循环跑完浮字还挂着。
-        let t = Tick {
-            raw_ms: 100.0,
-            smooth_ms: 100.0,
-            dt_ms: 100.0,
-            elapsed_ms: 0.0,
-        };
-        for _ in 0..40 {
-            c.tick(&t);
-        }
-        assert!(c.next_change_ms().is_none(), "提示消失后应静止");
+        assert_eq!(c.take_notice(), Some("屏幕标注模式"));
+        assert_eq!(c.take_notice(), None, "提示只报一次");
+        c.stop();
+        assert_eq!(c.take_notice(), Some("已退出绘图"));
+        assert_eq!(c.take_notice(), None);
     }
 
     /// 按指定线型造一个控制器，并把第 3 支笔（默认就是 dashed 那支）设为当前笔。

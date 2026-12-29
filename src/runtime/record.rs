@@ -217,7 +217,7 @@ impl Runtime {
             }
             Err(e) => {
                 log::warn!("录音启动失败: {e}");
-                self.action_notify.show(&format!("录音启动失败：{e}"));
+                self.notify(&format!("录音启动失败：{e}"));
             }
         }
     }
@@ -256,7 +256,7 @@ impl Runtime {
             self.rec_pending = None;
             self.pending_crop = None;
             log::warn!("录制不可用：上一次录制的线程仍未退出（楔住），需重启软件");
-            self.action_notify.show("录制暂不可用，请重启软件后重试");
+            self.notify("录制暂不可用，请重启软件后重试");
             return;
         }
         if self.rec_countdown_ms.take().is_some() {
@@ -280,7 +280,7 @@ impl Runtime {
                 self.rec_after_finish = Some(kind);
                 self.rec_after_finish_crop = crop;
                 log::info!("上一次录制仍在收尾，{kind:?} 已排队等它结束");
-                self.action_notify.show("正在结束上一次录制，随后开始…");
+                self.notify("正在结束上一次录制，随后开始…");
             } else {
                 log::warn!("上一次录制仍在收尾且已有待办，忽略本次开始请求");
             }
@@ -616,7 +616,7 @@ impl Runtime {
                 } else {
                     "无法开始录制"
                 };
-                self.action_notify.show(text);
+                self.notify(text);
             }
         }
     }
@@ -685,7 +685,7 @@ impl Runtime {
                 }
                 Err(e) => {
                     log::warn!("录音收尾失败: {e}");
-                    self.action_notify.show(&format!("录音保存失败：{e}"));
+                    self.notify(&format!("录音保存失败：{e}"));
                 }
             }
         }
@@ -741,9 +741,9 @@ impl Runtime {
                         // 根本建不起来**。如实标记，快捷键会据此拒绝并说明原因，
                         // 而不是让用户按下之后得到一次"建立桌面复制失败"的天书。
                         self.rec_wedged = true;
-                        self.action_notify.show("录制卡住，需重启软件才能继续录");
+                        self.notify("录制卡住，需重启软件才能继续录");
                     } else {
-                        self.action_notify.show("录制中断，已保存前段");
+                        self.notify("录制中断，已保存前段");
                     }
                     self.note_recording_output(actual, kind);
                 }
@@ -754,9 +754,9 @@ impl Runtime {
                     );
                     if o.wedged {
                         self.rec_wedged = true;
-                        self.action_notify.show("录制卡住，需重启软件才能继续录");
+                        self.notify("录制卡住，需重启软件才能继续录");
                     } else {
-                        self.action_notify.show("录制失败");
+                        self.notify("录制失败");
                     }
                 }
             }
@@ -785,7 +785,7 @@ impl Runtime {
     ) {
         match kind {
             RecKind::Gif => {
-                self.action_notify.show("已切换到 GIF，请框选区域");
+                self.notify("已切换到 GIF，请框选区域");
                 self.begin_snap(snap::SnapMode::Gif);
             }
             RecKind::Mp4 => {

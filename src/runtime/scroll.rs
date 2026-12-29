@@ -233,7 +233,7 @@ impl Runtime {
             }
             Err(e) => {
                 log::warn!("长截图启动失败: {e}");
-                self.action_notify.show("长截图启动失败");
+                self.notify("长截图启动失败");
             }
         }
     }
@@ -308,7 +308,7 @@ impl Runtime {
     pub(crate) fn cancel_scroll(&mut self) {
         if self.scroll_ready.take().is_some() {
             log::info!("长截图就绪态已取消");
-            self.action_notify.show("长截图已取消");
+            self.notify("长截图已取消");
             if let Some(tx) = &self.ui_tx {
                 let _ = tx.send(UiMsg::ScrollChanged);
             }
@@ -319,7 +319,7 @@ impl Runtime {
         };
         self.start_scroll_finish(s, true);
         self.notify_scroll_changed();
-        self.action_notify.show("长截图已取消");
+        self.notify("长截图已取消");
     }
 
     /// 250ms 对账：工作线程**自行**收工（到底 / 画布满 / 抓屏失败）时在这里交付。
@@ -350,13 +350,13 @@ impl Runtime {
         // ① 抓屏错误优先：线程都收尸了还没有产物，报错退出。
         if let Some(err) = outcome.error {
             log::warn!("长截图失败：{err}");
-            self.action_notify.show("长截图失败（抓屏出错）");
+            self.notify("长截图失败（抓屏出错）");
             return;
         }
         // ② 一帧都没抓到（启动即停）：照"取消"处理，不报错。
         let Some((w, h, bgra)) = outcome.canvas else {
             log::info!("长截图结束：没有抓到任何帧");
-            self.action_notify.show("长截图已取消");
+            self.notify("长截图已取消");
             return;
         };
         log::info!(
@@ -377,7 +377,7 @@ impl Runtime {
             bgra,
         }) else {
             log::warn!("长截图产物尺寸非法（{w}×{h}），无法交付");
-            self.action_notify.show("长截图失败（尺寸非法）");
+            self.notify("长截图失败（尺寸非法）");
             return;
         };
         let bmp = Rc::new(bmp);
@@ -389,7 +389,7 @@ impl Runtime {
         // ④ 剪贴板。写成功就记序列号（贴图轮询别把自家产物当"外部复制"再读一遍）。
         if let Err(e) = screenshot::to_clipboard_rgba(&bmp) {
             log::warn!("长截图写入剪贴板失败: {e}");
-            self.action_notify.show("长截图写入剪贴板失败");
+            self.notify("长截图写入剪贴板失败");
         } else {
             let n = crate::platform::clipboard::sequence_number();
             self.own_clip_seq = Some(n);

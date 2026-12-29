@@ -216,9 +216,9 @@ impl DrawingModule {
         self.controller.text_hover_at(p)
     }
 
-    /// 距离画面下一次变化还有多少毫秒（提示浮字淡出）；`None` = 静止。
-    pub fn next_change_ms(&self) -> Option<u32> {
-        self.controller.next_change_ms()
+    /// 取走进入 / 退出标注模式的中央提示，交 `Runtime::notify` 统一发送。
+    pub fn take_notice(&mut self) -> Option<&'static str> {
+        self.controller.take_notice()
     }
 
     /// 取一次"该开文字输入窗了"的请求（边沿触发，取过就不会再给）。
@@ -426,12 +426,11 @@ impl Module for DrawingModule {
         // 开着时，用户是在调设置或打字，不是在画。但"开启/退出标注"的 toggle 快捷键与
         // "Esc 退出标注"是例外：开关勾选后（门控在 `handle_key` ①）挂起也要响应——
         // 否则面板开着（应用默认就开着面板）按 Alt+G 永远没反应。故挂起分支仍把
-        // KeyDown 交给 `handle_key`；普通键被挂起守卫拦下。提示浮字照样推进。
+        // KeyDown 交给 `handle_key`；普通键被挂起守卫拦下。
         if self.suspended() {
             // Esc 豁免、toggle 放行都在 `handle_key` 里（Esc 退出在最前、toggle 在开关
             // 门控之后、挂起守卫之前）。面板快捷键捕获态下 Esc 早已被
             // Runtime::try_capture_hotkey 吃掉，到不了这里，不会打架。
-            self.controller.tick(tick);
             if let Some(InputEvent::KeyDown {
                 key,
                 mods,
@@ -493,13 +492,10 @@ impl Module for DrawingModule {
             }
         }
 
-        self.controller.tick(tick);
     }
 
     fn draw(&self, draw: &mut DrawList, _config: &Config) {
-        // 条件里带上 `next_change_ms`：退出标注后「已退出绘图」还在淡出，
-        // 那 2 秒里必须有内容交给渲染层，否则这句提示永远看不见。
-        if self.controller.is_drawing() || self.controller.next_change_ms().is_some() {
+        if self.controller.is_drawing() {
             // 虚拟桌面矩形与 DPI 都在控制器里，这里不再传尺寸——按 (0,0) 起算在
             // 副屏位于主屏左侧时会整体错位（世界坐标原点是虚拟桌面原点）。
             self.controller.draw(draw);

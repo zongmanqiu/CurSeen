@@ -26,7 +26,7 @@ impl Runtime {
             } else {
                 // 正在录 MP4 = 换成 GIF（见 `Runtime::switch_recording_to`）。
                 self.switch_recording_to(RecKind::Gif, None);
-                self.action_notify.show("已停止录制，正在切换到 GIF…");
+                self.notify("已停止录制，正在切换到 GIF…");
             }
             return;
         }
@@ -57,7 +57,7 @@ impl Runtime {
                 self.stop_recording_now();
             } else {
                 self.switch_recording_to(RecKind::Mp4, None);
-                self.action_notify.show("已停止录制，正在切换到选区录屏…");
+                self.notify("已停止录制，正在切换到选区录屏…");
             }
             return;
         }
@@ -69,7 +69,7 @@ impl Runtime {
             if self.rec_after_finish.is_none() {
                 self.rec_after_finish = Some(RecKind::Mp4);
                 self.rec_after_finish_crop = None;
-                self.action_notify.show("正在结束上一次录制，随后进入选区…");
+                self.notify("正在结束上一次录制，随后进入选区…");
             }
             return;
         }
@@ -243,7 +243,7 @@ impl Runtime {
         if self.recorder.is_some() {
             let sel = self.gif_sel;
             self.switch_recording_to(kind, sel);
-            self.action_notify.show("已停止录制，正在切换格式…");
+            self.notify("已停止录制，正在切换格式…");
             return;
         }
         if self.rec_countdown_ms.is_some() {
@@ -268,7 +268,7 @@ impl Runtime {
             if self.rec_after_finish.is_none() {
                 self.rec_after_finish = Some(kind);
                 self.rec_after_finish_crop = self.gif_sel;
-                self.action_notify.show("正在结束上一次录制…");
+                self.notify("正在结束上一次录制…");
             }
             return;
         }

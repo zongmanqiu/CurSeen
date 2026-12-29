@@ -77,7 +77,7 @@ impl Runtime {
                     self.timer_running = false;
                     self.timer_start = None;
                     self.timer_ms = 0.0;
-                    self.action_notify.show("计时结束");
+                    self.notify("计时结束");
                 } else {
                     self.timer_ms = rem;
                 }

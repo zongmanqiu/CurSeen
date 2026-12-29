@@ -176,6 +176,10 @@ impl Runtime {
         self.vk.tick(&tick, &self.config, &None);
         self.keyboard_pet.tick(&tick, &self.config, &None);
         self.drawing.tick(&tick, &self.config, &None);
+        // 进入 / 退出标注的提示也走统一闸门（采集 / 录制中自动静默）。
+        if let Some(text) = self.drawing.take_notice() {
+            self.notify(text);
+        }
         self.sticky.tick(&tick, &self.config, &None);
         // ★ 剪贴板面板窗口记忆（config.json 单写者链路的最后一棒）：剪贴板线程在
         // 挪窗/切置顶后把新几何投进全局槽位，这里取走并入内存 Config 再落盘。
@@ -307,7 +311,7 @@ impl Runtime {
                 });
             }
             log::warn!("录制已中止");
-            self.action_notify.show("录制失败，正在后台收尾");
+            self.notify("录制失败，正在后台收尾");
         }
 
         // ★ 录制心跳停摆 → 主动结束。录制线程一旦楔住就不报错、不写帧，
@@ -1091,7 +1095,7 @@ impl Runtime {
         }
 
         // 标注提示浮字（进入/退出各 2 秒淡出）。
-        let mut soonest = self.drawing.next_change_ms();
+        let mut soonest: Option<u32> = None;
         // 按键弹窗的淡出。
         if self.config.key_display.enabled {
             if let Some(ms) = self.key.next_change_ms() {
@@ -1483,12 +1487,12 @@ mod tests {
     fn annotation_idle_demands_no_frames() {
         let mut rt = drawing_only();
         rt.drawing.controller_mut().toggle(DrawMode::Screen, 0.0);
+        rt.frame(); // 统一提示入口把「屏幕标注模式」发出
 
         // 刚进模式：「屏幕标注模式」开始 2 秒淡出 → 必须排帧，且排的是**截止时刻**
         // 而不是"立刻再来一帧"（后者会让淡出期间一直空转全屏绘制）。
-        assert_eq!(
-            rt.frame_demand(),
-            FrameDemand::After(2000),
+        assert!(
+            matches!(rt.frame_demand(), FrameDemand::After(ms) if ms > 1900),
             "刚进标注应报出浮字淡出的截止时刻"
         );
 
@@ -1504,9 +1508,8 @@ mod tests {
         assert_eq!(rt.drawing.controller().history().stroke_count(), 1);
 
         // 让浮字淡完。之后必须一帧都不排。
-        for _ in 0..50 {
-            rt.drawing.controller_mut().tick(&dt_tick(50.0));
-        }
+        rt.clock.rewind_for_test(2050);
+        rt.frame();
         assert_eq!(
             rt.frame_demand(),
             FrameDemand::Idle,
@@ -1532,14 +1535,14 @@ mod tests {
         );
         rt.handle_draw_request();
         assert!(!rt.drawing.controller().is_drawing());
+        rt.frame(); // 统一提示入口把「已退出绘图」发出
         assert!(
-            matches!(rt.frame_demand(), FrameDemand::After(_)),
+            matches!(rt.frame_demand(), FrameDemand::After(ms) if ms > 1900),
             "「已退出绘图」还在淡出，不能报 Idle"
         );
 
-        for _ in 0..50 {
-            rt.drawing.controller_mut().tick(&dt_tick(50.0));
-        }
+        rt.clock.rewind_for_test(2050);
+        rt.frame();
         assert_eq!(rt.frame_demand(), FrameDemand::Idle);
     }
 
@@ -1987,27 +1990,21 @@ mod tests {
         );
     }
 
-    /// ★ 回归：**没有输入**时提示浮字也必须继续淡出。
-    ///
-    /// 与上一条同源：`drawing.tick` 此前只在输入队列循环里被调用，浮字的剩余时间在
-    /// 无输入时**永不递减** ——「屏幕标注模式」/「已退出绘图」会一直挂在屏幕上，
-    /// 同时还每 2 秒空转一帧。判据取"剩余时间变短"而不是"等它消失"：后者要真睡 2 秒，
-    /// 而"推进了没有"这件事一小段睡眠就够分辨（旧代码下它**一点都没减**）。
+    /// ★ 回归：标注模式的提示走统一 `Runtime::notify`，并按真实帧间隔按时消失。
     #[test]
-    fn drawing_toast_advances_without_input() {
+    fn drawing_toast_goes_through_unified_notice() {
+        use crate::modules::drawing::notify::Notify;
         let mut rt = drawing_only();
         rt.drawing.controller_mut().toggle(DrawMode::Screen, 0.0);
-        let before = rt.drawing.next_change_ms().expect("刚进标注应有浮字在淡出");
-
-        // 不喂任何输入，只让时间流逝一小段再出一帧。
-        std::thread::sleep(std::time::Duration::from_millis(80));
         rt.frame();
-
-        let after = rt.drawing.next_change_ms().expect("浮字还在淡出");
         assert!(
-            after < before,
-            "空帧也应推进浮字（此前完全不推进）：{before} → {after}"
+            rt.action_notify.is_showing(),
+            "进标注的提示应由 Runtime::notify 统一发出"
         );
+        rt.clock
+            .rewind_for_test((Notify::DURATION * 1000.0) as u64 + 50);
+        rt.frame();
+        assert!(!rt.action_notify.is_showing(), "提示应按时消失");
     }
 
     /// 只开键盘桌宠（其它模块全关）时帧门不能 Idle：
