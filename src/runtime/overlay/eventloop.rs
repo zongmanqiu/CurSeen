@@ -1267,26 +1267,52 @@ pub(crate) fn spawn_input_bridge(
     spawned.ok()
 }
 
-/// 只重建键盘事件的修饰键；鼠标事件原样返回。抽成函数便于测试确认不会改事件类型。
+/// 只校准键盘事件的修饰键；鼠标事件原样返回。抽成函数便于测试不会改事件类型。
 fn calibrate_event_mods(ev: InputEvent) -> InputEvent {
     match ev {
         InputEvent::KeyDown {
             key,
+            mods,
             repeated,
             time_ms,
-            ..
-        } => InputEvent::KeyDown {
+        } => {
+            let rt = crate::platform::input::keyboard::current_mods_realtime();
+            InputEvent::KeyDown {
+                key,
+                mods: merge_calibrated_mods(mods, rt),
+                repeated,
+                time_ms,
+            }
+        }
+        InputEvent::KeyUp {
             key,
-            mods: crate::platform::input::keyboard::current_mods_realtime(),
-            repeated,
+            mods,
             time_ms,
-        },
-        InputEvent::KeyUp { key, time_ms, .. } => InputEvent::KeyUp {
-            key,
-            mods: crate::platform::input::keyboard::current_mods_realtime(),
-            time_ms,
-        },
+        } => {
+            let rt = crate::platform::input::keyboard::current_mods_realtime();
+            InputEvent::KeyUp {
+                key,
+                mods: merge_calibrated_mods(mods, rt),
+                time_ms,
+            }
+        }
         other => other,
+    }
+}
+
+/// 修饰键校准：Ctrl / Alt / Shift 以 OS 实时键态为准（修 UAC 丢 KeyUp 的幽灵修饰键）；
+/// Win 取「钩子事件自带 ∨ 实时键态」——系统热键（如 Win+V）在 LWIN 按下瞬间
+/// `GetAsyncKeyState` 仍是 false，而实时键态也可能晚于钩子事件；任一来源为真就该认，
+/// 否则 Win+V 会退化成裸键 V，既无法在捕获框里输入，也调不出剪贴板面板。
+fn merge_calibrated_mods(
+    hook: crate::core::events::Modifiers,
+    realtime: crate::core::events::Modifiers,
+) -> crate::core::events::Modifiers {
+    crate::core::events::Modifiers {
+        ctrl: realtime.ctrl,
+        alt: realtime.alt,
+        shift: realtime.shift,
+        win: hook.win || realtime.win,
     }
 }
 
@@ -1632,5 +1658,21 @@ mod bridge_merge_tests {
             .filter(|e| matches!(e, InputEvent::MouseDown { .. }))
             .count();
         assert_eq!(downs, 1, "键态事件也要原样过桥");
+    }
+
+    /// Win+V 等系统热键下，钩子与 GetAsyncKeyState 到 V 按下那一刻可能各慢半拍；
+    /// 任一侧见到 Win 都必须保住，否则快捷键退化成裸键 V。
+    #[test]
+    fn win_modifier_survives_realtime_lag() {
+        use crate::core::events::Modifiers;
+        let hook = Modifiers { win: true, ..Default::default() };
+        let late_realtime = Modifiers::default();
+        assert!(merge_calibrated_mods(hook, late_realtime).win);
+        let early_realtime = Modifiers { win: true, ..Default::default() };
+        assert!(merge_calibrated_mods(Modifiers::default(), early_realtime).win);
+        assert!(!merge_calibrated_mods(Modifiers::default(), Modifiers::default()).win);
+        // Ctrl / Alt / Shift 仍以实时为准（UAC 丢 KeyUp 的幽灵键纠偏不变）。
+        let hook = Modifiers { ctrl: true, ..Default::default() };
+        assert!(!merge_calibrated_mods(hook, Modifiers::default()).ctrl);
     }
 }

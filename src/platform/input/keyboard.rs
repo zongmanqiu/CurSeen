@@ -148,8 +148,9 @@ pub fn current_mods_realtime() -> Modifiers {
         next = set_bits(next, MOD_RALT, ralt);
         next = set_bits(next, MOD_LSHIFT, lshift);
         next = set_bits(next, MOD_RSHIFT, rshift);
-        next = set_bits(next, MOD_LWIN, lwin);
-        next = set_bits(next, MOD_RWIN, rwin);
+        // Win 位不写回钩子缓存：系统热键（Win+V 等）在 LWIN 按下瞬间
+        // GetAsyncKeyState 仍是 false，写回会把 keyboard_proc 刚置上的 MOD_LWIN
+        // 清掉，让紧随其后的 V 在钩子侧丢掉 win 修饰键。Win 抬起仍由钩子清位。
         MODS.store(next, std::sync::atomic::Ordering::Relaxed);
         Modifiers {
             ctrl: lctrl || rctrl,

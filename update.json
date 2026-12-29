@@ -1,9 +1,9 @@
 {
-  "version": "2.5.6",
+  "version": "2.5.7",
   "published": "2026-12-29",
-  "notes": "### 修复\n- **所有屏幕中央提示统一为一套机制**：脚本运行提示、标注模式提示与各类失败 / 取消反馈统一经同一入口发送，外观与淡出节奏一致；倒计时、就绪、采集与录制期间一律静默其它中央提示，不会再与倒计时横幅叠字或进入截图 / 录屏产物。",
+  "notes": "### 修复\n- **Win+V 等带 Win 修饰键的全局快捷键可正常配置与触发**：此前修饰键实时校准会在 LWIN 按下瞬间把钩子刚记下的 Win 位抹掉，使 Win+V 退化成裸键 V，既无法在快捷键捕获框里输入，也调不出剪贴板面板；现对 Win 取钩子与实时键态两者之长，Ctrl / Alt / Shift 仍按实时键态纠偏。",
   "urls": {
-    "gitee": "https://gitee.com/qiuzongman/curseen/releases/download/2.5.6/CurSeen_2.5.6.zip",
-    "github": "https://github.com/zongmanqiu/CurSeen/releases/download/2.5.6/CurSeen_2.5.6.zip"
+    "gitee": "https://gitee.com/qiuzongman/curseen/releases/download/2.5.7/CurSeen_2.5.7.zip",
+    "github": "https://github.com/zongmanqiu/CurSeen/releases/download/2.5.7/CurSeen_2.5.7.zip"
   }
 }
